@@ -144,16 +144,16 @@ in
     };
 
     settings = {
-      # Written by `cscli machine add --auto` on first start (module setup).
-      lapi.credentialsFile = "/var/lib/crowdsec/state/local_api_credentials.yaml";
+      config = {
+        # Keep the existing database, hub and local API credentials in place.
+        config_paths.data_dir = "/var/lib/crowdsec/state";
+        db_config.use_wal = true;
 
-      general = {
         api.server = {
           enable = true;
           listen_uri = lapiListen;
-          # No Central API: no community blocklist pull, no signal sharing,
-          # no console. A null online_client is CrowdSec's "CAPI disabled".
-          online_client = null;
+          # Without Central API credentials, CrowdSec runs locally.
+          online_client.credentials_path = null;
         };
         # Metrics stay on loopback (read by `cscli metrics`).
         prometheus = {
@@ -174,13 +174,12 @@ in
 
   assertions = [
     {
-      assertion = lib.hasPrefix "127.0.0.1:" config.services.crowdsec.settings.general.api.server.listen_uri;
+      assertion = lib.hasPrefix "127.0.0.1:" config.services.crowdsec.settings.config.api.server.listen_uri;
       message = "soc-in-a-box: the CrowdSec local API must listen on 127.0.0.1 only.";
     }
     {
-      assertion = config.services.crowdsec.settings.general.api.server.online_client == null
-        && config.services.crowdsec.settings.capi.credentialsFile == null
-        && config.services.crowdsec.settings.console.tokenFile == null;
+      assertion = config.services.crowdsec.settings.config.api.server.online_client.credentials_path == null
+        && config.services.crowdsec.settings.console.enrollKeyFile == null;
       message = "soc-in-a-box: CrowdSec Central API and console must stay disabled.";
     }
     {
