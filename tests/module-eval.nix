@@ -863,8 +863,8 @@ let
           minFree = cfg.nix.settings.min-free == gib 5;
           maxFree = cfg.nix.settings.max-free == gib 15;
           optimiseOn = cfg.nix.optimise.automatic == true;
-          journaldMax = nixpkgs.lib.hasInfix "SystemMaxUse=2G" cfg.services.journald.extraConfig;
-          journaldFree = nixpkgs.lib.hasInfix "SystemKeepFree=4G" cfg.services.journald.extraConfig;
+          journaldMax = cfg.services.journald.settings.Journal.SystemMaxUse == "2G";
+          journaldFree = cfg.services.journald.settings.Journal.SystemKeepFree == "4G";
           auditSpaceLeft = cfg.security.auditd.settings.space_left == 4096;
           auditSpaceLeftAction = cfg.security.auditd.settings.space_left_action == "syslog";
           auditAdminSuspend = cfg.security.auditd.settings.admin_space_left_action == "suspend";
