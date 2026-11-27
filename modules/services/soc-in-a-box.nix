@@ -122,7 +122,7 @@ in
       ];
     };
 
-    localConfig = {
+    settings = {
       acquisitions = [
         {
           source = "journalctl";
@@ -141,9 +141,6 @@ in
           };
         }
       ];
-    };
-
-    settings = {
       config = {
         # Keep the existing database, hub and local API credentials in place.
         config_paths.data_dir = "/var/lib/crowdsec/state";

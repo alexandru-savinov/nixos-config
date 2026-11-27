@@ -1509,7 +1509,7 @@ let
         argv = svc: svc.serviceConfig.ExecStart;
         chattr = builtins.unsafeDiscardStringContext "${self.nixosConfigurations.sancta-choir.pkgs.e2fsprogs}/bin/chattr";
         envOf = svc: svc.serviceConfig.Environment or [ ];
-        whitelist = (builtins.head choir.services.crowdsec.localConfig.parsers.s02Enrich).whitelist.cidr;
+        whitelist = (builtins.head choir.services.crowdsec.settings.parsers.s02Enrich).whitelist.cidr;
         ignoreIP = choir.services.fail2ban.ignoreIP;
         shape = c: path: c.verifica == "age" && c.tinta == path && c.nivel == "incident"
           && c.picat_dupa == 2 && c.prag == "20m";
