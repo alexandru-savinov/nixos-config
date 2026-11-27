@@ -18,10 +18,8 @@
       url = "github:nix-community/home-manager/release-25.11";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    vscode-server = {
-      url = "github:nix-community/nixos-vscode-server";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
+    # First upstream revision that limits flake outputs to Linux (#101).
+    vscode-server.url = "github:nix-community/nixos-vscode-server/2f984dfbe7e5271b5c413d3e734374cc1306c921";
     agenix = {
       # Unpinned from 0.15.0: that tag uses substituteAll, removed in nixpkgs 25.11.
       # Main branch uses replaceVars. Pin to next release when available.
