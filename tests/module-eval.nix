@@ -1508,6 +1508,7 @@ let
         bSvc = choir.systemd.services.soc-alarm-bans;
         argv = svc: svc.serviceConfig.ExecStart;
         chattr = builtins.unsafeDiscardStringContext "${self.nixosConfigurations.sancta-choir.pkgs.e2fsprogs}/bin/chattr";
+        cscli = builtins.unsafeDiscardStringContext (lib.getExe' choir.services.crowdsec.package "cscli");
         envOf = svc: svc.serviceConfig.Environment or [ ];
         whitelist = (builtins.head choir.services.crowdsec.settings.parsers.s02Enrich).whitelist.cidr;
         ignoreIP = choir.services.fail2ban.ignoreIP;
@@ -1630,8 +1631,8 @@ let
           bansSandbox = bSvc.serviceConfig.IPAddressDeny == "any"
             && bSvc.serviceConfig.IPAddressAllow == "localhost"
             && bSvc.serviceConfig.CapabilityBoundingSet == [ "CAP_DAC_READ_SEARCH" ]
-            && bSvc.serviceConfig.ProtectSystem == "strict"
-            && builtins.elem "USER=${choir.services.crowdsec.user}" (envOf bSvc);
+            && bSvc.serviceConfig.ProtectSystem == "strict";
+          bansCscli = lib.hasInfix "--cscli ${cscli} " (argv bSvc);
 
           # Zero other notifications: vigil is the only voice.
           noOnFailure = (aSvc.onFailure or [ ]) == [ ] && (bSvc.onFailure or [ ]) == [ ]
