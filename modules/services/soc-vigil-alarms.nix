@@ -26,9 +26,6 @@ let
   timerAccuracySec = 30;
   auditStartTimeoutSec = 8 * 60;
 
-  # The nixpkgs crowdsec module's wrapper (it adds -c=<its generated config>).
-  cscli = lib.findFirst (p: (p.name or "") == "cscli") null config.environment.systemPackages;
-
   # The same list soc-in-a-box hands fail2ban as ignoreIP and CrowdSec as its
   # whitelist (module-eval asserts the CrowdSec half). One source.
   neverBan = config.services.fail2ban.ignoreIP;
@@ -189,10 +186,6 @@ in
         message = "services.soc-vigil-alarms.namedAccounts: every name must be a declared user (users.users); unknown: ${lib.concatStringsSep ", " (lib.filter (n: !(config.users.users ? ${n})) cfg.namedAccounts)}";
       }
       {
-        assertion = cscli != null;
-        message = "services.soc-vigil-alarms: no `cscli` wrapper in environment.systemPackages (the nixpkgs crowdsec module provides it).";
-      }
-      {
         assertion = neverBan != [ ];
         message = "services.soc-vigil-alarms: services.fail2ban.ignoreIP is empty, so no address counts as home.";
       }
@@ -290,7 +283,7 @@ in
           "${script}"
           "bans"
           "--cscli"
-          "${cscli}/bin/cscli"
+          (lib.getExe' config.services.crowdsec.package "cscli")
           "--fail2ban-client"
           "${config.services.fail2ban.package}/bin/fail2ban-client"
           "--cidrs"
@@ -299,11 +292,6 @@ in
         Environment = [
           "SANCTA_DOCTRINE_STAMP=${cfg.bansStampPath}"
           "SOC_HEALTH_STAMP=${cfg.bansHealthStampPath}"
-          # The nixpkgs cscli wrapper re-execs itself through sudo unless
-          # $USER is the crowdsec user. Root needs no sudo (and a sudo every
-          # 5 minutes would be journal noise), and without User= systemd sets
-          # no $USER at all, which the wrapper's `set -u` would trip on.
-          "USER=${config.services.crowdsec.user}"
         ];
         # cscli reads crowdsec's 0600 LAPI credentials as root-but-not-owner.
         # Read-only: ProtectSystem=strict leaves cscli no write anywhere, so
