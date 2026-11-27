@@ -111,7 +111,6 @@ in
 
   services.crowdsec = {
     enable = true;
-    openFirewall = false;
 
     hub = {
       collections = [ "crowdsecurity/sshd" ];
