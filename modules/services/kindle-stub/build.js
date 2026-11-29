@@ -24,7 +24,7 @@ const REFORM_FORMS = {
   синяго: "синего", послѣдняго: "последнего", добраго: "доброго",
   добрыя: "добрые", старыя: "старые", новыя: "новые", толстыя: "толстые",
   синія: "синие", послѣднія: "последние", какія: "какие", такія: "такие",
-  которыя: "которые", исторія: "история", станція: "станция", живаго: "живаго",
+  которыя: "которые", исторія: "история", станція: "станция", живаго: "живаго", благо: "благо",
 };
 
 function modernizeRussian(text, undecided) {
@@ -37,7 +37,8 @@ function modernizeRussian(text, undecided) {
     if (!modern) {
       modern = lower.replace(/[ѣіѳѵ]/g, letter => OLD_LETTERS[letter]).replace(/ъ$/, "");
       // Before voiceless consonants, including с. Чрезвычайно retains з before в.
-      if (!/^воз(?:к(?:а|и|е|у|ой|ою|ок|ам|ами|ах)$|чик)/.test(modern)) {
+      // Низкий, низший and возчик contain roots, where the spelling is unchanged.
+      if (!/^(?:низ[кш]|воз(?:к(?:а|и|е|у|ой|ою|ок|ам|ами|ах)$|чик))/.test(modern)) {
         modern = modern.replace(/^чрез(?=[кпстфхцчшщ])/, "черес")
           .replace(/^(и|ра|ро|бе|во|в|ни|чере)з(?=[кпстфхцчшщ])/, "$1с");
       }
@@ -170,11 +171,13 @@ function parseTom(text) {
   const undecided = new Set();
   const roman = "I II III IV V VI VII VIII IX X XI XII XIII XIV XV XVI XVII XVIII XIX XX XXI XXII XXIII XXIV XXV XXVI XXVII XXVIII XXIX XXX XXXI XXXII XXXIII XXXIV XXXV".split(" ");
   const chapters = [];
+  const start = text.search(/^=== Предислов[иі]е автора ===$/m);
+  const end = text.indexOf("\n{{---|", start);
+  if (start < 0 || end < 0) throw new Error("tom: could not delimit the book text");
   let cur;
-  for (const raw of modernizeRussian(text, undecided).split("\n")) {
+  for (const raw of modernizeRussian(text.slice(start, end), undecided).split("\n")) {
     const line = raw.trim();
-    if (line.startsWith("{{---|")) break; // Bibliographic metadata follows.
-    if (!line || (!cur && line !== "=== Предисловие автора ===")) continue;
+    if (!line) continue;
     let heading = line.match(/^=== (Предисловие автора|Заключение) ===$/);
     const numbered = line.match(/^=== Глава ([IVX]+) <br>''.*'' ===$/);
     if (numbered) {

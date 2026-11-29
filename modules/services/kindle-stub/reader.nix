@@ -27,6 +27,6 @@ let
   };
 in
 pkgs.runCommand "kindle-reader" { nativeBuildInputs = [ pkgs.nodejs ]; } ''
-  node ${./.}/test.js ${./page.tpl.html} ${bookText} ${dochkaText} ${./pictures.json} ${tomText}
+  node ${./test.js} ${./build.js} ${./page.tpl.html} ${bookText} ${dochkaText} ${./pictures.json} ${tomText}
   node ${./build.js} ${./page.tpl.html} $out ${bookText} ${dochkaText} ${./pictures.json} ${tomText}
 ''

@@ -6,8 +6,7 @@ const vm = require("node:vm");
 const { spawnSync } = require("node:child_process");
 const { test } = require("node:test");
 
-const [tpl, kapitan, dochka, pictures, tom] = process.argv.slice(2);
-const build = path.join(__dirname, "build.js");
+const [build, tpl, kapitan, dochka, pictures, tom] = process.argv.slice(2);
 
 function fixture(t, editPictures, editText) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kindle-test-"));
@@ -24,11 +23,11 @@ function fixture(t, editPictures, editText) {
 }
 
 test("Russian spelling reform and uncertain grammatical forms", () => {
-  const { modernizeRussian } = require("./build.js");
+  const { modernizeRussian } = require(path.resolve(build));
   const undecided = new Set();
   assert.equal(
-    modernizeRussian("Бѣлый хлѣбъ, міръ, ариѳметика, сѵнодъ, подъѣздъ, стараго, синяго, добрыя, синія, исторія, изправить, разсказъ, безполезный, возпитать, чрезполосица, чрезвычайно, онаго, онѣ, ея, однѣми, Живаго, невѣдомыя, станція.", undecided),
-    "Белый хлеб, мир, арифметика, синод, подъезд, старого, синего, добрые, синие, история, исправить, рассказ, бесполезный, воспитать, чересполосица, чрезвычайно, оного, они, её, одними, Живаго, неведомыя, станция.",
+    modernizeRussian("Бѣлый хлѣбъ, міръ, ариѳметика, сѵнодъ, подъѣздъ, стараго, синяго, добрыя, синія, исторія, изправить, разсказъ, безполезный, возпитать, чрезполосица, чрезвычайно, онаго, онѣ, ея, однѣми, Живаго, невѣдомыя, станція, низкій, низко, низшій, возчикъ, возка, благо.", undecided),
+    "Белый хлеб, мир, арифметика, синод, подъезд, старого, синего, добрые, синие, история, исправить, рассказ, бесполезный, воспитать, чересполосица, чрезвычайно, оного, они, её, одними, Живаго, неведомыя, станция, низкий, низко, низший, возчик, возка, благо.",
   );
   assert.deepEqual([...undecided], ["невѣдомыя"]);
   assert.equal(modernizeRussian("Живаго, станция, разсказ. кленетца.", new Set()), "Живаго, станция, разсказ. кленетца.");
@@ -44,6 +43,15 @@ test("Tom Sawyer needs every chapter in source order", t => {
   const { result } = fixture(t, null, text => text.replace("=== Глава XVI <", "=== Глава XVII <"));
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /expected chapter XVI/);
+});
+
+test("pre-reform spelling in excluded notes does not change the book", t => {
+  const { out, result } = fixture(t, null, text => text
+    .replace("Ответа не\u00a0было.", "Разсказ.")
+    .replace("Первая публикация перевода:", "Первая публикація перевода:"));
+  assert.equal(result.status, 0, result.stderr);
+  const chapter = fs.readFileSync(path.join(out, "book", "t-1.html"), "utf8");
+  assert.match(chapter, /<p>Разсказ\.<\/p>/);
 });
 
 test("shelf, complete Tom Sawyer text, and offline pages", t => {
