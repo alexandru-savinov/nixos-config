@@ -28,9 +28,7 @@ let
     User = name;
     Group = name;
     StateDirectory = name;
-    # Vigil can stat the fixed paths. The receiver's event and stats files
-    # and metadata remain private to the receiver and root.
-    StateDirectoryMode = "0711";
+    StateDirectoryMode = "0700";
     UMask = "0077";
     ProtectSystem = "strict";
     ProtectHome = true;
@@ -109,7 +107,7 @@ in
     partOf = [ "${name}.socket" ];
     after = [ "${name}.socket" ];
     serviceConfig = sandbox // {
-      ExecStart = "${python} --sender ${sender} --lan 192.168.1.0/24 --lan 192.168.30.0/24";
+      ExecStart = "${python} --sender ${sender}";
       StandardInput = "socket";
       StandardOutput = "journal";
       StandardError = "journal";
@@ -118,18 +116,25 @@ in
     };
   };
 
-  # Refresh one shared snapshot before Vigil samples the UniFi contracts.
-  systemd.services.soc-vigil-alarms-unifi = {
-    description = "Evaluate UniFi events for the SOC Vigil alarms";
-    wantedBy = [ "vigil.service" ];
-    before = [ "vigil.service" ];
+  systemd.timers.unifi-syslog-drops = {
+    description = "Sample the UniFi syslog socket receive-drop counter";
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnBootSec = "30s";
+      OnUnitActiveSec = "1min";
+      AccuracySec = "5s";
+    };
+  };
+
+  systemd.services.unifi-syslog-drops = {
+    description = "Read the UniFi syslog socket receive-drop counter";
     after = [ "${name}.service" ];
     serviceConfig = sandbox // {
       Type = "oneshot";
-      # Read the host socket's /proc/net/udp row without opening network sockets.
+      # Sample the inherited socket in its host network namespace. The helper
+      # cannot open sockets and samples even if no further datagram arrives.
       PrivateNetwork = false;
-      ExecStartPre = "${pkgs.coreutils}/bin/rm -f /var/lib/${name}/evidence.json";
-      ExecStart = "${python} --evaluate";
+      ExecStart = "${python} --sample-drops";
       TimeoutStartSec = "15s";
     };
   };

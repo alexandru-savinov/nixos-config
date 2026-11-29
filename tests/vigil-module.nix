@@ -6,7 +6,7 @@ let
     services.vigil = {
       enable = true;
       contractsDirs = [ ../hosts/rpi5-full/vigil-contracts "/run/vigil-contracts" ];
-      expectedContracts = 14;
+      expectedContracts = 9;
       expectedRuntimeContracts = 3;
       listenAddress = "100.106.93.87";
       telegramEnvFile = "/run/agenix/telegram";
@@ -43,7 +43,7 @@ let
     user = config.users.users.vigil.isSystemUser && config.users.users.vigil.group == "vigil";
     no-journal-grant = config.users.users.vigil.extraGroups == [ ];
     package-installed = lib.any (package: (package.pname or "") == "vigil") config.environment.systemPackages;
-    public-runtime-count = lib.hasSuffix "--expect 17" service.serviceConfig.ExecStart;
+    public-runtime-count = lib.hasSuffix "--expect 12" service.serviceConfig.ExecStart;
     mandatory-public-build-gate = lib.hasInfix
       (builtins.unsafeDiscardStringContext "${config.system.build.vigilContracts}/1")
       service.serviceConfig.ExecStart;
@@ -72,22 +72,7 @@ let
     state-parent = builtins.elem "d /var/lib/vigil 0755 vigil vigil -" config.systemd.tmpfiles.rules;
     ack-permissions = builtins.elem "d /var/lib/vigil/ack 0775 vigil users -" config.systemd.tmpfiles.rules;
     public-dashboard-allowlist = builtins.fromJSON service.environment.VIGIL_PUBLIC_NAMES ==
-      [
-        "aspirator-robot"
-        "aspirator-scripts"
-        "channel"
-        "choir-host"
-        "choir-tick"
-        "ha-alive"
-        "ha-served"
-        "soul-mirror-pull"
-        "tailscaled"
-        "unifi-admin-burst"
-        "unifi-admin-non-lan"
-        "unifi-config-change"
-        "unifi-feed"
-        "unifi-ips"
-      ]
+      [ "aspirator-robot" "aspirator-scripts" "channel" "choir-host" "choir-tick" "ha-alive" "ha-served" "soul-mirror-pull" "tailscaled" ]
       && tick.environment.VIGIL_PUBLIC_NAMES == service.environment.VIGIL_PUBLIC_NAMES;
     dashboard-endpoints =
       let

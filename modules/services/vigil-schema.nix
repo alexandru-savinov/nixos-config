@@ -102,7 +102,7 @@ let
     && keys c [ "nume" "ce" "verifica" "tinta" "astept" "prag" "picat_dupa" "peer" "dimension" "driver" "page" "label" ] [ "nume" "ce" "verifica" "tinta" "picat_dupa" ]
     && keys document.spune [ "nivel" ] [ "nivel" ]
     && name c.nume && text c.ce && utf16Length c.ce <= 200
-    && builtins.elem kind [ "tcp" "http" "unit" "age" "evidence" "disk" "mount" "cmd" "hass-state" ]
+    && builtins.elem kind [ "tcp" "http" "unit" "age" "disk" "mount" "cmd" "hass-state" ]
     && integer c.picat_dupa 1 12 && (!(c ? peer) || builtins.isBool c.peer)
     # Borrowed vocabulary: closed label sets, mirrored from lib/schema.mjs.
     && (!(c ? page) || builtins.isBool c.page)
@@ -128,7 +128,6 @@ let
     && (!(expectation ? disponibil) || expectation.disponibil == true)
     else !(c ? astept))
     && (if kind == "age" then (absolute target || matches "unit:[a-zA-Z0-9@_.:-]+\\.service" target) && duration (c.prag or null)
-    else if kind == "evidence" then absolute target && duration (c.prag or null)
     else if kind == "disk" then absolute target && integer (c.prag or null) 1 100 else !(c ? prag))
     && (kind != "tcp" || tcp != null && integer (decimal (builtins.elemAt tcp 1)) 1 65535)
     && (kind != "unit" || matches "[a-zA-Z0-9@_.:-]+\\.service" target)

@@ -10,26 +10,12 @@ const contract = { nume: 'fixture', picat_dupa: 2, nivel: 'incident' };
 const start = Date.parse('2026-09-20T12:00:00Z');
 function harness() {
   let state;
-  return (verdict, elapsed, ack = false, sample = {}) => {
-    const result = advance(state, contract, verdict, { now: start + elapsed, gazda: 'fixture-host', ack, ...sample });
+  return (verdict, elapsed, ack = false) => {
+    const result = advance(state, contract, verdict, { now: start + elapsed, gazda: 'fixture-host', ack });
     state = result.state;
     return result;
   };
 }
-
-test('a new event during an open incident delivers another open and preserves the original incident', () => {
-  const tick = harness();
-  tick('picat', 0, false, { eventId: 'first' });
-  const [opened] = tick('picat', 1, false, { eventId: 'first' }).events;
-  assert.deepEqual(tick('picat', 2, false, { eventId: 'first' }).events, []);
-  const update = tick('picat', 3, false, { eventId: 'next' });
-  assert.equal(update.events.length, 1);
-  assert.equal(update.events[0].tranzitie, 'open');
-  assert.equal(update.events[0].incident_id, opened.incident_id);
-  assert.notEqual(update.events[0].event_id, opened.event_id);
-  assert.equal(update.state.open, opened.incident_id);
-  assert.deepEqual(tick('picat', 4, false, { eventId: 'next' }).events, []);
-});
 
 test('an incident opens only after consecutive failures and closes after continuous healthy hold', () => {
   const tick = harness();

@@ -2,9 +2,9 @@ import fs from 'node:fs';
 import { NAME, atomicWrite, statePath, validTime, iso } from './common.mjs';
 import { HOLD_DOWN } from './incident.mjs';
 
-const verdicts = ['verde', 'galben', 'picat', 'NECITIT'];
+const verdicts = ['verde', 'picat', 'NECITIT'];
 const reasons = new Set(('ok check-unreadable contract-invalid tcp-timeout tcp-unreachable tcp-unreadable network-unreachable '
-  + 'mount-unreadable mount-absent age-unreadable age-stale freshness-missing evidence-unreadable evidence-stale collector-stale event-observed receive-drops http-status http-pattern http-body http-freshness http-stale http-unreadable '
+  + 'mount-unreadable mount-absent age-unreadable age-stale http-status http-pattern http-body http-freshness http-stale http-unreadable '
   + 'unit-unreadable unit-unknown unit-inactive unit-result disk-unreadable disk-full cmd-allow cmd-denied cmd-execution cmd-value cmd-unreadable '
   + 'hass-config hass-token hass-timeout hass-response hass-state hass-unavailable hass-value hass-unreadable').split(' '));
 const descriptions = {
@@ -18,12 +18,6 @@ const descriptions = {
   'http-freshness': 'peer timestamp unavailable',
   'age-unreadable': 'success timestamp unavailable',
   'age-stale': 'last success is too old',
-  'freshness-missing': 'no lines received',
-  'evidence-unreadable': 'evaluator evidence unavailable',
-  'evidence-stale': 'evaluator evidence has expired',
-  'collector-stale': 'collector heartbeat or receive socket unavailable',
-  'event-observed': 'qualifying event observed',
-  'receive-drops': 'UDP receive loss or recent socket replacement',
   'disk-full': 'disk usage reached the configured limit',
   'mount-absent': 'required mount is absent',
   'unit-inactive': 'service is not active',
@@ -91,7 +85,7 @@ export function dashboardCheck(root, name, counts, now, env) {
   const age = now - Date.parse(counts.la);
   const fresh = age >= 0 && age < 900000 && snapshot.run_id === counts.run_id && snapshot.la === counts.la;
   if (!fresh) return { nume: name, stare: 'NECITIT', detail: 'No fresh complete-run evidence', checked_at: counts.la, fresh: false };
-  const stare = c.verdict === 'NECITIT' ? 'NECITIT' : c.incident !== 'none' ? 'picat' : c.verdict;
+  const stare = c.verdict === 'NECITIT' ? 'NECITIT' : c.verdict === 'picat' || c.incident !== 'none' ? 'picat' : 'verde';
   const detail = stare === 'verde' ? 'ok' : `${c.verdict}: ${descriptions[c.reason] || c.reason.replaceAll('-', ' ')}; samples ${c.consecutive}/${c.threshold}; incident ${c.incident}; delivery ${c.delivery}`
     + `${c.pending.length ? ` (${c.pending.join(',')})` : ''}; checked ${counts.la}`
     + (c.close_not_before ? `; close no earlier than ${c.close_not_before}` : '');

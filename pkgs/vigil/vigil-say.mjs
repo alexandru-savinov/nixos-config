@@ -4,7 +4,6 @@ import { pathToFileURL } from 'node:url';
 import { NAME, atomicWrite, readJson, namedPath, statePath, stateRoot, validTime, iso } from './lib/common.mjs';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const unifiAlarms = new Set(['unifi-ips', 'unifi-admin-burst', 'unifi-admin-non-lan', 'unifi-config-change']);
 export function validateEvent(event) {
   const keys = ['gazda', 'nume', 'verdict', 'tranzitie', 'nivel', 'event_id', 'incident_id', 'occurred_at'];
   if (!event || typeof event !== 'object' || Array.isArray(event)
@@ -66,8 +65,7 @@ export async function say(event, { env = process.env, send = telegram, now = Dat
   const marker = namedPath(root, 'nota-sent', event.nume);
   const sent = event.nivel === 'nota' ? readJson(marker) : null;
   if (sent?.verdict === event.verdict && sent?.incident_id === event.incident_id) return 0;
-  const advisory = unifiAlarms.has(event.nume) ? ' — unauthenticated gateway report' : '';
-  const text = `${event.occurred_at} ${event.gazda} / ${event.nume}: ${event.verdict} (${event.tranzitie})${advisory}`;
+  const text = `${event.occurred_at} ${event.gazda} / ${event.nume}: ${event.verdict} (${event.tranzitie})`;
   if (!await send('sendMessage', { text }, env, timeout)) return 1;
   atomicWrite(statePath(root, 'last-say-ok'), iso(now));
   atomicWrite(statePath(root, 'last-channel-ok'), iso(now));

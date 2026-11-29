@@ -120,11 +120,7 @@ export async function run(entries, options = {}) {
   for (let index = 0; index < entries.length; index++) {
     const c = entries[index].contract;
     const result = results[index];
-    // Advisory samples are visible per check. The persisted state uses the
-    // existing unreadable verdict so an advisory cannot advance recovery.
-    const advisory = result.verdict === 'galben';
-    const verdict = advisory ? 'NECITIT' : result.verdict;
-    if (!advisory) counts[verdict === 'NECITIT' ? 'necitit' : verdict]++;
+    counts[result.verdict === 'NECITIT' ? 'necitit' : result.verdict]++;
     const ack = ackIdentity(root, c.nume);
     const previous = Object.hasOwn(store.contracts, c.nume) ? store.contracts[c.nume] : undefined;
     if (enabled && previous?.open && !previous.openDelivered
@@ -132,29 +128,17 @@ export async function run(entries, options = {}) {
       events.push({ gazda, nume: c.nume, verdict: 'picat', tranzitie: 'open', nivel: c.nivel,
         event_id: randomUUID(), incident_id: previous.open, occurred_at: previous.open });
     }
-    const transition = advance(previous, c, verdict, { now, gazda, ack: ack !== null, advisory, eventId: result.eventId });
+    const transition = advance(previous, c, result.verdict, { now, gazda, ack: ack !== null });
     store.contracts[c.nume] = { ...transition.state, nivel: c.nivel };
-    // A queued repeat can supply the open that paging originally suppressed.
-    // Keep its close behind it in the same durable queue.
-    if (previous?.openSuppressed && !store.queue.some(event => event.nume === c.nume
-      && event.incident_id === previous.open && event.tranzitie === 'open')) {
+    // An incident whose open was suppressed has no sent open: its close is
+    // not sent either, whatever the paging setting is by then.
+    if (previous?.openSuppressed) {
       for (const event of transition.events) if (event.tranzitie === 'close') orphanClose.add(event.event_id);
     }
     if (!transition.state.open) delete store.contracts[c.nume].openSuppressed;
     if (transition.retireNota) {
       store.queue = store.queue.filter(event => event.nume !== c.nume || event.tranzitie !== 'nota');
       store.cleanup.push({ name: c.nume, marker: true, ack });
-    }
-    if (result.eventId && previous?.open && transition.events.some(event => event.tranzitie === 'open')) {
-      // Keep an undelivered original open. During a delivery outage the latest
-      // repeat can supersede queued repeats for this same episode.
-      let keepFirst = !previous.openDelivered;
-      store.queue = store.queue.filter(event => {
-        if (event.nume !== c.nume || event.incident_id !== previous.open || event.tranzitie !== 'open') return true;
-        if (!keepFirst) return false;
-        keepFirst = false;
-        return true;
-      });
     }
     events.push(...transition.events);
     if (enabled && transition.state.nota && !transition.state.notaDelivered
@@ -179,9 +163,7 @@ export async function run(entries, options = {}) {
     for (const event of [...store.queue, ...events]) {
       if (!unpaged.has(event.nume)) continue;
       const state = store.contracts[event.nume];
-      if (event.tranzitie === 'open' && state?.open === event.incident_id && !state.openDelivered) {
-        Object.assign(state, { openDelivered: true, openSuppressed: true });
-      }
+      if (event.tranzitie === 'open' && state?.open === event.incident_id) Object.assign(state, { openDelivered: true, openSuppressed: true });
       if (event.tranzitie === 'nota' && state?.nota === event.incident_id) state.notaDelivered = true;
     }
     store.queue = store.queue.filter(event => !unpaged.has(event.nume));

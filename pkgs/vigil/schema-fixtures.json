@@ -10,16 +10,6 @@
     "accept": true
   },
   {
-    "name": "evidence",
-    "source": "[contract]\nnume = \"fixture\"\nce = \"Fixture\"\nverifica = \"evidence\"\ntinta = \"/var/lib/fixture/evidence.json\"\npicat_dupa = 2\nprag = \"2m\"\n[spune]\nnivel = \"incident\"\n",
-    "accept": true
-  },
-  {
-    "name": "evidence-relative",
-    "source": "[contract]\nnume = \"fixture\"\nce = \"Fixture\"\nverifica = \"evidence\"\ntinta = \"fixture/evidence.json\"\npicat_dupa = 2\nprag = \"2m\"\n[spune]\nnivel = \"incident\"\n",
-    "accept": false
-  },
-  {
     "name": "unknown-type",
     "source": "[contract]\nnume = \"fixture\"\nce = \"Fixture\"\nverifica = \"shell\"\ntinta = \"http://127.0.0.1/\"\npicat_dupa = 2\nastept = { status = 200 }\n[spune]\nnivel = \"nota\"\n",
     "accept": false

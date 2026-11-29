@@ -540,48 +540,6 @@ test('re-enabling paging mid-incident sends no orphan close and a fresh open nex
   assert.deepEqual(h.sent.map(e => e.tranzitie), ['open']);
 }));
 
-for (const deliveryDelayed of [false, true]) {
-  test(`a repeat after re-enabling paging is paired with recovery (delivery delayed: ${deliveryDelayed})`, async () => harness(async h => {
-    const entries = page => [{ contract: { ...base, nume: 'flip', page } }];
-    const red = (page, eventId) => run(entries(page), { ...h.options,
-      inspect: async () => ({ verdict: 'picat', motiv: 'event-observed', eventId }),
-    });
-    await red(false, 'original');
-    h.time(300000);
-    await red(false, 'original');
-    const incident = h.state().contracts.flip.open;
-    assert.deepEqual(h.sent, []);
-
-    h.network(!deliveryDelayed);
-    h.time(300000);
-    await red(true, 'repeat');
-    await greenRun(h, entries(true));
-    h.time(30 * 60000);
-    await greenRun(h, entries(true));
-    if (deliveryDelayed) {
-      assert.deepEqual(h.state().queue.map(e => e.tranzitie), ['open', 'close']);
-      h.network(true);
-      await greenRun(h, entries(true));
-    }
-    assert.deepEqual(h.sent.map(e => [e.tranzitie, e.incident_id]), [['open', incident], ['close', incident]]);
-  }));
-}
-
-test('UniFi alarm notification text identifies the gateway report as unauthenticated', async () => harness(async h => {
-  const names = ['unifi-ips', 'unifi-admin-burst', 'unifi-admin-non-lan', 'unifi-config-change', 'unifi-feed', 'existing'];
-  for (const nume of names) {
-    const now = h.options.clock();
-    const stamp = new Date(now).toISOString();
-    const event = { gazda: 'fixture', nume, verdict: 'picat', tranzitie: 'open', nivel: 'incident',
-      event_id: '0d789750-e37d-4876-8819-20d9cb36041e', incident_id: stamp, occurred_at: stamp };
-    const message = `${stamp} fixture / ${nume}: picat (open)`;
-    assert.equal(await say(event, { env: h.env, now, send: async (_method, { text }) => {
-      assert.equal(text, names.indexOf(nume) < 4 ? `${message} — unauthenticated gateway report` : message);
-      return true;
-    } }), 0);
-  }
-}));
-
 test('a sent open still gets its close when paging stays on', async () => harness(async h => {
   const entries = [{ contract: { ...base, nume: 'normal' } }];
   await redRun(h, entries);

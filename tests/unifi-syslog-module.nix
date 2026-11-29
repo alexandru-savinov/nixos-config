@@ -7,16 +7,14 @@ let
   socket = cfg.systemd.sockets.unifi-syslog;
   receiverUnit = cfg.systemd.services.unifi-syslog;
   receiver = receiverUnit.serviceConfig;
-  evaluator = cfg.systemd.services.soc-vigil-alarms-unifi;
-  schema = import ../modules/services/vigil-schema.nix { inherit lib; };
-  contract = name: schema.parse (../hosts/rpi5-full/vigil-contracts + "/unifi-${name}.toml");
+  sampler = cfg.systemd.services.unifi-syslog-drops;
+  dropTimer = cfg.systemd.timers.unifi-syslog-drops;
   guard = candidate: builtins.any
     (item: !item.assertion && lib.hasPrefix "unifi-syslog requires" item.message)
     candidate.assertions;
   withFirewall = overrides: (host.extendModules {
     modules = [{ networking.firewall = overrides; }];
   }).config;
-  feed = contract "feed";
   checks = {
     bind = socket.socketConfig.ListenDatagram == "192.168.1.37:5514"
       && !(socket.socketConfig ? ListenStream)
@@ -39,7 +37,7 @@ let
     hardening = cfg.users.users.unifi-syslog.isSystemUser
       && cfg.users.users.unifi-syslog.extraGroups == [ ]
       && receiver.User == "unifi-syslog" && receiver.Group == receiver.User
-      && receiver.StateDirectory == "unifi-syslog" && receiver.StateDirectoryMode == "0711"
+      && receiver.StateDirectory == "unifi-syslog" && receiver.StateDirectoryMode == "0700"
       && receiver.UMask == "0077" && receiver.ProtectSystem == "strict" && receiver.ProtectHome
       && receiver.NoNewPrivileges && receiver.PrivateNetwork && receiver.PrivateDevices
       && receiver.CapabilityBoundingSet == "" && receiver.RestrictAddressFamilies == [ "AF_UNIX" ]
@@ -52,35 +50,22 @@ let
       && receiverUnit.requires == [ "unifi-syslog.socket" ]
       && receiverUnit.partOf == [ "unifi-syslog.socket" ]
       && receiverUnit.after == [ "unifi-syslog.socket" ];
-    feed = feed.verifica == "evidence" && feed.prag == "2m" && !feed.page && feed.nivel == "nota"
-      && feed.tinta == "/var/lib/unifi-syslog/evidence.json";
-    alarms = evaluator.wantedBy == [ "vigil.service" ] && evaluator.before == [ "vigil.service" ]
-      && evaluator.after == [ "unifi-syslog.service" ]
-      && evaluator.serviceConfig.User == receiver.User
-      && evaluator.serviceConfig.StateDirectory == receiver.StateDirectory
-      && !evaluator.serviceConfig.PrivateNetwork
-      && evaluator.serviceConfig.CapabilityBoundingSet == ""
-      && evaluator.serviceConfig.RestrictAddressFamilies == receiver.RestrictAddressFamilies
-      && evaluator.serviceConfig.SystemCallFilter == receiver.SystemCallFilter
-      && lib.hasSuffix "-f /var/lib/unifi-syslog/evidence.json" (evaluator.serviceConfig.ExecStartPre or "")
-      && lib.hasSuffix "--evaluate" evaluator.serviceConfig.ExecStart
-      && lib.all
-      (name:
-        let alarm = contract name; in
-        alarm.verifica == "evidence" && alarm.prag == "2m" && alarm.picat_dupa == 2
-          && alarm.nivel == "incident" && alarm.page
-          && lib.hasInfix "unauthenticated gateway report" alarm.ce
-          && alarm.tinta == feed.tinta
-      )
-      [ "ips" "admin-burst" "admin-non-lan" "config-change" ];
-    gatus-advisory = lib.all
-      (name: tiles."rpi5-vigil-unifi-${name}".conditions == [
-        "[STATUS] == 200"
-        "[BODY].stare == any(verde, galben)"
-        "[BODY].fresh == true"
-      ])
-      [ "feed" "ips" "admin-burst" "admin-non-lan" "config-change" ]
-    && tiles.rpi5-vigil.conditions == [ "[STATUS] == 200" "[BODY].stare == verde" ];
+    drop-sampling = dropTimer.wantedBy == [ "timers.target" ]
+      && dropTimer.timerConfig.OnBootSec == "30s"
+      && dropTimer.timerConfig.OnUnitActiveSec == "1min"
+      && sampler.after == [ "unifi-syslog.service" ]
+      && sampler.serviceConfig.User == receiver.User
+      && sampler.serviceConfig.StateDirectory == receiver.StateDirectory
+      && sampler.serviceConfig.StateDirectoryMode == receiver.StateDirectoryMode
+      && sampler.serviceConfig.UMask == receiver.UMask
+      && !sampler.serviceConfig.PrivateNetwork
+      && sampler.serviceConfig.CapabilityBoundingSet == ""
+      && sampler.serviceConfig.RestrictAddressFamilies == receiver.RestrictAddressFamilies
+      && sampler.serviceConfig.SystemCallFilter == receiver.SystemCallFilter
+      && lib.hasSuffix "--sample-drops" sampler.serviceConfig.ExecStart;
+    no-unifi-monitoring = !(cfg.systemd.services ? soc-vigil-alarms-unifi)
+      && !lib.any (lib.hasPrefix "unifi-") (builtins.fromJSON cfg.systemd.services.vigil.environment.VIGIL_PUBLIC_NAMES)
+      && !lib.any (lib.hasPrefix "rpi5-vigil-unifi-") (builtins.attrNames tiles);
     full-host-only = !(self.nixosConfigurations.rpi5.config.systemd.sockets ? unifi-syslog);
   };
   failed = builtins.attrNames (lib.filterAttrs (_: passed: !passed) checks);
