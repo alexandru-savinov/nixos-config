@@ -33,8 +33,37 @@ test("Russian spelling reform and uncertain grammatical forms", () => {
   assert.equal(modernizeRussian("Живаго, станция, разсказ. кленетца.", new Set()), "Живаго, станция, разсказ. кленетца.");
 });
 
-test("Tom Sawyer cannot be built with a plate before its verified anchor", t => {
-  const { result } = fixture(t, spec => { spec.tomsawyer.pictures[0].after -= 1; });
+test("a picture's nth cannot be the string 'length'", t => {
+  const { result } = fixture(t, spec => { spec.tomsawyer.pictures[0].nth = "length"; });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /invalid nth "length".*zero-based integer/);
+});
+
+test("a picture's nth cannot exceed the range of anchor matches", t => {
+  const nth = Number.MAX_SAFE_INTEGER;
+  const { result } = fixture(t, spec => { spec.tomsawyer.pictures[0].nth = nth; });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /invalid nth 9007199254740991.*zero-based integer/);
+});
+
+test("Tom Sawyer accepts a later placement but rejects one before the matched anchor", t => {
+  const paragraphs = ["Opening paragraph.", "The plate's anchor.", "Later paragraph."];
+  const anchor = "The plate's anchor.";
+  const editText = text => text.replace(/^(=== Предисловие автора ===\n)[\s\S]*?(?=^=== Глава I )/m,
+    "$1" + paragraphs.join("\n\n") + "\n\n");
+  const editPictures = spec => {
+    const plate = spec.tomsawyer.pictures[0];
+    Object.assign(plate, { chapter: "t-0", anchor, nth: 0, after: paragraphs.length });
+    return plate;
+  };
+  const valid = fixture(t, editPictures, editText).result;
+  assert.equal(valid.status, 0, valid.stderr);
+
+  const { result } = fixture(t, spec => {
+    const plate = editPictures(spec);
+    // The anchor's zero-based index is the previous paragraph's one-based number.
+    plate.after = paragraphs.findIndex(paragraph => paragraph.endsWith(anchor));
+  }, editText);
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /placement precedes its anchor/);
 });

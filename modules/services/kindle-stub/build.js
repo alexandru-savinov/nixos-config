@@ -10,7 +10,7 @@
 //
 // pictures.json: { <slug>: { cover, pictures: [{ chapter, img, anchor, caption, credit }] } }.
 // Each picture goes right after the paragraph of its chapter whose text ends with `anchor`
-// (the `nth` such paragraph when the anchor repeats). Tom Sawyer also specifies a 1-based
+// (the zero-based `nth` match when the anchor repeats). Tom Sawyer also specifies a 1-based
 // `after` paragraph, which must be at or beyond the anchor. The server reads JPEGs from imagesDir.
 const fs = require("fs"), path = require("path");
 
@@ -262,8 +262,15 @@ for (const bk of books) {
     if (!orig.has(c)) orig.set(c, c.paras.map(h => norm(plain(h))));
     const hits = orig.get(c).map((t, i) => i).filter(i => orig.get(c)[i].endsWith(a));
     // A short anchor (a one-line reply) can repeat in a chapter: `nth` picks the occurrence.
-    const anchor = hits.length === 1 && pic.nth === undefined ? hits[0] : hits[pic.nth];
-    if (anchor === undefined) throw new Error(bk.slug + " " + pic.chapter + " " + pic.img + ": anchor matches " + hits.length + " paragraphs");
+    const { nth } = pic;
+    if (nth !== undefined && (!Number.isInteger(nth) || nth < 0 || nth >= hits.length)) {
+      throw new Error(`${bk.slug} ${pic.chapter} ${pic.img}: invalid nth ${JSON.stringify(nth)}. ` +
+        `Expected a zero-based integer below the anchor match count (${hits.length}).`);
+    }
+    if (nth === undefined && hits.length !== 1) {
+      throw new Error(bk.slug + " " + pic.chapter + " " + pic.img + ": anchor matches " + hits.length + " paragraphs");
+    }
+    const anchor = hits[nth ?? 0];
     let at = anchor;
     if (bk.anchorOrLater) {
       if (!Number.isInteger(pic.after) || pic.after < 1 || pic.after > c.paras.length) {
