@@ -3,10 +3,10 @@ nume = "unifi-feed"
 ce = "UniFi gateway syslog freshness"
 dimension = "timeliness"
 driver = "operational"
-verifica = "freshness"
-tinta = "/var/lib/unifi-syslog/stats.json"
+verifica = "evidence"
+tinta = "/var/lib/unifi-syslog/evidence.json"
 picat_dupa = 1
-prag = "30m"
+prag = "2m"
 page = false
 
 [spune]

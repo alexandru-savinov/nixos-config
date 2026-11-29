@@ -111,47 +111,108 @@ test('dashboard public-name allowlist is explicit and bounded', () => {
   }
 });
 
-test('freshness is yellow with no lines or a stale stamp and green with fresh evidence', async () => {
+test('feed advisories stay visible without failing the aggregate or adding tick fields', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vigil-feed-'));
-  const source = `[contract]
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const target = path.join(root, 'evidence.json');
+  const feed = contract(`[contract]
 nume = "feed"
 ce = "Fixture feed"
-verifica = "freshness"
-tinta = "${path.join(root, 'last-line')}"
-prag = "30m"
+verifica = "evidence"
+tinta = "${target}"
+prag = "2m"
 picat_dupa = 1
 page = false
 [spune]
-nivel = "nota"`;
+nivel = "nota"`);
   const env = { STATE_DIRECTORY: root, VIGIL_SAY: '1', VIGIL_PUBLIC_NAMES: '["feed"]' };
-  let now = Date.parse('2026-09-22T06:00:00.000Z');
+  const now = Date.parse('2026-09-22T06:00:00.000Z');
   let serial = 0;
   const body = target => JSON.parse(response(root, 'GET', target, now, env).split('\r\n\r\n')[1]);
-  try {
-    const feed = contract(source);
-    assert.throws(() => contract(source.replace('page = false', 'page = true')), /contract-invalid/);
-    const tick = async (stare, reason) => {
-      env.INVOCATION_ID = `fixture-feed-${++serial}`;
-      const code = await run([{ contract: feed }], { env, gazda: 'fixture', clock: () => now,
-        probe: async () => 0, deliver: async () => assert.fail('unexpected page'),
-        output: () => {}, summary: () => {} });
-      assert.equal(code, 0);
-      assert.equal(publish({ ...env, SERVICE_RESULT: 'success', EXIT_STATUS: String(code) }), true);
-      const check = body('/checks/feed');
-      assert.equal(check.stare, stare);
-      assert.equal(check.reason, reason);
-      assert.equal(check.incident, 'none');
-      assert.deepEqual(check.pending, []);
-      assert.equal(body('/status').stare, stare);
-      assert.equal(body('/')[stare], 1);
-    };
-    await tick('galben', 'freshness-missing');
-    fs.writeFileSync(feed.tinta, '');
-    fs.utimesSync(feed.tinta, now / 1000, now / 1000);
-    await tick('verde', 'ok');
-    now += 30 * 60 * 1000;
-    await tick('galben', 'age-stale');
-  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  for (const [verdict, motiv, aggregate, code] of [
+    ['galben', 'freshness-missing', 'verde', 0],
+    ['verde', 'ok', 'verde', 0],
+    ['galben', 'age-stale', 'verde', 0],
+    ['picat', 'receive-drops', 'picat', 1],
+    ['NECITIT', 'collector-stale', 'NECITIT', 2],
+  ]) {
+    fs.writeFileSync(target, JSON.stringify({ evaluated_at: now, checks: { feed: { verdict, motiv } } }));
+    env.INVOCATION_ID = `fixture-feed-${++serial}`;
+    assert.equal(await run([{ contract: feed }], { env, gazda: 'fixture', clock: () => now,
+      probe: async () => 0, deliver: async () => assert.fail('unexpected page'),
+      output: () => {}, summary: () => {} }), code);
+    assert.equal(publish({ ...env, SERVICE_RESULT: 'success', EXIT_STATUS: String(code) }), true);
+    const check = body('/checks/feed');
+    assert.equal(check.stare, verdict);
+    assert.equal(check.reason, motiv);
+    assert.deepEqual(check.pending, []);
+    assert.equal(body('/status').stare, aggregate);
+    assert.deepEqual(Object.keys(body('/')).sort(), ['la', 'necitit', 'picat', 'run_id', 'verde']);
+  }
+});
+
+test('new event evidence re-pages an open incident and evaluator gaps restart recovery', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vigil-evidence-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const target = path.join(root, 'evidence.json');
+  const name = 'unifi-config-change';
+  const c = { nume: name, verifica: 'evidence', tinta: target, prag: '2m', picat_dupa: 2, nivel: 'incident' };
+  const env = { STATE_DIRECTORY: root, VIGIL_SAY: '1', VIGIL_PUBLIC_NAMES: JSON.stringify([name]) };
+  let now = Date.parse('2026-09-22T06:00:00.000Z');
+  let serial = 0;
+  const seen = [];
+  let available = true;
+  const body = () => JSON.parse(response(root, 'GET', `/checks/${name}`, now, env).split('\r\n\r\n')[1]);
+  const tick = async (evidence, elapsed = 300000) => {
+    now += elapsed;
+    if (evidence) fs.writeFileSync(target, JSON.stringify({ evaluated_at: now, checks: { [name]: evidence } }));
+    env.INVOCATION_ID = `fixture-evidence-${++serial}`;
+    const code = await run([{ contract: c }], { env, gazda: 'fixture', clock: () => now,
+      probe: async () => 0, deliver: async e => {
+        if (!available) return 1;
+        seen.push(e);
+        return 0;
+      },
+      output: () => {}, summary: () => {} });
+    assert.equal(publish({ ...env, SERVICE_RESULT: 'success', EXIT_STATUS: String(code) }), true);
+  };
+  const event = hex => ({ verdict: 'picat', motiv: 'event-observed', eventId: hex.repeat(32) });
+  const advisory = { verdict: 'galben', motiv: 'freshness-missing' };
+  const clean = { verdict: 'verde', motiv: 'ok' };
+  await tick(advisory);
+  await tick(advisory);
+  assert.deepEqual(seen, []);
+  await tick(event('a'));
+  await tick(event('a'));
+  await tick(event('b'));
+  await tick(event('b'));
+  assert.deepEqual(seen.map(e => e.tranzitie), ['open', 'open']);
+  assert.equal(seen[1].incident_id, seen[0].incident_id);
+  available = false;
+  await tick(event('c'));
+  await tick(event('d'));
+  assert.deepEqual(body().pending, ['open']);
+  available = true;
+  await tick(event('d'));
+  assert.equal(seen.length, 3);
+  assert.equal(seen[2].incident_id, seen[0].incident_id);
+  await tick(clean);
+  assert.equal(body().incident, 'recovering');
+  await tick(null, 120000);
+  assert.equal(body().reason, 'evidence-stale');
+  assert.equal(body().incident, 'open');
+  fs.unlinkSync(target);
+  await tick(null);
+  assert.equal(body().reason, 'evidence-unreadable');
+  await tick(advisory, HOLD_DOWN);
+  assert.equal(body().incident, 'open');
+  assert.equal(seen.filter(e => e.tranzitie === 'close').length, 0);
+  await tick(clean);
+  await tick(clean, HOLD_DOWN - 1);
+  assert.equal(body().incident, 'recovering');
+  await tick(clean, 1);
+  assert.equal(seen.at(-1).tranzitie, 'close');
+  assert.equal(seen.at(-1).incident_id, seen[0].incident_id);
 });
 
 test('dashboard shows a contract label and marks suppressed delivery', async () => {

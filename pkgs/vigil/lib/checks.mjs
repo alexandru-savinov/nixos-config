@@ -120,6 +120,15 @@ function age(timestamp, limit, now) {
   return now - timestamp < limit ? green() : failed('age-stale');
 }
 
+const evidenceVerdicts = new Map([
+  ['ok', ['verde']],
+  ['event-observed', ['picat']],
+  ['freshness-missing', ['galben']],
+  ['collector-stale', ['NECITIT']],
+  ['age-stale', ['galben', 'NECITIT']],
+  ['receive-drops', ['picat', 'NECITIT']],
+]);
+
 export async function check(c, options = {}) {
   const started = performance.now();
   const env = options.env || process.env;
@@ -139,11 +148,21 @@ export async function check(c, options = {}) {
   const read = operation => filesystem(operation, options.fsTimeout ?? 10000);
   try {
     switch (c.verifica) {
-      case 'freshness': {
-        const stat = await read(() => io.stat(c.tinta));
-        if (!stat.isFile()) return unreadable('freshness-unreadable');
-        const result = age(stat.mtimeMs, duration(c.prag), clock());
-        return result.verdict === 'picat' ? answer('galben', result.motiv) : result;
+      case 'evidence': {
+        const body = await read(() => io.readFile(c.tinta, 'utf8'));
+        if (Buffer.byteLength(body) > 4096) return unreadable('evidence-unreadable');
+        const snapshot = JSON.parse(body);
+        if (age(snapshot?.evaluated_at, duration(c.prag), clock()).verdict !== 'verde')
+          return unreadable('evidence-stale');
+        const result = snapshot.checks?.[c.nume];
+        if (!result || !evidenceVerdicts.get(result.motiv)?.includes(result.verdict))
+          return unreadable('evidence-unreadable');
+        if (result.motiv === 'event-observed') {
+          if (typeof result.eventId !== 'string' || !/^(?:[a-f0-9]{32}|legacy-[0-9]{1,16})$/.test(result.eventId))
+            return unreadable('evidence-unreadable');
+          return { ...failed(result.motiv), eventId: result.eventId };
+        }
+        return answer(result.verdict, result.motiv);
       }
       case 'tcp': return await tcp(c.tinta);
       case 'http': {
@@ -229,7 +248,6 @@ export async function check(c, options = {}) {
       default: return unreadable('contract-invalid');
     }
   } catch (error) {
-    if (c.verifica === 'freshness' && error.code === 'ENOENT') return answer('galben', 'freshness-missing');
     if (['tcp', 'http'].includes(c.verifica) && error.message === 'request-failed') return failed('network-unreachable');
     return unreadable(`${c.verifica === 'hass-state' ? 'hass' : c.verifica}-unreadable`);
   }

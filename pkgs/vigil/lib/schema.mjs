@@ -3,7 +3,7 @@ import net from 'node:net';
 import { NAME, duration } from './common.mjs';
 import { parseToml } from './toml.mjs';
 
-const TYPES = ['tcp', 'http', 'unit', 'age', 'freshness', 'disk', 'mount', 'cmd', 'hass-state'];
+const TYPES = ['tcp', 'http', 'unit', 'age', 'evidence', 'disk', 'mount', 'cmd', 'hass-state'];
 // Borrowed vocabulary (labels only; no check branches on them). `dimension` is
 // the kind of promise, `driver` is whom it serves. The seven dimensions and the
 // first three drivers are ODCS v3.0.0's own names (quality.dimension, sla.driver);
@@ -81,8 +81,8 @@ export function validate(document) {
   if (c.verifica === 'age') {
     if (!(path.isAbsolute(c.tinta) || /^unit:[a-zA-Z0-9@_.:-]+\.service$/.test(c.tinta))) fail();
     duration(c.prag);
-  } else if (c.verifica === 'freshness') {
-    if (!path.isAbsolute(c.tinta) || c.page !== false || document.spune.nivel !== 'nota') fail();
+  } else if (c.verifica === 'evidence') {
+    if (!path.isAbsolute(c.tinta)) fail();
     duration(c.prag);
   } else if (c.verifica === 'disk') {
     if (!path.isAbsolute(c.tinta) || !Number.isInteger(c.prag) || c.prag < 1 || c.prag > 100) fail();

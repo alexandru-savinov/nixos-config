@@ -2,10 +2,10 @@
 nume = "unifi-config-change"
 ce = "UniFi: Configuration change"
 driver = "operational"
-verifica = "age"
-tinta = "/var/lib/unifi-syslog/config-change-clean"
+verifica = "evidence"
+tinta = "/var/lib/unifi-syslog/evidence.json"
 picat_dupa = 2
-prag = "20m"
+prag = "2m"
 page = true
 
 [spune]

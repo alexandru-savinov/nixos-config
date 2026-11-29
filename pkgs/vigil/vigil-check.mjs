@@ -120,8 +120,11 @@ export async function run(entries, options = {}) {
   for (let index = 0; index < entries.length; index++) {
     const c = entries[index].contract;
     const result = results[index];
-    const count = result.verdict === 'NECITIT' ? 'necitit' : result.verdict;
-    counts[count] = (counts[count] ?? 0) + 1;
+    // Advisory samples are visible per check. The persisted state uses the
+    // existing unreadable verdict so an advisory cannot advance recovery.
+    const advisory = result.verdict === 'galben';
+    const verdict = advisory ? 'NECITIT' : result.verdict;
+    if (!advisory) counts[verdict === 'NECITIT' ? 'necitit' : verdict]++;
     const ack = ackIdentity(root, c.nume);
     const previous = Object.hasOwn(store.contracts, c.nume) ? store.contracts[c.nume] : undefined;
     if (enabled && previous?.open && !previous.openDelivered
@@ -129,7 +132,7 @@ export async function run(entries, options = {}) {
       events.push({ gazda, nume: c.nume, verdict: 'picat', tranzitie: 'open', nivel: c.nivel,
         event_id: randomUUID(), incident_id: previous.open, occurred_at: previous.open });
     }
-    const transition = advance(previous, c, result.verdict, { now, gazda, ack: ack !== null });
+    const transition = advance(previous, c, verdict, { now, gazda, ack: ack !== null, advisory, eventId: result.eventId });
     store.contracts[c.nume] = { ...transition.state, nivel: c.nivel };
     // An incident whose open was suppressed has no sent open: its close is
     // not sent either, whatever the paging setting is by then.
@@ -140,6 +143,17 @@ export async function run(entries, options = {}) {
     if (transition.retireNota) {
       store.queue = store.queue.filter(event => event.nume !== c.nume || event.tranzitie !== 'nota');
       store.cleanup.push({ name: c.nume, marker: true, ack });
+    }
+    if (result.eventId && previous?.open && transition.events.some(event => event.tranzitie === 'open')) {
+      // Keep an undelivered original open. During a delivery outage the latest
+      // repeat can supersede queued repeats for this same episode.
+      let keepFirst = !previous.openDelivered;
+      store.queue = store.queue.filter(event => {
+        if (event.nume !== c.nume || event.incident_id !== previous.open || event.tranzitie !== 'open') return true;
+        if (!keepFirst) return false;
+        keepFirst = false;
+        return true;
+      });
     }
     events.push(...transition.events);
     if (enabled && transition.state.nota && !transition.state.notaDelivered
@@ -182,8 +196,7 @@ export async function run(entries, options = {}) {
   if (enabled) await drain(root, store, options.deliver || ((event, timeout) => invokeSay([], event, env, timeout)), { boundary });
 
   const stare = counts.necitit || !entries.length ? 'NECITIT'
-    : counts.picat || Object.values(store.contracts).some(state => state.open) ? 'picat'
-      : counts.galben ? 'galben' : 'verde';
+    : counts.picat || Object.values(store.contracts).some(state => state.open) ? 'picat' : 'verde';
   const completed = iso(clock());
   atomicWrite(statePath(root, 'row.json'), { gazda, stare, la: completed, ...counts });
   const published = { run_id: env.INVOCATION_ID || randomUUID(), la: completed, ...counts };

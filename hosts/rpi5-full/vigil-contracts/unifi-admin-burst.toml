@@ -2,10 +2,10 @@
 nume = "unifi-admin-burst"
 ce = "UniFi: Failed admin login burst"
 driver = "operational"
-verifica = "age"
-tinta = "/var/lib/unifi-syslog/admin-burst-clean"
+verifica = "evidence"
+tinta = "/var/lib/unifi-syslog/evidence.json"
 picat_dupa = 2
-prag = "20m"
+prag = "2m"
 page = true
 
 [spune]

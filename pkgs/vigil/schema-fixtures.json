@@ -10,13 +10,13 @@
     "accept": true
   },
   {
-    "name": "freshness-warning",
-    "source": "[contract]\nnume = \"fixture\"\nce = \"Fixture\"\nverifica = \"freshness\"\ntinta = \"/var/lib/fixture/last-line\"\npicat_dupa = 1\nprag = \"30m\"\npage = false\n[spune]\nnivel = \"nota\"\n",
+    "name": "evidence",
+    "source": "[contract]\nnume = \"fixture\"\nce = \"Fixture\"\nverifica = \"evidence\"\ntinta = \"/var/lib/fixture/evidence.json\"\npicat_dupa = 2\nprag = \"2m\"\n[spune]\nnivel = \"incident\"\n",
     "accept": true
   },
   {
-    "name": "freshness-page",
-    "source": "[contract]\nnume = \"fixture\"\nce = \"Fixture\"\nverifica = \"freshness\"\ntinta = \"/var/lib/fixture/last-line\"\npicat_dupa = 1\nprag = \"30m\"\npage = true\n[spune]\nnivel = \"nota\"\n",
+    "name": "evidence-relative",
+    "source": "[contract]\nnume = \"fixture\"\nce = \"Fixture\"\nverifica = \"evidence\"\ntinta = \"fixture/evidence.json\"\npicat_dupa = 2\nprag = \"2m\"\n[spune]\nnivel = \"incident\"\n",
     "accept": false
   },
   {

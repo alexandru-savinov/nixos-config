@@ -55,6 +55,7 @@ let
     SystemCallFilter = [
       "@system-service"
       "~socket socketpair connect sendto sendmsg sendmmsg"
+      "~@aio"
     ];
     MemoryMax = "64M";
     TasksMax = 4;
@@ -115,14 +116,15 @@ in
     };
   };
 
-  # Same clean/stale stamps and Vigil incident delivery as soc-vigil-alarms.
+  # Refresh one shared snapshot before Vigil samples the UniFi contracts.
   systemd.services.soc-vigil-alarms-unifi = {
     description = "Evaluate UniFi events for the SOC Vigil alarms";
     wantedBy = [ "vigil.service" ];
     before = [ "vigil.service" ];
     serviceConfig = sandbox // {
       Type = "oneshot";
-      ExecStart = "${python} --alarm-stamps";
+      ExecStartPre = "${pkgs.coreutils}/bin/rm -f /var/lib/${name}/evidence.json";
+      ExecStart = "${python} --evaluate";
       TimeoutStartSec = "15s";
     };
   };

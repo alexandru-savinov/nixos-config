@@ -4,7 +4,7 @@ import { HOLD_DOWN } from './incident.mjs';
 
 const verdicts = ['verde', 'galben', 'picat', 'NECITIT'];
 const reasons = new Set(('ok check-unreadable contract-invalid tcp-timeout tcp-unreachable tcp-unreadable network-unreachable '
-  + 'mount-unreadable mount-absent age-unreadable age-stale freshness-missing freshness-unreadable http-status http-pattern http-body http-freshness http-stale http-unreadable '
+  + 'mount-unreadable mount-absent age-unreadable age-stale freshness-missing evidence-unreadable evidence-stale collector-stale event-observed receive-drops http-status http-pattern http-body http-freshness http-stale http-unreadable '
   + 'unit-unreadable unit-unknown unit-inactive unit-result disk-unreadable disk-full cmd-allow cmd-denied cmd-execution cmd-value cmd-unreadable '
   + 'hass-config hass-token hass-timeout hass-response hass-state hass-unavailable hass-value hass-unreadable').split(' '));
 const descriptions = {
@@ -19,7 +19,11 @@ const descriptions = {
   'age-unreadable': 'success timestamp unavailable',
   'age-stale': 'last success is too old',
   'freshness-missing': 'no lines received',
-  'freshness-unreadable': 'freshness evidence unavailable',
+  'evidence-unreadable': 'evaluator evidence unavailable',
+  'evidence-stale': 'evaluator evidence has expired',
+  'collector-stale': 'collector heartbeat has expired',
+  'event-observed': 'qualifying event observed',
+  'receive-drops': 'UDP receive queue dropped datagrams',
   'disk-full': 'disk usage reached the configured limit',
   'mount-absent': 'required mount is absent',
   'unit-inactive': 'service is not active',

@@ -35,7 +35,10 @@ lib.listToAttrs (map
       url = "http://${address}:${toString port}/checks/${contract.nume}";
       interval = "1m";
       # Failed equality conditions retain the resolved diagnostic in Gatus 5.31.
-      conditions = [ "[STATUS] == 200" "[BODY].stare == verde" "[BODY].detail == ok" ];
+      conditions = [ "[STATUS] == 200" ] ++ (
+        if contract.verifica == "evidence" then [ "[BODY].stare == any(verde, galben)" "[BODY].fresh == true" ]
+        else [ "[BODY].stare == verde" "[BODY].detail == ok" ]
+      );
     };
   })
   contracts)

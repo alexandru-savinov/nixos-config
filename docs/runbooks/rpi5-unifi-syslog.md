@@ -6,32 +6,56 @@ the filter table can accept a trusted interface. systemd owns the socket and
 passes it to a standard-library Python worker running as `unifi-syslog`. This
 uses one parser process for reception, classification and rotation on the 4 GB
 Pi. The worker runs in a private network namespace and can only receive on the
-inherited socket. The Ubiquiti instructions specify a server and port. Use UDP
-for this deployment. [UniFi System Logs & SIEM Integration](https://help.ui.com/hc/en-us/articles/33349041044119-UniFi-System-Logs-SIEM-Integration)
+inherited socket. Ubiquiti's external SIEM setup documents a server and port,
+and its port reference lists UDP for syslog. Keep the gateway on UDP.
+[UniFi System Logs & SIEM Integration](https://help.ui.com/hc/en-us/articles/33349041044119-UniFi-System-Logs-SIEM-Integration)
+[Ubiquiti Required Ports Reference](https://help.ui.com/hc/en-us/articles/218506997-Required-Ports-Reference)
 
-Files under `/var/lib/unifi-syslog/` are readable by the receiver and root.
-The four 48 MiB JSONL segments retain at most 192 MiB of events. The active
-segment is `events.jsonl`. Rotation discards the oldest segment. The small
-`stats.json` snapshot counts accepted messages by class, including firewall
-blocks, and records the sender and receipt time. Unknown messages are
-retained as raw lines in JSONL. Event contents stay on rpi5. Use only synthetic
-fixtures in the public repository, and share only relevant summaries in
-`soc/FINDINGS`.
+UDP syslog has no sender authentication. A host already on the same LAN can
+forge well-formed lines with the gateway's source address. Those lines can
+count as traffic and raise or prolong recorded alarms. A line has no direct
+clear operation. Automatic recovery still depends on elapsed time and the
+health of this unauthenticated feed. Treat quiet periods and notifications
+as observations from the collector, and corroborate significant events in
+the UniFi console. A flood can also crowd out legitimate messages.
 
-Vigil samples the feed every five minutes. `unifi-feed` is `verde` when the
-last accepted line is younger than 30 minutes and `galben` when it is stale
-or no lines have arrived. The SOC alarm stamp checks use the existing Vigil
-incident delivery for these events.
+The four 48 MiB JSONL segments under `/var/lib/unifi-syslog/` retain up to
+192 MiB of named event files. The receiver and root can read `events.jsonl`,
+the rotated segments, and `stats.json`. Firewall blocks count toward valid
+traffic. Unknown events with a valid envelope are retained as raw lines.
+Empty or malformed datagrams increment `rejected` without refreshing
+`last_received`. Duplicate CEF security keys increment `ambiguous`. Linux
+reports UDP queue drops via `SO_RXQ_OVFL` on a subsequent datagram. Check
+`rx_drops` for the last reporting socket's counter and `last_drop` for when
+the collector observed a change. A 20-minute drop warning prevents quiet
+alarm samples during that window. Event contents stay on rpi5. Use synthetic
+fixtures in the repository and share only relevant summaries in `soc/FINDINGS`.
+
+Vigil samples the feed every five minutes. A fresh heartbeat and a valid
+line from the last 30 minutes give `unifi-feed` a `verde` verdict. No valid
+lines or a stale feed gives `galben` in the per-check dashboard. Gatus accepts
+fresh advisory results, so the tiles can pass before the owner enables
+export. A stopped collector with prior traffic, recent queue drops, and
+missing or expired evaluator evidence have explicit failure diagnostics.
+The evaluator publishes only fixed verdicts, reasons and opaque event IDs
+for Vigil in `evidence.json`.
 
 - IPS alerts at medium or above (CEF severity 4–10 or the equivalent text).
 - Three failed admin logins within a rolling five-minute window across sources.
 - Successful admin login from a known source outside `192.168.1.0/24` and
   `192.168.30.0/24`. The source comes from the login event. An absent or
-  invalid source is recorded as unknown.
+  invalid source is recorded as unknown. Duplicate security fields in an
+  admin login raise this alarm, and duplicates in an IPS event classify
+  the event as high severity.
 - Configuration changes.
 
-Each alarm stays active for 20 minutes after the latest qualifying event so
-the existing two-sample Vigil threshold can observe it.
+Each alarm stays active for 20 minutes after its latest event. The first
+notification follows Vigil's two-sample threshold. A later qualifying event
+seen on a subsequent sample can send another notification on the same
+incident. Recovery requires a fresh evaluator snapshot, a collector heartbeat
+younger than 90 seconds, recent valid traffic, and Vigil's 30-minute
+continuous healthy hold. An advisory or unavailable sample interrupts that
+hold.
 
 ## OWNER STEP
 
@@ -45,7 +69,7 @@ available Security/Threats, Admin/System, Clients and Firewall categories.
 
 ## Closing check
 
-1. **Red, before the owner step.** Verify that `unifi-syslog.socket` is active.
+1. **Before the owner step.** Verify that `unifi-syslog.socket` is active.
    After one Vigil tick, `unifi-feed` should be `galben` with reason
    `freshness-missing` when the receiver has seen no lines.
 
@@ -59,7 +83,7 @@ available Security/Threats, Admin/System, Clients and Firewall categories.
    `verde`.
 
    ```sh
-   sudo jq '{sender, lines, last_received, counts}' /var/lib/unifi-syslog/stats.json
+   sudo jq '{sender, lines, last_received, published_at, rejected, ambiguous, rx_drops, last_drop, counts}' /var/lib/unifi-syslog/stats.json
    sudo jq '.checks["unifi-feed"] | {verdict, reason}' /var/lib/vigil/dashboard.json
    ```
 
@@ -87,10 +111,14 @@ available Security/Threats, Admin/System, Clients and Firewall categories.
    sudo jq '{lines, unknown: (.counts.unknown // 0)}' /var/lib/unifi-syslog/stats.json
 
    # On the other LAN host or routed tailnet host
-   printf 'unifi-syslog-closing-probe\n' | nc -u -w 1 192.168.1.37 5514
+   printf '<134>Nov 29 12:00:00 fixture.example: Syslog closing probe\n' | nc -u -w 1 192.168.1.37 5514
    ```
 
-5. Compare the captured wire shapes privately on rpi5 with the parser
+5. After a cold boot and a firewall reload, repeat the socket-status and
+   sender checks. Review the receiver and evaluator journals for startup,
+   syscall or write errors.
+
+6. Compare the captured wire shapes privately on rpi5 with the parser
    fixtures. Add synthetic fixtures that reproduce the same headers, IDs and
    fields with invented values, extend the matching test assertions, and run
    `python3 tests/test_unifi_syslog.py`. Keep captures and any fixtures that

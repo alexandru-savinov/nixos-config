@@ -51,6 +51,15 @@ for (const [name, profile] of Object.entries(profiles)) {
       expected: variant === 'good' });
   }
 }
+const feed = config.endpoints.find(e => e.group === 'rpi5' && e.name === 'Vigil: UniFi syslog freshness');
+assert.ok(feed, 'missing UniFi feed tile');
+for (const [stare, fresh, expected] of [
+  ['verde', true, true], ['galben', true, true], ['galben', false, false],
+  ['picat', true, false], ['NECITIT', true, false],
+]) {
+  cases.push({ endpoint: feed, name: `fixture-${cases.length}`, variant: `${stare}/${fresh}`,
+    status: 200, body: JSON.stringify({ stare, fresh, detail: stare === 'verde' ? 'ok' : 'feed evidence' }), expected });
+}
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'gatus-native-test-'));
 const server = http.createServer((req, res) => {
   const item = cases[Number(req.url.slice(1))];

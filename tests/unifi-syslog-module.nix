@@ -3,6 +3,7 @@ let
   host = self.nixosConfigurations.rpi5-full;
   cfg = host.config;
   firewall = cfg.networking.firewall;
+  tiles = cfg.services.gatus-tailscale.endpoints;
   socket = cfg.systemd.sockets.unifi-syslog;
   receiver = cfg.systemd.services.unifi-syslog.serviceConfig;
   evaluator = cfg.systemd.services.soc-vigil-alarms-unifi;
@@ -42,23 +43,33 @@ let
       && receiver.NoNewPrivileges && receiver.PrivateNetwork && receiver.PrivateDevices
       && receiver.CapabilityBoundingSet == "" && receiver.RestrictAddressFamilies == [ "AF_UNIX" ]
       && builtins.elem "~socket socketpair connect sendto sendmsg sendmmsg" receiver.SystemCallFilter
+      && builtins.elem "~@aio" receiver.SystemCallFilter
       && receiver.StandardInput == "socket" && receiver.StandardOutput == "journal"
       && receiver.MemoryMax == "64M" && receiver.LimitFSIZE == 50331648
       && lib.hasInfix "--sender 192.168.1.1" receiver.ExecStart;
-    feed = feed.verifica == "freshness" && feed.prag == "30m" && !feed.page && feed.nivel == "nota"
-      && feed.tinta == "/var/lib/unifi-syslog/stats.json";
+    feed = feed.verifica == "evidence" && feed.prag == "2m" && !feed.page && feed.nivel == "nota"
+      && feed.tinta == "/var/lib/unifi-syslog/evidence.json";
     alarms = evaluator.wantedBy == [ "vigil.service" ] && evaluator.before == [ "vigil.service" ]
       && evaluator.serviceConfig.User == receiver.User
       && evaluator.serviceConfig.StateDirectory == receiver.StateDirectory
-      && lib.hasSuffix "--alarm-stamps" evaluator.serviceConfig.ExecStart
+      && lib.hasSuffix "-f /var/lib/unifi-syslog/evidence.json" (evaluator.serviceConfig.ExecStartPre or "")
+      && lib.hasSuffix "--evaluate" evaluator.serviceConfig.ExecStart
       && lib.all
       (name:
         let alarm = contract name; in
-        alarm.verifica == "age" && alarm.prag == "20m" && alarm.picat_dupa == 2
+        alarm.verifica == "evidence" && alarm.prag == "2m" && alarm.picat_dupa == 2
           && alarm.nivel == "incident" && alarm.page
-          && alarm.tinta == "/var/lib/unifi-syslog/${name}-clean"
+          && alarm.tinta == feed.tinta
       )
       [ "ips" "admin-burst" "admin-non-lan" "config-change" ];
+    gatus-advisory = lib.all
+      (name: tiles."rpi5-vigil-unifi-${name}".conditions == [
+        "[STATUS] == 200"
+        "[BODY].stare == any(verde, galben)"
+        "[BODY].fresh == true"
+      ])
+      [ "feed" "ips" "admin-burst" "admin-non-lan" "config-change" ]
+    && tiles.rpi5-vigil.conditions == [ "[STATUS] == 200" "[BODY].stare == verde" ];
     full-host-only = !(self.nixosConfigurations.rpi5.config.systemd.sockets ? unifi-syslog);
   };
   failed = builtins.attrNames (lib.filterAttrs (_: passed: !passed) checks);

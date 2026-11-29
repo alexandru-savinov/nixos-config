@@ -2,10 +2,10 @@
 nume = "unifi-ips"
 ce = "UniFi: IPS alert at medium severity or above"
 driver = "operational"
-verifica = "age"
-tinta = "/var/lib/unifi-syslog/ips-clean"
+verifica = "evidence"
+tinta = "/var/lib/unifi-syslog/evidence.json"
 picat_dupa = 2
-prag = "20m"
+prag = "2m"
 page = true
 
 [spune]

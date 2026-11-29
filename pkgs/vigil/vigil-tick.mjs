@@ -6,10 +6,8 @@ import { atomicWrite, stateRoot, statePath, validTime } from './lib/common.mjs';
 
 export function validCounts(value) {
   const keys = ['run_id', 'la', 'verde', 'picat', 'necitit'];
-  const hasWarnings = value != null && Object.hasOwn(value, 'galben');
   return value && typeof value === 'object' && !Array.isArray(value)
-    && Object.keys(value).length === keys.length + Number(hasWarnings) && keys.every(key => Object.hasOwn(value, key))
-    && (!hasWarnings || Number.isSafeInteger(value.galben) && value.galben >= 0)
+    && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key))
     && typeof value.run_id === 'string' && /^[a-zA-Z0-9-]{1,128}$/.test(value.run_id)
     && validTime(value.la)
     && ['verde', 'picat', 'necitit'].every(key => Number.isSafeInteger(value[key]) && value[key] >= 0);
@@ -57,7 +55,7 @@ export function response(root, method = 'GET', target = '/', now = Date.now(), e
           const age = now - Date.parse(counts.la);
           // Gatus presents the existing verdict; it does not drive incident state.
           counts.stare = age >= 0 && age < 900000 && row.la === counts.la
-            && ['verde', 'galben', 'picat', 'NECITIT'].includes(row.stare) ? row.stare : 'NECITIT';
+            && ['verde', 'picat', 'NECITIT'].includes(row.stare) ? row.stare : 'NECITIT';
         }
         if (checkName) {
           const check = dashboardCheck(root, checkName, counts, now, env);
