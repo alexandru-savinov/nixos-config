@@ -104,7 +104,9 @@ in
 
   systemd.services.${name} = {
     description = "Collect UniFi gateway syslog";
+    wantedBy = [ "multi-user.target" ];
     requires = [ "${name}.socket" ];
+    partOf = [ "${name}.socket" ];
     after = [ "${name}.socket" ];
     serviceConfig = sandbox // {
       ExecStart = "${python} --sender ${sender} --lan 192.168.1.0/24 --lan 192.168.30.0/24";
@@ -121,8 +123,11 @@ in
     description = "Evaluate UniFi events for the SOC Vigil alarms";
     wantedBy = [ "vigil.service" ];
     before = [ "vigil.service" ];
+    after = [ "${name}.service" ];
     serviceConfig = sandbox // {
       Type = "oneshot";
+      # Read the host socket's /proc/net/udp row without opening network sockets.
+      PrivateNetwork = false;
       ExecStartPre = "${pkgs.coreutils}/bin/rm -f /var/lib/${name}/evidence.json";
       ExecStart = "${python} --evaluate";
       TimeoutStartSec = "15s";

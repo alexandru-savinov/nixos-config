@@ -3,40 +3,41 @@
 The receiver accepts UDP syslog at `192.168.1.37:5514` from `192.168.1.1` on
 `end0`. The host's iptables rules drop other traffic to that listener before
 the filter table can accept a trusted interface. systemd owns the socket and
-passes it to a standard-library Python worker running as `unifi-syslog`. This
-uses one parser process for reception, classification and rotation on the 4 GB
-Pi. The worker runs in a private network namespace and can only receive on the
-inherited socket. Ubiquiti's external SIEM setup documents a server and port,
+passes it to a standard-library Python worker running as `unifi-syslog`. The
+worker starts at boot so it can report its heartbeat before any datagrams
+arrive. It runs in a private network namespace and receives on the inherited
+socket. Ubiquiti's external SIEM setup documents a server and port,
 and its port reference lists UDP for syslog. Keep the gateway on UDP.
 [UniFi System Logs & SIEM Integration](https://help.ui.com/hc/en-us/articles/33349041044119-UniFi-System-Logs-SIEM-Integration)
 [Ubiquiti Required Ports Reference](https://help.ui.com/hc/en-us/articles/218506997-Required-Ports-Reference)
 
-UDP syslog has no sender authentication. A host already on the same LAN can
-forge well-formed lines with the gateway's source address. Those lines can
-count as traffic and raise or prolong recorded alarms. A line has no direct
-clear operation. Automatic recovery still depends on elapsed time and the
-health of this unauthenticated feed. Treat quiet periods and notifications
-as observations from the collector, and corroborate significant events in
-the UniFi console. A flood can also crowd out legitimate messages.
+The SOC lead accepted the residual risk of unauthenticated UDP syslog. A host
+already on the LAN can forge well-formed lines with the gateway's source
+address. Those lines can count as traffic and can only raise or prolong
+alarms. Recovery uses elapsed time and local collector health. The four
+alarms are advisory and their notifications say “unauthenticated gateway
+report.” Corroborate significant reports in the UniFi console. A flood can
+also crowd out legitimate messages.
 
 The four 48 MiB JSONL segments under `/var/lib/unifi-syslog/` retain up to
 192 MiB of named event files. The receiver and root can read `events.jsonl`,
-the rotated segments, and `stats.json`. Firewall blocks count toward valid
-traffic. Unknown events with a valid envelope are retained as raw lines.
+the rotated segments, `stats.json`, and `drops.json`. Firewall blocks count
+toward valid traffic. Unknown events with a valid envelope are retained as raw lines.
 Empty or malformed datagrams increment `rejected` without refreshing
-`last_received`. Duplicate CEF security keys increment `ambiguous`. Linux
-reports UDP queue drops via `SO_RXQ_OVFL` on a subsequent datagram. Check
-`rx_drops` for the last reporting socket's counter and `last_drop` for when
-the collector observed a change. A 20-minute drop warning prevents quiet
-alarm samples during that window. Event contents stay on rpi5. Use synthetic
+`last_received`. Duplicate CEF security keys increment `ambiguous`. At each
+tick the evaluator reads the socket's drop counter by inode from the host's
+`/proc/net/udp`, including after a burst followed by silence. It records the
+counter in `drops.json`. A counter change or a replacement socket starts a
+20-minute hold from `last_drop`, the time of observation. Steady counters
+allow the hold to expire. Event contents stay on rpi5. Use synthetic
 fixtures in the repository and share only relevant summaries in `soc/FINDINGS`.
 
 Vigil samples the feed every five minutes. A fresh heartbeat and a valid
 line from the last 30 minutes give `unifi-feed` a `verde` verdict. No valid
-lines or a stale feed gives `galben` in the per-check dashboard. Gatus accepts
-fresh advisory results, so the tiles can pass before the owner enables
-export. A stopped collector with prior traffic, recent queue drops, and
-missing or expired evaluator evidence have explicit failure diagnostics.
+lines or a stale feed gives `galben` for `unifi-feed` in the per-check dashboard.
+Gatus accepts fresh advisory results, so the tiles can pass before the owner
+enables export. A stopped collector, recent queue drops, and missing or expired
+evaluator evidence have explicit failure diagnostics.
 The evaluator publishes only fixed verdicts, reasons and opaque event IDs
 for Vigil in `evidence.json`.
 
@@ -52,10 +53,12 @@ for Vigil in `evidence.json`.
 Each alarm stays active for 20 minutes after its latest event. The first
 notification follows Vigil's two-sample threshold. A later qualifying event
 seen on a subsequent sample can send another notification on the same
-incident. Recovery requires a fresh evaluator snapshot, a collector heartbeat
-younger than 90 seconds, recent valid traffic, and Vigil's 30-minute
-continuous healthy hold. An advisory or unavailable sample interrupts that
-hold.
+incident. Recovery requires a fresh evaluator snapshot, a live receiver with
+a heartbeat younger than 90 seconds, observable socket counters with no
+active drop hold, and Vigil's 30-minute continuous healthy hold. The age of
+the last datagram affects only `unifi-feed`. A quiet, healthy collector can
+therefore close an incident 50 minutes after the last qualifying event,
+rounded up to a Vigil tick.
 
 ## OWNER STEP
 
@@ -74,7 +77,7 @@ available Security/Threats, Admin/System, Clients and Firewall categories.
    `freshness-missing` when the receiver has seen no lines.
 
    ```sh
-   systemctl is-active unifi-syslog.socket
+   systemctl is-active unifi-syslog.socket unifi-syslog.service
    sudo jq '.checks["unifi-feed"] | {verdict, reason}' /var/lib/vigil/dashboard.json
    ```
 
@@ -83,7 +86,8 @@ available Security/Threats, Admin/System, Clients and Firewall categories.
    `verde`.
 
    ```sh
-   sudo jq '{sender, lines, last_received, published_at, rejected, ambiguous, rx_drops, last_drop, counts}' /var/lib/unifi-syslog/stats.json
+   sudo jq '{sender, lines, last_received, published_at, rejected, ambiguous, counts}' /var/lib/unifi-syslog/stats.json
+   sudo jq '{rx_drops, last_drop}' /var/lib/unifi-syslog/drops.json
    sudo jq '.checks["unifi-feed"] | {verdict, reason}' /var/lib/vigil/dashboard.json
    ```
 

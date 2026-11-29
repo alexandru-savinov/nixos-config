@@ -11,6 +11,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,9 +24,28 @@ LINES = FIXTURES.read_text().splitlines()
 
 
 def verdicts(root, now):
-    collector.evaluate(root, now)
+    table = root / "udp"
+    if table.exists():
+        with patch.object(collector, "UDP_TABLE", table, create=True):
+            collector.evaluate(root, now)
+    else:
+        collector.evaluate(root, now)
     return {name: value["verdict"] for name, value in
             json.loads((root / "evidence.json").read_text())["checks"].items()}
+
+
+def udp_row(root, inode, drops):
+    (root / "udp").write_text(
+        "  sl  local_address rem_address st tx_queue rx_queue tr tm->when retrnsmt uid timeout inode ref pointer drops\n"
+        f"   0: 2501A8C0:158A 00000000:0000 07 00000000:00000000 00:00000000 00000000 0 0 {inode} 2 0 {drops}\n"
+    )
+
+
+def publish(feed, now, inode=1234):
+    feed.stats.update(socket_inode=inode, receiver_pid=os.getpid())
+    if not (feed.directory / "udp").exists():
+        udp_row(feed.directory, inode, 0)
+    feed.publish(now)
 
 
 def wait_for_stats(root, process, predicate):
@@ -125,21 +145,23 @@ class UniFiSyslogTests(unittest.TestCase):
             self.assertEqual(set(verdicts(root, 2_000_000_000).values()), {"galben"})
             self.assertEqual(list(root.glob("*-clean")), [])
 
-    def test_stale_collector_heartbeat_or_receipt_cannot_recover_alarms(self):
+    def test_quiet_feed_does_not_interrupt_alarm_recovery(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             feed = collector.Feed(root, [])
             now = 2_000_000_000
             feed.record(LINES[3], "192.0.2.1", now)
-            feed.publish(now)
+            publish(feed, now)
             self.assertEqual(verdicts(root, now)["unifi-config-change"], "picat")
             self.assertEqual(verdicts(root, now + collector.ALARM_HOLD)["unifi-config-change"], "NECITIT")
             now += collector.FEED_AGE
-            feed.publish(now)
-            self.assertEqual(verdicts(root, now)["unifi-feed"], "galben")
-            self.assertEqual(verdicts(root, now)["unifi-config-change"], "NECITIT")
+            publish(feed, now)
+            self.assertEqual(verdicts(root, now), {
+                "unifi-feed": "galben", **{f"unifi-{name}": "verde" for name in collector.ALARMS},
+            })
+            self.assertEqual(feed.stats["last_received"], now - collector.FEED_AGE)
             feed.record(LINES[7], "192.0.2.1", now)
-            feed.publish(now)
+            publish(feed, now)
             self.assertEqual(verdicts(root, now)["unifi-config-change"], "verde")
             (root / "stats.json").unlink()
             self.assertEqual(verdicts(root, now)["unifi-config-change"], "galben")
@@ -153,11 +175,54 @@ class UniFiSyslogTests(unittest.TestCase):
                 "last_alarm": {"config-change": now}, "failed_admin": [],
             }))
             feed = collector.Feed(root, [])
-            feed.publish(now)
+            publish(feed, now)
             state = verdicts(root, now)
             self.assertEqual(state["unifi-feed"], "galben")
             self.assertEqual(state["unifi-config-change"], "picat")
-            self.assertNotIn("verde", state.values())
+            self.assertEqual(state["unifi-ips"], "verde")
+
+    def test_empty_live_feed_is_advisory_only_for_the_feed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            feed = collector.Feed(root, [])
+            now = 2_000_000_000
+            publish(feed, now)
+            self.assertEqual(verdicts(root, now), {
+                "unifi-feed": "galben", **{f"unifi-{name}": "verde" for name in collector.ALARMS},
+            })
+
+    def test_drop_samples_hold_on_counter_change_and_socket_replacement(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            feed = collector.Feed(root, [])
+            now = 2_000_000_000
+            feed.record(LINES[7], "192.0.2.1", now)
+            publish(feed, now)
+            self.assertEqual(verdicts(root, now)["unifi-ips"], "verde")
+            udp_row(root, 1234, 7)
+            publish(feed, now + 1)
+            self.assertEqual(verdicts(root, now + 1)["unifi-ips"], "NECITIT")
+
+            # Same address, different inode. A zero counter cannot discard
+            # loss on the old socket, including loss between evaluator runs.
+            udp_row(root, 5678, 0)
+            self.assertEqual(verdicts(root, now + 2)["unifi-ips"], "NECITIT")
+            now += 10
+            publish(feed, now, inode=5678)
+            self.assertEqual(verdicts(root, now)["unifi-ips"], "NECITIT")
+            drop_state = json.loads((root / "drops.json").read_text())
+            self.assertEqual(drop_state["rx_drops"], 0)
+            self.assertEqual(drop_state["last_drop"], now)
+
+            publish(feed, now + collector.ALARM_HOLD - 1, inode=5678)
+            self.assertEqual(verdicts(root, now + collector.ALARM_HOLD - 1)["unifi-ips"], "NECITIT")
+            publish(feed, now + collector.ALARM_HOLD, inode=5678)
+            self.assertEqual(verdicts(root, now + collector.ALARM_HOLD)["unifi-ips"], "verde")
+            # A replacement can hide unsampled loss even between two zero counts.
+            now += collector.ALARM_HOLD + 1
+            udp_row(root, 9012, 0)
+            publish(feed, now, inode=9012)
+            self.assertEqual(verdicts(root, now)["unifi-ips"], "NECITIT")
 
     def test_alarm_windows_and_local_source_policy(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -171,12 +236,12 @@ class UniFiSyslogTests(unittest.TestCase):
             receiver.record(LINES[2], "192.0.2.1", now)
             receiver.record(LINES[2], "192.0.2.1", now + 300)
             receiver.record(LINES[2], "192.0.2.1", now + 301)
-            receiver.publish(now + 301)
+            publish(receiver, now + 301)
             self.assertEqual(set(verdicts(root, now + 301).values()), {"verde"})
             receiver = collector.Feed(root, [ipaddress.ip_network("192.0.2.0/24")])
             for line in LINES[:4]:
                 receiver.record(line, "192.0.2.1", now + 302)
-            receiver.publish(now + 302)
+            publish(receiver, now + 302)
             self.assertEqual(verdicts(root, now + 302), {
                 "unifi-feed": "verde",
                 **{f"unifi-{name}": "picat" for name in collector.ALARMS},
@@ -184,7 +249,7 @@ class UniFiSyslogTests(unittest.TestCase):
             first = receiver.stats["last_alarm_id"]["config-change"]
             receiver.record(LINES[3], "192.0.2.1", now + 302)
             self.assertNotEqual(receiver.stats["last_alarm_id"]["config-change"], first)
-            receiver.publish(now + 302 + collector.ALARM_HOLD)
+            publish(receiver, now + 302 + collector.ALARM_HOLD)
             self.assertEqual(set(verdicts(root, now + 302 + collector.ALARM_HOLD).values()), {"verde"})
 
     def test_loopback_receiver_filters_sender_and_counts_without_logging_blocks(self):
@@ -224,8 +289,8 @@ class UniFiSyslogTests(unittest.TestCase):
                     _, stderr = process.communicate(timeout=5)
                     self.assertEqual(stderr, b"")
 
-    @unittest.skipUnless(sys.platform == "linux", "SO_RXQ_OVFL is Linux-specific")
-    def test_kernel_receive_queue_drops_block_recovery_without_refreshing_receipt(self):
+    @unittest.skipUnless(sys.platform == "linux", "/proc/net/udp is Linux-specific")
+    def test_terminal_kernel_overflow_blocks_recovery_with_no_later_datagram(self):
         with (tempfile.TemporaryDirectory() as tmp,
               socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as listener,
               socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender):
@@ -244,11 +309,7 @@ class UniFiSyslogTests(unittest.TestCase):
                     for _ in range(128):
                         sender.sendto(b"", target)
                     process.send_signal(signal.SIGCONT)
-                    # The kernel attaches the counter to a later datagram.
-                    for _ in range(30):
-                        sender.sendto(b"", target)
-                        time.sleep(0.025)
-                    after = wait_for_stats(root, process, lambda value: value.get("rx_drops", 0) > 0)
+                    after = wait_for_stats(root, process, lambda value: value["rejected"] > 0)
                     self.assertEqual(after["lines"], 1)
                     self.assertEqual(after["last_received"], before["last_received"])
                     checks = verdicts(root, time.time())
@@ -256,12 +317,53 @@ class UniFiSyslogTests(unittest.TestCase):
                     self.assertEqual(checks["unifi-config-change"], "NECITIT")
                     self.assertEqual(json.loads((root / "evidence.json").read_text())["checks"]["unifi-feed"]["motiv"],
                                      "receive-drops")
+                    self.assertGreater(json.loads((root / "drops.json").read_text())["rx_drops"], 0)
                 finally:
                     if process.poll() is None:
                         process.send_signal(signal.SIGCONT)
                         process.terminate()
                     _, stderr = process.communicate(timeout=5)
                     self.assertEqual(stderr, b"")
+
+            listener.close()
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as replacement:
+                replacement.bind(target)
+                with subprocess.Popen(command, stdin=replacement, stderr=subprocess.PIPE,
+                                      env={**os.environ, "STATE_DIRECTORY": tmp}) as process:
+                    try:
+                        fresh = wait_for_stats(root, process, lambda value: value.get("receiver_pid") == process.pid)
+                        self.assertNotEqual(fresh["socket_inode"], before["socket_inode"])
+                        self.assertEqual(fresh["last_received"], before["last_received"])
+                        self.assertEqual(verdicts(root, time.time())["unifi-config-change"], "NECITIT")
+                        drops = json.loads((root / "drops.json").read_text())
+                        self.assertEqual(drops["rx_socket"], fresh["socket_inode"])
+                        self.assertEqual(drops["rx_drops"], 0)
+                    finally:
+                        if process.poll() is None:
+                            process.terminate()
+                        _, stderr = process.communicate(timeout=5)
+                        self.assertEqual(stderr, b"")
+
+    @unittest.skipUnless(sys.platform == "linux", "/proc/net/udp is Linux-specific")
+    def test_stopped_receiver_cannot_recover_with_a_recent_heartbeat_and_live_socket(self):
+        with (tempfile.TemporaryDirectory() as tmp,
+              socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as listener,
+              socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender):
+            root = Path(tmp)
+            listener.bind(("127.0.0.1", 0))
+            command = [sys.executable, str(SCRIPT), "--sender", "127.0.0.1", "--lan", "192.0.2.0/24"]
+            with subprocess.Popen(command, stdin=listener, stderr=subprocess.PIPE,
+                                  env={**os.environ, "STATE_DIRECTORY": tmp}) as process:
+                try:
+                    sender.sendto(LINES[7].encode(), listener.getsockname())
+                    wait_for_stats(root, process, lambda value: value["lines"] == 1)
+                    self.assertEqual(verdicts(root, time.time())["unifi-ips"], "verde")
+                finally:
+                    if process.poll() is None:
+                        process.terminate()
+                    _, stderr = process.communicate(timeout=5)
+                    self.assertEqual(stderr, b"")
+            self.assertEqual(verdicts(root, time.time())["unifi-ips"], "NECITIT")
 
 
 if __name__ == "__main__":

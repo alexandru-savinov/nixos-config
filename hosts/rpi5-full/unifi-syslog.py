@@ -9,8 +9,6 @@ from pathlib import Path
 import re
 import signal
 import socket
-import struct
-import sys
 import time
 from uuid import uuid4
 
@@ -26,8 +24,7 @@ FEED_AGE = 30 * 60
 HEARTBEAT = 30
 BURST_WINDOW = 5 * 60
 BURST_COUNT = 3
-SO_RXQ_OVFL = getattr(socket, "SO_RXQ_OVFL", 40) if sys.platform == "linux" else None
-DROP_COUNT = struct.Struct("=I")
+UDP_TABLE = Path("/proc/net/udp")
 
 PRI = re.compile(r"^<([0-9]{1,3})>")
 ISO_TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|[+-][0-9]{2}:[0-9]{2})")
@@ -314,16 +311,56 @@ class Feed:
             self.stats["last_alarm_id"][reason] = uuid4().hex
         return new_episode
 
-    def record_drops(self, socket_id, count, now):
-        if self.stats.get("rx_socket") != socket_id or self.stats.get("rx_drops") != count:
-            self.stats.update(rx_socket=socket_id, rx_drops=count, last_drop=now)
-            return True
-        return False
-
     def publish(self, now):
         self.stats["failed_admin"] = list(self.failures)
         self.stats["published_at"] = now
         atomic_write(self.directory / "stats.json", json.dumps(self.stats) + "\n")
+
+
+def udp_drops(inode):
+    with UDP_TABLE.open(encoding="ascii") as table:
+        next(table, None)  # Header
+        for row in table:
+            fields = row.split()
+            if len(fields) == 13 and fields[9] == str(inode):
+                return int(fields[-1])
+    return None
+
+
+def sample_drops(directory, stats, now):
+    path = directory / "drops.json"
+    try:
+        previous = json.loads(path.read_text(encoding="ascii"))
+    except FileNotFoundError:
+        # Carry forward loss observed by the earlier ancillary-data receiver.
+        previous = {"last_drop": stats.get("last_drop")}
+    last_drop = previous["last_drop"]
+    if last_drop is not None and (type(last_drop) not in (int, float) or not 0 < last_drop <= now):
+        raise ValueError("invalid drop timestamp")
+
+    inode = stats.get("socket_inode")
+    count = udp_drops(inode) if inode is not None else None
+    if count is not None:
+        old_inode = previous.get("rx_socket")
+        old_count = previous.get("rx_drops", 0)
+        # A replacement hides any loss since the last sample of the old
+        # socket, even when the new counter starts at zero.
+        if count != old_count or old_inode not in (None, inode):
+            last_drop = now
+        sample = {"rx_socket": inode, "rx_drops": count, "last_drop": last_drop}
+        if sample != previous:
+            atomic_write(path, json.dumps(sample) + "\n")
+    return count is not None, last_drop
+
+
+def receiver_alive(pid):
+    if type(pid) is not int or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
 
 
 def evaluate(directory, now=None):
@@ -332,25 +369,27 @@ def evaluate(directory, now=None):
         now = time.time()
     received = stats.get("last_received")
     published = stats.get("published_at")
-    last_drop = stats.get("last_drop")
     observed = stats.get("last_alarm", {})
     ids = stats.get("last_alarm_id", {})
-    timestamps = [t for t in (received, published, last_drop) if t is not None]
+    timestamps = [t for t in (received, published) if t is not None]
     if any(type(t) not in (int, float) or not 0 < t <= now for t in (*timestamps, *observed.values())):
         raise ValueError("invalid stats timestamp")
 
+    socket_visible, last_drop = sample_drops(directory, stats, now)
     if last_drop is not None and now - last_drop < ALARM_HOLD:
         feed = {"verdict": "picat", "motiv": "receive-drops"}
         clean = {"verdict": "NECITIT", "motiv": "receive-drops"}
-    elif received is None and not stats.get("lines"):
+    elif not stats:
         feed = clean = {"verdict": "galben", "motiv": "freshness-missing"}
-    elif published is None or now - published >= 3 * HEARTBEAT:
+    elif (published is None or now - published >= 3 * HEARTBEAT or not socket_visible
+          or not receiver_alive(stats.get("receiver_pid"))):
         feed = clean = {"verdict": "NECITIT", "motiv": "collector-stale"}
-    elif received is None or now - received >= FEED_AGE:
-        feed = {"verdict": "galben", "motiv": "age-stale"}
-        clean = {"verdict": "NECITIT", "motiv": "age-stale"}
     else:
         feed = clean = {"verdict": "verde", "motiv": "ok"}
+        if received is None:
+            feed = {"verdict": "galben", "motiv": "freshness-missing" if not stats["lines"] else "age-stale"}
+        elif now - received >= FEED_AGE:
+            feed = {"verdict": "galben", "motiv": "age-stale"}
     checks = {"unifi-feed": feed}
     for reason in ALARMS:
         hit = observed.get(reason)
@@ -374,31 +413,22 @@ def receive(listener, feed, sender):
 
     signal.signal(signal.SIGTERM, stop)
     listener.settimeout(1)
-    ancillary_bytes = 0
-    socket_id = os.fstat(listener.fileno()).st_ino
-    if SO_RXQ_OVFL is not None:
-        listener.setsockopt(socket.SOL_SOCKET, SO_RXQ_OVFL, 1)
-        ancillary_bytes = socket.CMSG_SPACE(DROP_COUNT.size)
+    feed.stats.update(socket_inode=os.fstat(listener.fileno()).st_ino, receiver_pid=os.getpid())
     dirty = False
     next_publish = 0
     next_heartbeat = 0
     while not stopping:
         immediate = False
         try:
-            payload, control, flags, peer = listener.recvmsg(MAX_DATAGRAM, ancillary_bytes)
+            payload, _, flags, peer = listener.recvmsg(MAX_DATAGRAM)
         except TimeoutError:
             pass
         else:
-            now = time.time()
-            for level, kind, data in control:
-                if level == socket.SOL_SOCKET and kind == SO_RXQ_OVFL and len(data) == DROP_COUNT.size:
-                    immediate = feed.record_drops(socket_id, DROP_COUNT.unpack(data)[0], now)
-                    dirty = dirty or immediate
             if peer[0] == sender:
                 # UDP syslog frames one message per datagram. Preserve embedded
                 # newlines in JSON and strip only the optional wire terminator.
                 raw = "" if flags & socket.MSG_TRUNC else payload.decode("utf-8", "surrogateescape").removesuffix("\n").removesuffix("\r")
-                immediate = feed.record(raw, peer[0], now) or immediate
+                immediate = feed.record(raw, peer[0], time.time())
                 dirty = True
         elapsed = time.monotonic()
         if elapsed >= next_heartbeat or dirty and (immediate or elapsed >= next_publish):

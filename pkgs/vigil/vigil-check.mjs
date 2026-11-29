@@ -134,9 +134,10 @@ export async function run(entries, options = {}) {
     }
     const transition = advance(previous, c, verdict, { now, gazda, ack: ack !== null, advisory, eventId: result.eventId });
     store.contracts[c.nume] = { ...transition.state, nivel: c.nivel };
-    // An incident whose open was suppressed has no sent open: its close is
-    // not sent either, whatever the paging setting is by then.
-    if (previous?.openSuppressed) {
+    // A queued repeat can supply the open that paging originally suppressed.
+    // Keep its close behind it in the same durable queue.
+    if (previous?.openSuppressed && !store.queue.some(event => event.nume === c.nume
+      && event.incident_id === previous.open && event.tranzitie === 'open')) {
       for (const event of transition.events) if (event.tranzitie === 'close') orphanClose.add(event.event_id);
     }
     if (!transition.state.open) delete store.contracts[c.nume].openSuppressed;
@@ -178,7 +179,9 @@ export async function run(entries, options = {}) {
     for (const event of [...store.queue, ...events]) {
       if (!unpaged.has(event.nume)) continue;
       const state = store.contracts[event.nume];
-      if (event.tranzitie === 'open' && state?.open === event.incident_id) Object.assign(state, { openDelivered: true, openSuppressed: true });
+      if (event.tranzitie === 'open' && state?.open === event.incident_id && !state.openDelivered) {
+        Object.assign(state, { openDelivered: true, openSuppressed: true });
+      }
       if (event.tranzitie === 'nota' && state?.nota === event.incident_id) state.notaDelivered = true;
     }
     store.queue = store.queue.filter(event => !unpaged.has(event.nume));

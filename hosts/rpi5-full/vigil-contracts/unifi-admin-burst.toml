@@ -1,6 +1,6 @@
 [contract]
 nume = "unifi-admin-burst"
-ce = "UniFi: Failed admin login burst"
+ce = "UniFi advisory (unauthenticated gateway report): Failed admin login burst"
 driver = "operational"
 verifica = "evidence"
 tinta = "/var/lib/unifi-syslog/evidence.json"

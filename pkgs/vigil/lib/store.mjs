@@ -88,7 +88,10 @@ export async function drain(root, store, deliver, { now = () => Date.now(), budg
     boundary('delivered');
     store.queue.shift();
     const state = store.contracts[event.nume];
-    if (event.tranzitie === 'open' && state?.open === event.incident_id) state.openDelivered = true;
+    if (event.tranzitie === 'open' && state?.open === event.incident_id) {
+      state.openDelivered = true;
+      delete state.openSuppressed;
+    }
     if (event.tranzitie === 'nota' && state?.nota === event.incident_id) state.notaDelivered = true;
     saveStore(root, store);
     boundary('delivery-committed');

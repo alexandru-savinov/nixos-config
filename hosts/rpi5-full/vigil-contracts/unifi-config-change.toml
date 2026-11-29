@@ -1,6 +1,6 @@
 [contract]
 nume = "unifi-config-change"
-ce = "UniFi: Configuration change"
+ce = "UniFi advisory (unauthenticated gateway report): Configuration change"
 driver = "operational"
 verifica = "evidence"
 tinta = "/var/lib/unifi-syslog/evidence.json"

@@ -1,6 +1,6 @@
 [contract]
 nume = "unifi-ips"
-ce = "UniFi: IPS alert at medium severity or above"
+ce = "UniFi advisory (unauthenticated gateway report): IPS alert at medium severity or above"
 driver = "operational"
 verifica = "evidence"
 tinta = "/var/lib/unifi-syslog/evidence.json"

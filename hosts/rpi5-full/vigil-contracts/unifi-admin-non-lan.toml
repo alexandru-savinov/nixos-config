@@ -1,6 +1,6 @@
 [contract]
 nume = "unifi-admin-non-lan"
-ce = "UniFi: Admin login from outside the LAN"
+ce = "UniFi advisory (unauthenticated gateway report): Admin login from outside the LAN"
 driver = "operational"
 verifica = "evidence"
 tinta = "/var/lib/unifi-syslog/evidence.json"

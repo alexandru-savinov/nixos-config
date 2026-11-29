@@ -5,7 +5,8 @@ let
   firewall = cfg.networking.firewall;
   tiles = cfg.services.gatus-tailscale.endpoints;
   socket = cfg.systemd.sockets.unifi-syslog;
-  receiver = cfg.systemd.services.unifi-syslog.serviceConfig;
+  receiverUnit = cfg.systemd.services.unifi-syslog;
+  receiver = receiverUnit.serviceConfig;
   evaluator = cfg.systemd.services.soc-vigil-alarms-unifi;
   schema = import ../modules/services/vigil-schema.nix { inherit lib; };
   contract = name: schema.parse (../hosts/rpi5-full/vigil-contracts + "/unifi-${name}.toml");
@@ -46,12 +47,21 @@ let
       && builtins.elem "~@aio" receiver.SystemCallFilter
       && receiver.StandardInput == "socket" && receiver.StandardOutput == "journal"
       && receiver.MemoryMax == "64M" && receiver.LimitFSIZE == 50331648
-      && lib.hasInfix "--sender 192.168.1.1" receiver.ExecStart;
+      && lib.hasInfix "--sender 192.168.1.1" receiver.ExecStart
+      && receiverUnit.wantedBy == [ "multi-user.target" ]
+      && receiverUnit.requires == [ "unifi-syslog.socket" ]
+      && receiverUnit.partOf == [ "unifi-syslog.socket" ]
+      && receiverUnit.after == [ "unifi-syslog.socket" ];
     feed = feed.verifica == "evidence" && feed.prag == "2m" && !feed.page && feed.nivel == "nota"
       && feed.tinta == "/var/lib/unifi-syslog/evidence.json";
     alarms = evaluator.wantedBy == [ "vigil.service" ] && evaluator.before == [ "vigil.service" ]
+      && evaluator.after == [ "unifi-syslog.service" ]
       && evaluator.serviceConfig.User == receiver.User
       && evaluator.serviceConfig.StateDirectory == receiver.StateDirectory
+      && !evaluator.serviceConfig.PrivateNetwork
+      && evaluator.serviceConfig.CapabilityBoundingSet == ""
+      && evaluator.serviceConfig.RestrictAddressFamilies == receiver.RestrictAddressFamilies
+      && evaluator.serviceConfig.SystemCallFilter == receiver.SystemCallFilter
       && lib.hasSuffix "-f /var/lib/unifi-syslog/evidence.json" (evaluator.serviceConfig.ExecStartPre or "")
       && lib.hasSuffix "--evaluate" evaluator.serviceConfig.ExecStart
       && lib.all
@@ -59,6 +69,7 @@ let
         let alarm = contract name; in
         alarm.verifica == "evidence" && alarm.prag == "2m" && alarm.picat_dupa == 2
           && alarm.nivel == "incident" && alarm.page
+          && lib.hasInfix "unauthenticated gateway report" alarm.ce
           && alarm.tinta == feed.tinta
       )
       [ "ips" "admin-burst" "admin-non-lan" "config-change" ];
