@@ -2247,8 +2247,8 @@ let
     # three UserPromptSubmit entries.
     claude-code-managed-settings-choir-wiring =
       let
-        etcEntry =
-          self.nixosConfigurations.sancta-choir.config.environment.etc."claude-code/managed-settings.json";
+        cfg = self.nixosConfigurations.sancta-choir.config;
+        etcEntry = cfg.environment.etc."claude-code/managed-settings.json";
         # The rendered text carries string context since the PreToolUse guard
         # embeds a coreutils store path; builtins.fromJSON refuses a string
         # with context, and discarding it is safe here because nothing in this
@@ -2305,6 +2305,7 @@ let
               (entry "date '+Now: %A %Y-%m-%d %H:%M %Z'")
               (entry (procstate "active --blink"))
               (entry (guarded "/var/lib/sancta/.claude/hooks/goal-sau-guard.mjs"))
+              (entry cfg.services.claudeCodeManagedSettings.sanctaInboxCommand)
             ];
 
           hasMemoryIndexHook =
@@ -2386,13 +2387,11 @@ let
             (rendered.hooks.Notification or [ ])
             == [ (matched "permission_prompt" (procstate "blocked")) ];
 
-          # 2026-08-26, PR #584 review finding MEDIUM: herdr registers its own
-          # SessionStart hook in /var/lib/herdr/.claude/.  Claiming that event
-          # in this machine-wide file could silently kill it under merge
-          # semantics nobody has established, and no herdr reinstall could
-          # repair it. Pin the absence so a later "just add the idle reset"
-          # has to read the header's HERDR COLLISION section first.
-          noSessionEventsClaimed = !(rendered.hooks ? SessionStart) && !(rendered.hooks ? SessionEnd);
+          # The historical herdr account is retired. The only SessionStart
+          # entry now present is the identity-guarded Sancta inbox hook.
+          inboxSessionStart = rendered.hooks.SessionStart == [
+            (matched "startup|resume" cfg.services.claudeCodeManagedSettings.sanctaInboxCommand)
+          ] && !(rendered.hooks ? SessionEnd);
 
           # Belt-and-braces against the exact P1 regression this all exists to
           # prevent: a soul-volume path silently degrading back into a bare
@@ -2423,8 +2422,7 @@ let
           # updating this assertion — the reviewing human, not a rebuild.
           # Top level is THREE attrs since 2026-09-03 (env joined hooks and
           # statusLine — header key 10); the agreed hook events are exactly
-          # these five since 2026-08-26 (attrNames sorts alphabetically) — the two
-          # Session* events are excluded on purpose, see noSessionEventsClaimed.
+          # these six (attrNames sorts alphabetically). See inboxSessionStart.
           # Widening this list is the deliberate, reviewable act of applying
           # the header's test to a new key — never a formality.
           exactlyAgreedKeys =
@@ -2437,6 +2435,7 @@ let
               "Notification"
               "PostToolUse"
               "PreToolUse"
+              "SessionStart"
               "Stop"
               "UserPromptSubmit"
             ];
@@ -2834,11 +2833,11 @@ let
           { ok = nixpkgs.lib.hasInfix "\nPort 2222\n" "\n${cfg.services.openssh.extraConfig}"; what = "Port 2222 declared"; }
           # Match must be the last thing in the file and restrict 2222.
           {
-            ok = nixpkgs.lib.hasSuffix "Match LocalPort 2222\n  AllowUsers alexandru agent sancta diag\n  PermitRootLogin no" extra;
-            what = "trailing Match LocalPort 2222 block allows only alexandru+agent+sancta+diag, no root";
+            ok = nixpkgs.lib.hasSuffix "Match LocalPort 2222\n  AllowUsers alexandru agent sancta diag sancta-inbox\n  PermitRootLogin no" extra;
+            what = "trailing Match LocalPort 2222 block allows the named non-root accounts";
           }
           { ok = nixpkgs.lib.hasInfix "Match User alexandru,agent\n  AuthorizedKeysFile /etc/ssh/authorized_keys.d/%u\n" extra; what = "alexandru+agent read only the declarative key file"; }
-          { ok = nixpkgs.lib.hasInfix "Match LocalPort 22\n  DenyUsers alexandru agent diag\n" extra; what = "alexandru+agent+diag denied on port 22"; }
+          { ok = nixpkgs.lib.hasInfix "Match LocalPort 22\n  DenyUsers alexandru agent diag sancta-inbox\n" extra; what = "named accounts and the inbox writer denied on port 22"; }
           # Root never logs in over OpenSSH, and has no OpenSSH keys.
           { ok = cfg.services.openssh.settings.PermitRootLogin == "no"; what = "PermitRootLogin no globally"; }
           { ok = cfg.users.users.root.openssh.authorizedKeys.keys == [ ] && cfg.users.users.root.openssh.authorizedKeys.keyFiles == [ ]; what = "root has no OpenSSH keys"; }
@@ -2906,7 +2905,7 @@ let
         && !(nixpkgs.lib.hasInfix "Match LocalPort 2222" before)
         && builtins.length afterParts == 2
         # Match blocks stay last: nothing but indented lines follows the first Match.
-        && nixpkgs.lib.hasInfix "Match LocalPort 2222\n  AllowUsers alexandru agent sancta diag\n  PermitRootLogin no" extra
+        && nixpkgs.lib.hasInfix "Match LocalPort 2222\n  AllowUsers alexandru agent sancta diag sancta-inbox\n  PermitRootLogin no" extra
       then true
       else builtins.throw "FAIL: sancta Match block missing/misordered:\n${extra}";
 
@@ -3127,13 +3126,59 @@ let
       then true
       else builtins.throw "FAIL: choir-ssh-revert missing, a tool path not absolute, or scheduled by the config";
 
+    sancta-choir-acked-inbox =
+      let
+        host = self.nixosConfigurations.sancta-choir;
+        inherit (nixpkgs.lib) hasInfix hasPrefix hasSuffix;
+        cfg = host.config;
+        file = "ssh/authorized_keys.sancta-inbox-2222";
+        key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDUMMYDUMMYDUMMYDUMMYDUMMYDUMMYDUMMYDUMMYDUMM inbox-fixture";
+        withKey = (host.extendModules {
+          modules = [{ services.sancta-inbox.publicKey = key; }];
+        }).config;
+        writer = withKey.users.users.sancta-inbox;
+        line = withKey.environment.etc.${file}.text;
+        command = withKey.services.sancta-inbox.writerCommand;
+        extra = withKey.services.openssh.extraConfig;
+        watcher = cfg.systemd.paths.sancta-inbox-mark;
+        inbox = "/var/lib/sancta/.claude/index/inbox";
+        mount = builtins.head (builtins.filter (m: m.where == "/run/sancta-inbox-writer") cfg.systemd.mounts);
+        socket = cfg.systemd.sockets.sancta-inbox-status.socketConfig;
+        checks = {
+          noWriterKeyByDefault = cfg.services.sancta-inbox.publicKey == null
+            && !(builtins.hasAttr file cfg.environment.etc)
+            && cfg.users.users.sancta-inbox.openssh.authorizedKeys.keys == [ ];
+          restricted = line == ''
+            restrict,command="${command}",from="100.77.178.43,fd7a:115c:a1e0::a73a:b22b" ${key}
+          '' && withKey.environment.etc.${file}.mode == "0444";
+          noShell = writer.isSystemUser && writer.shell == command
+            && hasPrefix "/nix/store/" command && hasSuffix "/bin/sancta-inbox-write" command
+            && writer.extraGroups == [ ];
+          onlyTailnetListener = hasInfix "Match User sancta-inbox LocalPort 2222\n  AuthorizedKeysFile /etc/${file}\n  AuthenticationMethods publickey\n  DisableForwarding yes\n  PermitTTY no\n  PermitUserRC no\n  SetEnv SANCTA_INBOX_OPENSSH=1" extra;
+          pathMarker = watcher.pathConfig.PathChanged == inbox
+            && cfg.systemd.services.sancta-inbox-mark.serviceConfig.User == "sancta"
+            && hasSuffix "/bin/sancta-inbox-mark" cfg.systemd.services.sancta-inbox-mark.serviceConfig.ExecStart;
+          isolatedMount = mount.what == inbox
+            && mount.options == "bind,nosuid,nodev,noexec"
+            && mount.mountConfig.DirectoryMode == "0700"
+            && mount.unitConfig.AssertPathIsMountPoint == "/var/lib/sancta/.claude";
+          readOnlyStatus = socket.ListenStream == "/run/sancta-inbox-status.sock"
+            && socket.SocketMode == "0660" && socket.SocketGroup == "sancta-inbox-status"
+            && cfg.systemd.services."sancta-inbox-status@".serviceConfig.ProtectSystem == "strict";
+          membraneSkipsHook = cfg.systemd.services.sancta-worker.environment.SANCTA_INBOX_SKIP_HOOK == "1";
+        };
+        failed = builtins.attrNames (nixpkgs.lib.filterAttrs (_: ok: !ok) checks);
+      in
+      if failed == [ ] then true
+      else builtins.throw "FAIL: Sancta inbox wiring — ${builtins.toJSON failed}";
+
     sancta-choir-ssh-diag-account =
       let
         cfg = self.nixosConfigurations.sancta-choir.config;
         u = cfg.users.users.diag;
         failed = nixpkgs.lib.filter (c: !c.ok) [
           { ok = u.isNormalUser; what = "diag is a normal user"; }
-          { ok = u.extraGroups == [ "systemd-journal" ]; what = "diag is in systemd-journal only (no wheel)"; }
+          { ok = nixpkgs.lib.sort builtins.lessThan u.extraGroups == [ "sancta-inbox-status" "systemd-journal" ]; what = "diag can read journals and query the inbox status socket"; }
           { ok = !(builtins.any (r: builtins.elem "diag" (r.users or [ ]) || builtins.elem "diag" (r.groups or [ ])) cfg.security.sudo.extraRules); what = "diag has no sudo rule"; }
           { ok = (u.linger or null) != true; what = "diag has no linger"; }
           { ok = u.password == null && u.hashedPassword == null && u.hashedPasswordFile == null && u.initialPassword == null && u.initialHashedPassword == null; what = "diag has no password"; }
@@ -3182,7 +3227,7 @@ let
         && !(nixpkgs.lib.hasInfix "Match LocalPort 2222" before)
         && builtins.length (nixpkgs.lib.splitString "\nMatch LocalPort 2222\n" extra) == 2
         && builtins.length allow == 1 && builtins.elem "diag" words && !(builtins.elem "root" words)
-        && nixpkgs.lib.hasInfix "Match LocalPort 22\n  DenyUsers alexandru agent diag\n" extra
+        && nixpkgs.lib.hasInfix "Match LocalPort 22\n  DenyUsers alexandru agent diag sancta-inbox\n" extra
         # diag is not named in the alexandru,agent block that reads authorized_keys.d.
         && nixpkgs.lib.hasInfix "Match User alexandru,agent\n  AuthorizedKeysFile /etc/ssh/authorized_keys.d/%u\n" extra
       then true

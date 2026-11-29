@@ -80,6 +80,7 @@
     ../../modules/services/open-webui.nix
     # ── Sancta home + live membrane worker ────────────────────────────────
     ./soul-volume.nix # encrypted ~/.claude (LUKS-on-loopback, non-destructive)
+    ./sancta-inbox.nix # acknowledged file inbox on the soul volume
     ./sancta-worker.nix # guarded comm gateway + resumed `claude -p` worker
     ../../modules/services/sancta-soul-mirror.nix # choir-local encrypted soul vault (rpi5 pulls)
     ../../modules/services/sancta-doctrine-guard.nix # assert the authored substrate is present + recoverable
@@ -164,6 +165,7 @@
   # to the sancta identity; root gets an instant no-op, not a permission
   # error, from the 0700 soul volume).
   services.claudeCodeManagedSettings.enable = true;
+  services.sancta-inbox.enable = true;
 
   # At boot, per-user HM activation must not run before the encrypted soul
   # volume is mounted at ~/.claude — otherwise its symlinks land on the bare

@@ -1,0 +1,18 @@
+{ pkgs }:
+let
+  tools = import ../hosts/sancta-choir/sancta-inbox-tools.nix {
+    inherit pkgs;
+    inbox = "@INBOX@";
+    writerInbox = "@INBOX@";
+    hookUser = "@HOOK_USER@";
+  };
+in
+pkgs.runCommand "sancta-inbox-tests"
+{
+  nativeBuildInputs = [ pkgs.python3 pkgs.coreutils ];
+} ''
+  python3 ${./sancta-inbox.py} ${../hosts/sancta-choir/sancta-inbox.py} \
+    ${pkgs.lib.getExe tools.write} ${pkgs.lib.getExe tools.mark} \
+    ${pkgs.lib.getExe tools.hook} ${pkgs.lib.getExe tools.ack} ${pkgs.lib.getExe tools.status}
+  touch "$out"
+''

@@ -267,6 +267,7 @@ in
         # ./soul-volume.nix — LUKS-on-loopback) — the worker's config/state dir.
         CLAUDE_CONFIG_DIR = "/var/lib/sancta/.claude";
         SANCTA_INBOX = inboxPath;
+        SANCTA_INBOX_SKIP_HOOK = "1"; # This is the separate headless membrane consumer.
         SANCTA_REPLIES = repliesPath;
         SANCTA_CURSOR = cursorPath;
         SANCTA_FAILURE = failurePath;
