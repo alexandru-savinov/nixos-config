@@ -86,7 +86,7 @@ in
     ../../modules/services/nixframe.nix # Digital photo frame (auto-detects HDMI output)
     ../../modules/services/backup-pull.nix # Pull backups from sancta-claw
     ../../modules/services/sancta-self-backup.nix # Durable weekly self-backup (dual-recipient age, off-device)
-    ./soul-mirror-pull.nix # pulls choir's encrypted soul vault over rpi5→choir:22
+    ./soul-mirror-pull.nix # pulls choir's encrypted soul vault over tailnet TCP 2222
     ../../modules/services/home-assistant.nix # Home Assistant with Tailscale Serve
     ../../modules/services/home-assistant-mcp-claude.nix # hass-mcp for Claude Code
     ../../modules/system/nix-ld.nix # runtime loader so uvx-spawned hass-mcp interpreter can run
@@ -247,7 +247,7 @@ in
         owner = "nixos";
       };
 
-      # SSH private key for the soul-mirror PULL (rpi5 → choir:22). rpi5 dials
+      # SSH private key for the soul-mirror PULL (rpi5 → choir:2222). rpi5 dials
       # choir and pulls the choir-local encrypted vault via read-only rrsync.
       # Recipient rule (secrets/secrets.nix) names rpi5, so only this host
       # decrypts it. The puller self-suppresses until the .age exists.
@@ -865,12 +865,16 @@ in
     sshKeyFile = secret "sancta-selfbackup-push-ssh-key";
   };
 
-  # Soul-mirror PULL: rpi5 dials choir over rpi5→choir:22 (ACL-permitted) and
-  # pulls choir's local encrypted soul vault via read-only rrsync. Zero-knowledge
+  # Soul-mirror PULL: rpi5 dials choir's OpenSSH listener over the tailnet and
+  # pulls the local encrypted soul vault via read-only rrsync. Zero-knowledge
   # (only ciphertext lands here). Self-suppresses until the pull key .age exists.
   services.soul-mirror-pull = {
     enable = true;
     sshKeyFile = config.age.secrets.soul-mirror-pull-ssh-key.path;
+    remoteHost = "100.94.191.54";
+    remotePort = 2222;
+    # Choir's existing OpenSSH host key, also recorded as its public age recipient.
+    knownHostsEntry = "[100.94.191.54]:2222 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMhS/MNrRr4FLmfWv2jNWz7WTr/AnD9fD3keXltRWXe";
   };
 
   # Operator alert when the DNS-watchdog crash-loop breaker opens (#450).

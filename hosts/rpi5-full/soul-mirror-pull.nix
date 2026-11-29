@@ -5,8 +5,8 @@
 # cloud/choir, cloud never reaches IN". A choir→rpi5 push (the OLD design)
 # violated that invariant (it needed choir→rpi5, which the ACL forbids). This
 # rework flips it: rpi5 now PULLS the already-encrypted archives FROM choir
-# over rpi5→choir:22, which the ACL already allows. choir makes ZERO outbound
-# connections of its own — see modules/services/sancta-soul-mirror.nix, whose
+# over the tailnet to choir's OpenSSH listener on port 2222. Choir makes ZERO
+# outbound connections — see modules/services/sancta-soul-mirror.nix, whose
 # only network-facing surface now is a READ-ONLY rrsync endpoint that THIS
 # host connects TO, never the reverse.
 #
@@ -37,8 +37,7 @@
 #        agenix -e secrets/soul-mirror-pull-ssh-key.age   # paste /tmp/smp (private)
 #   c. Put the PUBLIC half (/tmp/smp.pub) into
 #      services.sancta-soul-mirror.pullPubKey on sancta-choir.
-#   d. Rebuild BOTH hosts (either order — both self-suppress/stay-inert until
-#      their respective half of the key pair is real).
+#   d. Rebuild choir to authorize the key on 2222, then rebuild rpi5-full.
 #   e. The recovery age key is UNCHANGED and stays off-rpi5 — this rework only
 #      changes which host dials out, not restore capability.
 #
@@ -80,7 +79,7 @@ let
       echo "pull ssh key is a placeholder / unusable — self-suppressing (no-auth)" >&2; exit 0
     fi
 
-    SSH="${openssh}/bin/ssh -i $SSH_KEY -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=${
+    SSH="${openssh}/bin/ssh -p ${toString cfg.remotePort} -i $SSH_KEY -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=${
       if effectiveKnownHosts != null then "yes -o UserKnownHostsFile=${effectiveKnownHosts}" else "accept-new"
     } -o ConnectTimeout=30"
 
@@ -162,12 +161,12 @@ in
 
     remoteHost = mkOption {
       type = types.str;
-      # Public IP, not a Tailscale name — sancta-choir runs Tailscale SSH which
-      # would intercept a tailscale0 connection and bypass the rrsync -ro
-      # forced-command restriction (see PR body / backup-pull's identical
-      # pattern for sancta-claw).
-      default = "116.203.223.113";
-      description = "The producer host to pull from. MUST be reachable WITHOUT going through Tailscale SSH on sancta-choir — that interception authenticates by tailnet identity and does not consult authorized_keys, so it would bypass the rrsync -ro forced-command restriction entirely. Use the public IP (matches services.backup-pull.remoteHost's identical pattern for sancta-claw), not a Tailscale name.";
+      description = "The producer host to pull from. Use choir's numeric tailnet address with its OpenSSH port 2222 to reach the key-bound rrsync command. Tailscale SSH intercepts tailnet port 22 and skips authorized_keys.";
+    };
+    remotePort = mkOption {
+      type = types.port;
+      default = 22;
+      description = "The producer's OpenSSH port. Use 2222 for sancta-choir over the tailnet.";
     };
     remoteUser = mkOption { type = types.str; default = "sancta"; description = "Account on remoteHost the pull key is authorized under (must match services.sancta-soul-mirror.user there)."; };
     remoteDir = mkOption {
@@ -193,8 +192,8 @@ in
     onCalendar = mkOption { type = types.str; default = "Sun *-*-* 05:30:00"; description = "systemd OnCalendar for the pull (after choir's weekly producer run + margin)."; };
     randomizedDelaySec = mkOption { type = types.str; default = "30min"; description = "Timer RandomizedDelaySec."; };
 
-    knownHostsFile = mkOption { type = types.nullOr types.str; default = null; description = "Optional known_hosts for StrictHostKeyChecking=yes; else accept-new."; };
-    knownHostsEntry = mkOption { type = types.str; default = ""; description = "Declarative known_hosts line for choir; when set, pins the host key (closes TOFU). Must match remoteHost exactly, e.g. `ssh-keyscan -t ed25519 116.203.223.113`."; };
+    knownHostsFile = mkOption { type = types.nullOr types.str; default = null; description = "Optional known_hosts file for StrictHostKeyChecking=yes. Use [remoteHost]:remotePort for a non-default port. With neither a file nor a declarative entry, use accept-new."; };
+    knownHostsEntry = mkOption { type = types.str; default = ""; description = "Declarative pin for the producer's SSH host key. Use remoteHost for port 22 and [remoteHost]:remotePort for any other port, e.g. [100.94.191.54]:2222."; };
   };
 
   config = mkIf cfg.enable {

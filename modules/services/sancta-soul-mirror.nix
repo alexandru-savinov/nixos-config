@@ -13,7 +13,7 @@
 # cloud/choir, cloud never reaches IN". A choir→rpi5 push violates that
 # invariant. So this producer makes ZERO outbound connections: it only writes
 # ciphertext to cfg.localDir and PRUNES ITS OWN local copies. rpi5 is the one
-# that connects OUT (rpi5→choir:22, already ACL-permitted) and PULLS the
+# that connects OUT over the tailnet to choir:2222 and PULLS the
 # archives — see hosts/rpi5-full/soul-mirror-pull.nix. This host exposes a
 # READ-ONLY endpoint (below) for that pull: a restricted rrsync forced command
 # on the `cfg.user` account, confined to cfg.localDir, no write, no shell. The
@@ -60,10 +60,8 @@
 #   b. Set `pullPubKey` below (or via services.sancta-soul-mirror.pullPubKey on
 #      the choir host config) to /tmp/smp.pub's content. Until this is a real
 #      ssh-… key, the endpoint stays INERT — no key is ever authorized.
-#   c. Rebuild sancta-choir (endpoint) FIRST, then rpi5-full (puller) — or
-#      either order; the puller self-suppresses (no-auth) until its own key
-#      exists, and the endpoint stays inert until pullPubKey is real, so there
-#      is no unsafe ordering.
+#   c. Rebuild sancta-choir to authorize the key on 2222, then rebuild
+#      rpi5-full to switch the puller to the tailnet endpoint.
 #   d. The recovery age key is UNCHANGED and still off-rpi5 — nothing about
 #      restore capability changes in this rework, only which host dials out.
 # A build assertion (config below) rejects any placeholder recipient, so an
@@ -259,7 +257,8 @@ in
       default = "SOUL_MIRROR_PULL_PUBKEY_PLACEHOLDER";
       description = ''
         rpi5's PULL ssh PUBLIC key (ed25519), authorized on `cfg.user`'s
-        authorized_keys with a RESTRICTED read-only rrsync forced command
+        authorized_keys and the choir's port-2222 OpenSSH key file with a
+        restricted read-only rrsync forced command
         (`rrsync -ro localDir`, `restrict` — no shell, no write, no
         forwarding, no PTY). While this is the placeholder (not a real
         `ssh-…` key) the endpoint stays INERT: no key is authorized at all,
@@ -267,6 +266,14 @@ in
         The matching PRIVATE half lives in rpi5's agenix
         soul-mirror-pull-ssh-key.age — see hosts/rpi5-full/soul-mirror-pull.nix.
       '';
+    };
+
+    pullCommand = mkOption {
+      type = types.str;
+      readOnly = true;
+      internal = true;
+      default = "${rrsync}/bin/rrsync -ro ${cfg.localDir}";
+      description = "Forced command shared by both OpenSSH key files for the pull.";
     };
 
     feedTool = mkOption { type = types.str; default = "/var/lib/sancta/.claude/index/iphone/feed"; description = "feed tool (node); one line on success, one loud line on failure. Never fatal."; };
@@ -303,7 +310,7 @@ in
     # merge/rebuild before rpi5's key exists.
     users.users.${cfg.user}.openssh.authorizedKeys.keys =
       mkIf (lib.hasPrefix "ssh-" cfg.pullPubKey) [
-        ''restrict,command="${rrsync}/bin/rrsync -ro ${cfg.localDir}" ${cfg.pullPubKey}''
+        ''restrict,command="${cfg.pullCommand}" ${cfg.pullPubKey}''
       ];
 
     systemd.services.sancta-soul-mirror = {

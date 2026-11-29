@@ -360,8 +360,8 @@
 
   # Soul-mirror producer (PULL design): writes a choir-LOCAL dual-recipient age
   # vault of Sancta's soul and exposes a read-only rrsync endpoint. Makes ZERO
-  # outbound connections — rpi5 dials in over rpi5→choir:22 (ACL-permitted) and
-  # pulls. No sshKeyFile here. pullPubKey stays the module-default placeholder
+  # outbound connections — rpi5 dials OpenSSH over tailnet TCP 2222 and pulls.
+  # No sshKeyFile here. pullPubKey stays the module-default placeholder
   # (endpoint inert) until wired to the real rpi5 pull pubkey below.
   services.sancta-soul-mirror = {
     enable = true;
