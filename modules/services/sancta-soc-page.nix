@@ -260,12 +260,13 @@ in
           "XDG_CONFIG_HOME"
           "DBUS_SESSION_BUS_ADDRESS"
         ];
-        ProtectProc = "invisible";
-        ProcSubset = "pid";
+        # No ProtectProc/ProcSubset here: the page reads live host state (ss, systemctl,
+        # /proc/net, meminfo), and ProtectProc only limits what THIS unit sees; it does
+        # not hide the unit from other sancta processes. The token travels by pipe.
       } // optionalAttrs (tokenEnabled && hasAgenix) {
         # systemd grants the service UID access to this file. The generator,
         # gate and other processes sharing that UID can still read it during
-        # the run. The private proc mount only limits what this unit can see.
+        # the run (documented residual).
         LoadCredential = "github-token:${config.age.secrets.${cfg.githubTokenSecret}.path}";
       };
     };

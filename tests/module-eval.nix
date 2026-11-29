@@ -2198,7 +2198,7 @@ let
           loadedBySystemd = onSvc.serviceConfig.LoadCredential == "github-token:${ageSecret.path}";
           noCoreOrSwap = onSvc.serviceConfig.LimitCORE == 0 && onSvc.serviceConfig.MemorySwapMax == 0
             && !(offSvc.serviceConfig ? LimitCORE) && !(offSvc.serviceConfig ? MemorySwapMax);
-          privateProc = onSvc.serviceConfig.ProtectProc == "invisible" && onSvc.serviceConfig.ProcSubset == "pid";
+          hostStateReadable = !(onSvc.serviceConfig ? ProtectProc) && !(onSvc.serviceConfig ? ProcSubset);
           wrapperOnUnitPath = ghShim.meta.mainProgram == "gh"
             && builtins.head onPath == "${ghShim}/bin"
             && builtins.elem "${choir.pkgs.gh}/bin" (lib.splitString ":" offSvc.environment.PATH)
