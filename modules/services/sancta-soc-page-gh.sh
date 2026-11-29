@@ -65,7 +65,9 @@ case ${1-} in
   pr)
     # The sole GraphQL exception. gh sends a read-only query by POST.
     shift
-    [[ $# == 6 && $1 == view && $2 =~ ^[1-9][0-9]*$ &&
+    # Bounded to GraphQL Int: an overflowing number makes gh fall back to a
+    # branch lookup, which is outside this exception.
+    [[ $# == 6 && $1 == view && $2 =~ ^[1-9][0-9]{0,8}$ &&
       $3 == -R && $4 =~ ^${repo}$ && /$4/ != */./* && /$4/ != */../* &&
       $5 == --json && $6 == state,isDraft,mergeStateStatus,mergedAt,statusCheckRollup ]] || refuse
     args=(pr "$@")
@@ -73,6 +75,9 @@ case ${1-} in
   *) refuse ;;
 esac
 
+# Never inherit an exported `token` into the credential variable.
+unset token
+declare +x token
 if ! token=$(<"$credential") ||
   [[ -z $token || $token == *[[:space:]]* ]]; then
   echo 'soc-page: GitHub credential is missing, unreadable, or invalid' >&2

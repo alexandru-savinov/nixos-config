@@ -120,6 +120,8 @@ refused "$policy" pr view 12 -R https://github.com/owner/repo --json "$pr_fields
 refused "$policy" pr view https://github.com/owner/repo/pull/12 -R owner/repo --json "$pr_fields"
 refused "$policy" pr view main -R owner/repo --json "$pr_fields"
 refused "$policy" pr view 01 -R owner/repo --json "$pr_fields"
+refused "$policy" pr view 2147483648 -R owner/repo --json "$pr_fields"
+refused "$policy" pr view 1234567890 -R owner/repo --json "$pr_fields"
 refused "$policy" pr view 12 --repo owner/repo --json "$pr_fields"
 refused "$policy" pr view 12 -R owner/repo --json "$pr_fields,number"
 refused "$policy" pr view 12 -R owner/.. --json "$pr_fields"

@@ -3,13 +3,18 @@
 The fine-grained read-only PAT is the GitHub write boundary. The credential
 wrapper adds defense in depth by allowing only the generator's six REST
 routes and their route-specific query keys. It forces GET for those calls.
-For paginated reads, GitHub CLI follows the next links in GitHub's response
-after the wrapper validates the initial URL.
+For paginated reads and redirects, GitHub CLI follows the next links and
+redirects in GitHub's own responses, with GET, after the wrapper validates
+the initial URL. The wrapper does not re-check those hops. They come from
+GitHub, not from the caller, and gh does not send the token to another host.
+This residual is accepted: the read-only PAT bounds what any hop can do.
 
 The sole GraphQL exception is
 `gh pr view <positive decimal number> -R <owner>/<repo> --json state,isDraft,mergeStateStatus,mergedAt,statusCheckRollup`.
 GitHub CLI sends a read-only query to `https://api.github.com/graphql` with
-HTTP POST. The wrapper clears inherited debug and proxy settings before it
+HTTP POST. Fetching `statusCheckRollup` may take further read-only GraphQL
+POSTs within the same command. The PR number is limited to 9 digits, inside
+GraphQL's Int range. The wrapper clears inherited debug and proxy settings before it
 launches GitHub CLI.
 
 From the NixOS configuration checkout on choir, use an account that can read
