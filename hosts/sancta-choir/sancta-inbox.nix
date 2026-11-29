@@ -66,7 +66,9 @@ in
         User = "sancta";
         ExecStart = [
           "${pkgs.coreutils}/bin/install -d -m 3770 -g ${writer} ${inbox}"
-          "${pkgs.coreutils}/bin/install -d -m 0700 ${inbox}/reply"
+          "${pkgs.coreutils}/bin/install -d -m 0700 ${inbox}/reply ${inbox}/archive"
+          # Archive existing private receipts before the writer bind mounts.
+          (lib.getExe tools.cleanup)
         ];
       };
     };
@@ -129,7 +131,7 @@ in
     };
 
     systemd.services.sancta-inbox-cleanup = {
-      description = "Expire old acknowledged Sancta inbox envelopes";
+      description = "Reconcile and bound the Sancta inbox archive";
       requires = [ setup ];
       after = [ setup ];
       unitConfig.AssertPathIsMountPoint = soul;

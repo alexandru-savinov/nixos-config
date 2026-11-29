@@ -48,6 +48,7 @@ class InboxTests(unittest.TestCase):
         self.inbox = self.root / "inbox"
         self.inbox.mkdir(mode=0o700)
         (self.inbox / "reply").mkdir()
+        (self.inbox / "archive").mkdir(mode=0o700)
         self.env = dict(os.environ, SANCTA_INBOX_OPENSSH="1")
         self.env.pop("SANCTA_INBOX_SKIP_HOOK", None)
         if TOOLS:
@@ -159,14 +160,38 @@ class InboxTests(unittest.TestCase):
             child.stdin = None
         for child in children:
             child.communicate(timeout=10)
-        self.assertEqual(sorted(child.returncode for child in children), [0, 1])
+        self.assertEqual(sorted(child.returncode for child in children), [0, 75])
         self.assertEqual(len(list(self.inbox.glob("*.json"))), 32)
 
+    def test_writer_excludes_valid_acknowledgements_from_both_caps(self):
+        for index in range(32):
+            msg_id = f"20261129T120000Z-{index:08d}"
+            path = self.inbox / f"{msg_id}.json"
+            path.write_bytes(encoded(id=msg_id).ljust(65_536))
+            path.with_suffix(".ack").write_text(HASH + "\n")
+        self.write(encoded().ljust(65_536))
+        self.assertTrue((self.inbox / f"{MSG}.json").is_file())
+
     def test_writer_counts_existing_bytes(self):
-        with (self.inbox / f"{NEXT}.json").open("wb") as stream:
+        path = self.inbox / f"{NEXT}.json"
+        with path.open("wb") as stream:
             stream.truncate(2 * 1024 * 1024 - len(encoded()) + 1)
-        self.write(encoded(), rc=1)
+        path.with_suffix(".ack").write_text(HASH + "\n")
+        cmd = self.command("write")
+        result = subprocess.run(cmd + ["-c", cmd[0]], input=encoded(), capture_output=True,
+                                env=self.env, timeout=10)
+        self.assertEqual(result.returncode, 75, result.stderr)
+        self.assertEqual(result.stdout, b"")
+        self.assertIn(b"unacknowledged inbox capacity exceeded", result.stderr)
         self.assertFalse((self.inbox / f"{MSG}.json").exists())
+
+    def test_writer_counts_envelopes_with_mismatched_acks(self):
+        for index in range(32):
+            msg_id = f"20261129T120000Z-{index:08d}"
+            path = self.inbox / f"{msg_id}.json"
+            path.write_bytes(encoded(id=msg_id))
+            path.with_suffix(".ack").write_text("0" * 64 + "\n")
+        self.write(encoded(), rc=75)
 
     def test_writer_reclaims_interrupted_upload_staging(self):
         staging = self.inbox / ".inbox-write"
@@ -225,6 +250,16 @@ class InboxTests(unittest.TestCase):
         runbook = RUNBOOK.read_text()
         self.assertIn("Check only the Sancta inbox envelope `<id>`", runbook)
         self.assertIn("other unread IDs unopened unless separately nudged", runbook)
+        self.assertIn('state == "delivered" or state == "overdue"', runbook)
+
+    def test_nudge_statuses_require_delivery_even_when_deadline_passes(self):
+        path = self.inbox / f"{MSG}.json"
+        path.write_bytes(encoded(needs_ack_by=OLD))
+        rows = json.loads(self.run_tool("status"))
+        self.assertEqual(rows, [{"id": MSG, "state": "undelivered_overdue", "ack_ok": False}])
+        self.run_tool("mark")
+        rows = json.loads(self.run_tool("status"))
+        self.assertEqual(rows, [{"id": MSG, "state": "overdue", "ack_ok": False}])
 
     def test_stale_ack_stays_unread_and_can_be_repaired(self):
         self.write(encoded())
@@ -234,6 +269,10 @@ class InboxTests(unittest.TestCase):
         self.assertIn(f"1 unread: {MSG}".encode(), self.run_tool("hook"))
         self.run_tool("ack", MSG, data=REPLY)
         self.assertEqual(receipt.read_text(), HASH + "\n")
+        self.assertEqual(receipt.stat().st_mode & 0o777, 0o640)
+        self.assertFalse((self.inbox / f"{MSG}.json").exists())
+        self.assertEqual((self.inbox / "archive" / f"{MSG}.json").read_bytes(), encoded())
+        self.write(encoded(), rc=1)
         self.assertEqual(self.run_tool("hook"), b"")
 
     def test_ack_checks_marker_then_publishes_reply_before_hash(self):
@@ -270,26 +309,49 @@ class InboxTests(unittest.TestCase):
         (self.inbox / f"{NEXT}.ack").write_text(other_hash + "\n")
         self.assertEqual(json.loads(self.run_tool("status")), [
             {"id": MSG, "state": "acknowledged", "ack_ok": True},
-            {"id": NEXT, "state": "overdue", "ack_ok": False},
+            {"id": NEXT, "state": "undelivered_overdue", "ack_ok": False},
         ])
 
-    def test_cleanup_reclaims_only_old_matching_acknowledgements(self):
+    def test_cleanup_archives_legacy_matches_and_prunes_only_oldest_archived(self):
         fresh = "20261129T120000Z-freshack"
-        for msg_id in (MSG, NEXT, fresh):
+        for msg_id in (MSG, NEXT):
             self.write(encoded(id=msg_id))
         self.run_tool("mark")
-        self.run_tool("ack", MSG, data=REPLY)
+        old_receipt = self.inbox / f"{MSG}.ack"
+        old_receipt.write_text(HASH + "\n")
+        old_receipt.chmod(0o600)  # Receipt from the previous version.
+        os.utime(old_receipt, (1, 1))
+        (self.inbox / "reply" / f"{MSG}.md").write_bytes(REPLY)
+        self.write(encoded(id=fresh))
+        self.run_tool("mark")
         self.run_tool("ack", fresh, data=REPLY)
         stale = self.inbox / f"{NEXT}.ack"
         stale.write_text("0" * 64 + "\n")
-        for path in (self.inbox / f"{MSG}.ack", stale):
-            os.utime(path, (1, 1))
+        os.utime(stale, (1, 1))
         self.run_tool("cleanup")
-        self.assertEqual({p.stem for p in self.inbox.glob("*.json")}, {NEXT, fresh})
+        self.assertEqual({p.stem for p in self.inbox.glob("*.json")}, {NEXT})
+        archive = self.inbox / "archive"
+        self.assertEqual({p.stem for p in archive.glob("*.json")}, {MSG, fresh})
+        with patch.object(inbox_protocol, "MAX_ARCHIVED", 1):
+            inbox_protocol.cleanup(self.inbox)
+        self.assertEqual({p.stem for p in archive.glob("*.json")}, {fresh})
         self.assertEqual({p.stem for p in self.inbox.glob("*.delivered")}, {NEXT, fresh})
         self.assertEqual({p.stem for p in self.inbox.glob("*.ack")}, {NEXT, fresh})
         self.assertEqual({p.stem for p in (self.inbox / "reply").glob("*.md")}, {fresh})
         self.write(encoded(id=MSG))
+
+    def test_interrupted_archive_keeps_ack_and_retry_completes_move(self):
+        self.write(encoded())
+        self.run_tool("mark")
+        with patch.object(inbox_protocol, "archive_envelope", side_effect=OSError):
+            with self.assertRaises(OSError):
+                inbox_protocol.ack(self.inbox, MSG, REPLY)
+        receipt = self.inbox / f"{MSG}.ack"
+        self.assertEqual(receipt.read_text(), HASH + "\n")
+        self.assertEqual(self.run_tool("hook"), b"")
+        self.run_tool("ack", MSG, data=REPLY)
+        self.assertFalse((self.inbox / f"{MSG}.json").exists())
+        self.assertEqual((self.inbox / "archive" / f"{MSG}.json").read_bytes(), encoded())
 
 
 def set_process_name(name):

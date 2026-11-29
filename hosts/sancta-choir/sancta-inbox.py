@@ -18,13 +18,19 @@ import tempfile
 LIMIT = 64 * 1024
 MAX_ENVELOPES = 32
 MAX_BYTES = 2 * 1024 * 1024
-ACK_RETENTION = timedelta(days=7)
+CAPACITY_EXIT = 75
+MAX_ARCHIVED = 200
+ORPHAN_ACK_RETENTION = timedelta(days=7)
 ID = re.compile(r"[0-9]{8}T[0-9]{6}Z-[a-z0-9]{8}")
 TIMESTAMP = re.compile(
     r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"
     r"(?:\.[0-9]{1,6})?(?:Z|[+-][0-2][0-9]:[0-5][0-9])"
 )
 FIELDS = {"id", "sender", "recipient", "ts", "needs_ack_by", "sha256", "body"}
+
+
+class InboxFull(Exception):
+    pass
 
 
 def timestamp(value):
@@ -152,9 +158,10 @@ def write(inbox, raw):
         staging.unlink(missing_ok=True)
         if any(os.path.lexists(path.with_suffix(suffix)) for suffix in (".json", ".ack", ".delivered")):
             raise FileExistsError(path)
-        sizes = [existing.stat().st_size for existing in messages(inbox)]
+        sizes = [existing.stat().st_size for existing in messages(inbox)
+                 if not ack_matches(inbox, existing)]
         if len(sizes) >= MAX_ENVELOPES or sum(sizes) + len(raw) > MAX_BYTES:
-            raise ValueError("inbox capacity exceeded")
+            raise InboxFull
         # The private parent gates reads. This mode also lets an existing
         # Sancta process read without a group refresh.
         publish(path, raw, mode=0o644, staging=staging)
@@ -190,7 +197,7 @@ def hook(inbox):
         return
     with inbox_lock(inbox, fcntl.LOCK_SH):
         unread = [path.stem for path in messages(inbox)
-                  if regular(path.with_suffix(".delivered")) and not ack_matches(path)]
+                  if regular(path.with_suffix(".delivered")) and not ack_matches(inbox, path)]
     if unread:
         print(f"{len(unread)} unread: {', '.join(unread)}")
         print("Open only the ID named in the current Remote Control nudge. "
@@ -206,16 +213,23 @@ def ack(inbox, msg_id, reply):
     lines = reply.decode("utf-8").splitlines()
     if not lines or not lines[0].startswith("STATUS:") or not lines[0][7:].strip():
         raise ValueError("reply must start with a STATUS line")
-    path = inbox / (msg_id + ".json")
+    active = inbox / (msg_id + ".json")
+    archived = inbox / "archive" / active.name
     with inbox_lock(inbox):
+        path = active if os.path.lexists(active) else archived
         msg = read_envelope(path, msg_id)
         sha = (msg["sha256"] + "\n").encode("ascii")
-        if read_bounded(path.with_suffix(".delivered")) != sha:
+        if read_bounded(active.with_suffix(".delivered")) != sha:
             raise ValueError("delivery marker does not match envelope")
         # Publishing the reply first lets a retry finish an interrupted ack.
         publish_same(inbox / "reply" / (msg_id + ".md"), reply)
-        if not ack_matches(path, msg):
-            publish(path.with_suffix(".ack"), sha, replace=True)
+        if not ack_matches(inbox, path, msg):
+            # The inbox inherits the writer group. Admission can validate a
+            # receipt if Sancta stops between publishing it and archiving.
+            publish(active.with_suffix(".ack"), sha, mode=0o640, replace=True)
+        if path == active:
+            archive_envelope(inbox, path)
+        prune_archive(inbox)
 
 
 def ack_sha(path):
@@ -223,15 +237,15 @@ def ack_sha(path):
         return None
     try:
         raw = read_bounded(path)
-    except (ValueError, FileNotFoundError):
+    except (ValueError, FileNotFoundError, PermissionError):
         return None
     if re.fullmatch(rb"[0-9a-f]{64}\n?", raw):
         return raw.decode("ascii").strip()
     return None
 
 
-def ack_matches(path, msg=None):
-    received = ack_sha(path.with_suffix(".ack"))
+def ack_matches(inbox, path, msg=None):
+    received = ack_sha(inbox / (path.stem + ".ack"))
     if received is None:
         return False
     if msg is None:
@@ -242,42 +256,72 @@ def ack_matches(path, msg=None):
     return received == msg["sha256"]
 
 
-def cleanup(inbox):
-    cutoff = (datetime.now(timezone.utc) - ACK_RETENTION).timestamp()
+def archive_envelope(inbox, path):
+    archive = inbox / "archive"
+    rename_exclusive(path, archive / path.name)
+    sync_directory(archive)
+    sync_directory(inbox)
+
+
+def remove_acknowledged(inbox, receipt, archived):
     replies = inbox / "reply"
+    # Keep the receipt until the removals are durable. It prevents ID reuse
+    # while the archive exists and lets cleanup finish an interrupted prune.
+    (replies / (receipt.stem + ".md")).unlink(missing_ok=True)
+    sync_directory(replies)
+    receipt.with_suffix(".delivered").unlink(missing_ok=True)
+    archived.unlink(missing_ok=True)
+    sync_directory(archived.parent)
+    sync_directory(inbox)
+    receipt.unlink(missing_ok=True)
+    sync_directory(inbox)
+
+
+def prune_archive(inbox):
+    retained = list(messages(inbox / "archive"))
+    if len(retained) <= MAX_ARCHIVED:
+        return
+    # An envelope reaches this private directory only after a matching ack.
+    def retention_order(path):
+        receipt = inbox / (path.stem + ".ack")
+        return (receipt if regular(receipt) else path).stat().st_mtime_ns, path.name
+
+    for path in sorted(retained, key=retention_order, reverse=True)[MAX_ARCHIVED:]:
+        remove_acknowledged(inbox, inbox / (path.stem + ".ack"), path)
+
+
+def cleanup(inbox):
+    cutoff = (datetime.now(timezone.utc) - ORPHAN_ACK_RETENTION).timestamp()
     with inbox_lock(inbox):
+        for path in messages(inbox):
+            if ack_matches(inbox, path):
+                archive_envelope(inbox, path)
+        prune_archive(inbox)
         for receipt in inbox.glob("*.ack"):
             if not ID.fullmatch(receipt.stem) or not regular(receipt) or receipt.stat().st_mtime > cutoff:
                 continue
-            path = receipt.with_suffix(".json")
-            if os.path.lexists(path) and not ack_matches(path):
-                continue
-            # Keep the receipt until the other removals are durable. If
-            # interrupted, an old orphan receipt lets the next run finish.
-            (replies / (receipt.stem + ".md")).unlink(missing_ok=True)
-            sync_directory(replies)
-            path.with_suffix(".delivered").unlink(missing_ok=True)
-            path.unlink(missing_ok=True)
-            sync_directory(inbox)
-            receipt.unlink()
-            sync_directory(inbox)
+            active = receipt.with_suffix(".json")
+            archived = inbox / "archive" / active.name
+            if not os.path.lexists(active) and not os.path.lexists(archived):
+                remove_acknowledged(inbox, receipt, archived)
 
 
 def status(inbox):
     now = datetime.now(timezone.utc)
     result = []
     with inbox_lock(inbox, fcntl.LOCK_SH):
-        for path in messages(inbox):
+        for path in sorted([*messages(inbox), *messages(inbox / "archive")], key=lambda p: p.name):
             try:
                 msg = read_envelope(path, path.stem)
             except (ValueError, RecursionError, FileNotFoundError):
                 continue
-            ack_ok = ack_matches(path, msg)
+            ack_ok = ack_matches(inbox, path, msg)
+            marked = regular(inbox / (path.stem + ".delivered"))
             if ack_ok:
                 state = "acknowledged"
             elif timestamp(msg["needs_ack_by"]) <= now:
-                state = "overdue"
-            elif regular(path.with_suffix(".delivered")):
+                state = "overdue" if marked else "undelivered_overdue"
+            elif marked:
                 state = "delivered"
             else:
                 state = "stored"
@@ -319,6 +363,10 @@ def main(inbox, action, args, hook_user=None):
             status(inbox)
         else:
             raise ValueError("invalid arguments")
+    except InboxFull:
+        print(f"sancta-inbox-write: unacknowledged inbox capacity exceeded "
+              f"({MAX_ENVELOPES} envelopes or {MAX_BYTES // (1024 * 1024)} MiB)", file=sys.stderr)
+        return CAPACITY_EXIT
     except (ValueError, RecursionError, OSError) as error:
         # JSON and Unicode exception text can contain pieces of the payload.
         detail = "invalid input" if not type(error) is ValueError else str(error)
