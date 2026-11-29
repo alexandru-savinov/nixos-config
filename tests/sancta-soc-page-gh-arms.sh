@@ -33,6 +33,15 @@ invoke() {
   bash "$wrapper" "$work/gh" "$credential" "$EXPECT_CONFIG" "$@"
 }
 
+allowed() {
+  invoke "$@"
+  if [[ $1 == api ]]; then
+    shift
+    set -- api --method GET "$@"
+  fi
+  printf '%s\n' "$@" | cmp - "$CALL_LOG"
+}
+
 refused() {
   local expected=$1 status=0
   shift
@@ -46,28 +55,40 @@ refused() {
 }
 
 credential="$work/credential"
-invoke api 'repos/owner/repo/code-scanning/alerts?state=open' --paginate --jq '.[].number'
-printf '%s\n' api --method GET 'repos/owner/repo/code-scanning/alerts?state=open' --paginate --jq '.[].number' > "$work/expected"
-cmp "$work/expected" "$CALL_LOG"
-
-for method in '-X GET' '-XGET' '-X=GET' '--method GET' '--method=GET'; do
-  read -r -a flags <<< "$method"
-  invoke api repos/owner/repo -f state=open "${flags[@]}"
-  printf '%s\n' api --method GET repos/owner/repo -f state=open "${flags[@]}" > "$work/expected"
-  cmp "$work/expected" "$CALL_LOG"
-done
-invoke api repos/owner/repo -F per_page=2
-printf '%s\n' api --method GET repos/owner/repo -F per_page=2 > "$work/expected"
-cmp "$work/expected" "$CALL_LOG"
+allowed api --paginate 'repos/owner/repo/code-scanning/alerts?state=open'
+allowed api 'repos/owner/repo/contents/.github/workflows?ref=main'
+allowed api repos/owner/repo/contents/.github/dependabot.yml
+allowed api /repos/owner/repo/actions/workflows
+allowed api 'https://api.github.com/repos/owner/repo/actions/runs?per_page=60'
+allowed api --hostname github.com repos/owner/repo
+allowed api repos/owner/repo --hostname=github.com --paginate
+allowed pr view 12 --repo alexandru-savinov/agterm-omarchy --json statusCheckRollup
+allowed pr view 34 -R alexandru-savinov/nixos-config --json statusCheckRollup
+allowed pr view 56 --repo owner/repo.name --json number,statusCheckRollup
 
 # The invalid commands are refused even when no credential exists.
 credential="$work/missing"
-policy='only read-only gh api requests are allowed'
+policy='only approved read-only GitHub requests are allowed'
 refused "$policy"
 refused "$policy" auth token
 refused "$policy" auth login
 refused "$policy" pr list
+refused "$policy" pr merge 12 --repo owner/repo
+refused "$policy" pr view 12 --repo owner/repo --json statusCheckRollup --web
+refused "$policy" pr view 12 --repo owner/repo --json statusCheckRollup --jq .
+refused "$policy" pr view 12 --repo owner/repo --json statusCheckRollup --hostname github.com
+refused "$policy" pr view 12 --repo owner/repo
+refused "$policy" pr view 12 --json statusCheckRollup
+refused "$policy" pr view 12 --repo owner/repo --json ''
+refused "$policy" pr view 12 --repo owner/repo --json --web
+refused "$policy" pr view 12 --repo github.com/owner/repo --json statusCheckRollup
+refused "$policy" pr view 12 --repo https://github.com/owner/repo --json statusCheckRollup
+refused "$policy" pr view https://github.com/owner/repo/pull/12 --repo owner/repo --json statusCheckRollup
+refused "$policy" pr view main --repo owner/repo --json statusCheckRollup
 refused "$policy" --help
+refused "$policy" api --paginate
+refused "$policy" api repos/owner/repo repos/owner/other
+refused "$policy" api -- repos/owner/repo
 refused "$policy" api repos/owner/repo -X POST
 refused "$policy" api repos/owner/repo -XDELETE
 refused "$policy" api repos/owner/repo -X=PATCH
@@ -76,12 +97,32 @@ refused "$policy" api repos/owner/repo --method=DELETE
 refused "$policy" api repos/owner/repo --method POST -X GET
 refused "$policy" api repos/owner/repo -iXPOST
 refused "$policy" api repos/owner/repo --method
+refused "$policy" api repos/owner/repo --method=GET
 refused "$policy" api repos/owner/repo --input -
 refused "$policy" api repos/owner/repo --verbose
+refused "$policy" api repos/owner/repo --jq '.[].number'
+refused "$policy" api repos/owner/repo -F per_page=2
+refused "$policy" api repos/owner/repo -f state=open
+refused "$policy" api repos/owner/repo -H 'Accept: application/json'
+refused "$policy" api repos/owner/repo --slurp
 refused "$policy" api repos/owner/repo --hostname example.invalid
+refused "$policy" api repos/owner/repo --hostname=example.invalid
+refused "$policy" api repos/owner/repo --hostname=api.github.com
+refused "$policy" api repos/owner/repo --hostname
+refused "$policy" api http://api.github.com/repos/owner/repo
+refused "$policy" api HTTP://api.github.com/repos/owner/repo
+refused "$policy" api https://example.invalid/repos/owner/repo
+refused "$policy" api https://github.com/repos/owner/repo
+refused "$policy" api https://api.github.com.example.invalid/repos/owner/repo
+refused "$policy" api https://api.github.com@example.invalid/repos/owner/repo
+refused "$policy" api https://api.github.com:443/repos/owner/repo
+refused "$policy" api //api.github.com/repos/owner/repo
+refused "$policy" api 'repos/owner/repo?url=http://api.github.com/'
+refused "$policy" api 'repos/{owner}/{repo}'
 
 invalid='GitHub credential is missing, unreadable, or invalid'
 refused "$invalid" api repos/owner/repo
+refused "$invalid" pr view 12 --repo owner/repo --json statusCheckRollup
 credential="$work/credential"
 : > "$credential"
 refused "$invalid" api repos/owner/repo
