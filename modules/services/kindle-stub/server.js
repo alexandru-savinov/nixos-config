@@ -47,7 +47,7 @@ for (const bk of JSON.parse(fs.readFileSync(path.join(READER_DIR, "books.json"),
   }
 }
 
-const CH_RE = /^([12]|d)-[0-9]{1,2}$/;
+const CH_RE = /^([12]|d|t)-[0-9]{1,2}$/;
 const F_RE = /^(0(\.[0-9]{1,4})?|1(\.0{1,4})?)$/; // 0..1, at most 4 decimals
 const N_RE = /^[0-9]{1,15}$/; // cache-buster from the page; ignored
 
@@ -120,7 +120,7 @@ const server = http.createServer(function (q, r) {
     send(r, 200, shelf());
   } else if ((m = /^\/b\/([a-z]{1,16})$/.exec(p)) && BOOKS.has(m[1])) {
     send(r, 200, withPos(BOOKS.get(m[1]).start, BOOKS.get(m[1])));
-  } else if ((m = /^\/r\/(index|d-index|([12]|d)-[0-9]{1,2})$/.exec(p)) && PAGES.has(m[1])) {
+  } else if ((m = /^\/r\/(index|d-index|t-index|([12]|d|t)-[0-9]{1,2})$/.exec(p)) && PAGES.has(m[1])) {
     send(r, 200, withPos(PAGES.get(m[1]), BOOK_OF.get(m[1])));
   } else if ((m = /^\/img\/([a-z0-9-]{1,32}\.jpg)$/.exec(p)) && IMGS.has(m[1]) && IMG_DIR) {
     let img = null;

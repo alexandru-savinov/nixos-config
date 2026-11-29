@@ -1,7 +1,8 @@
-// Builds the Kindle shelf: two public-domain books from pinned ru.wikisource revisions.
+// Builds the Kindle shelf from pinned ru.wikisource revisions.
 //   «Пятнадцатилетний капитан» (Verne, tr. Petrov 1934, PD-old)
 //   «Капитанская дочка» (Pushkin 1836, 1978 edition text, PD-old)
-// usage: node build.js <page.tpl.html> <outdir> <kapitan.wiki> <dochka.wiki> <pictures.json>
+//   «Приключения Тома Сойера» (Twain, tr. Engelhardt 1911, PD-old)
+// usage: node build.js <page.tpl.html> <outdir> <kapitan.wiki> <dochka.wiki> <pictures.json> <tom.wiki>
 //
 // Output: book/<id>.html per chapter and contents page, b-<slug>.html (resume) per book,
 // shelf.html ("/"), and books.json, which tells the server which ids exist, where
@@ -9,10 +10,50 @@
 //
 // pictures.json: { <slug>: { cover, pictures: [{ chapter, img, anchor, caption, credit }] } }.
 // Each picture goes right after the paragraph of its chapter whose text ends with `anchor`
-// (the `nth` such paragraph when the anchor repeats); a missing or ambiguous anchor fails the build. The image files themselves are
-// not in the store: the server reads them from the module's imagesDir.
+// (the `nth` such paragraph when the anchor repeats). Tom Sawyer also specifies a 1-based
+// `after` paragraph, which must be at or beyond the anchor. The server reads JPEGs from imagesDir.
 const fs = require("fs"), path = require("path");
-const [tplPath, out, kapitanPath, dochkaPath, picsPath] = process.argv.slice(2);
+
+const OLD_LETTERS = { "ѣ": "е", "і": "и", "ѳ": "ф", "ѵ": "и" };
+// Only apply grammatical changes to reviewed forms. For example, an -ія noun ends
+// in -ия today, while a feminine or neuter plural adjective may end in -ие.
+const REFORM_FORMS = {
+  онаго: "оного", ея: "её", онѣ: "они",
+  однѣ: "одни", однѣхъ: "одних", однѣмъ: "одним", однѣми: "одними",
+  другаго: "другого", новаго: "нового", стараго: "старого", бѣлаго: "белого",
+  синяго: "синего", послѣдняго: "последнего", добраго: "доброго",
+  добрыя: "добрые", старыя: "старые", новыя: "новые", толстыя: "толстые",
+  синія: "синие", послѣднія: "последние", какія: "какие", такія: "такие",
+  которыя: "которые", исторія: "история", станція: "станция", живаго: "живаго",
+};
+
+function modernizeRussian(text, undecided) {
+  // This edition is already modern. Detect an old-spelling input before looking
+  // for historical endings or prefixes that may occur in modern words as well.
+  if (!/[ѣіѳѵ]|[а-яё]ъ(?!\p{L})/iu.test(text)) return text;
+  return text.replace(/[а-яёѣіѳѵ]+/giu, word => {
+    const lower = word.toLowerCase();
+    let modern = REFORM_FORMS[lower];
+    if (!modern) {
+      modern = lower.replace(/[ѣіѳѵ]/g, letter => OLD_LETTERS[letter]).replace(/ъ$/, "");
+      // Before voiceless consonants, including с. Чрезвычайно retains з before в.
+      if (!/^воз(?:к(?:а|и|е|у|ой|ою|ок|ам|ами|ах)$|чик)/.test(modern)) {
+        modern = modern.replace(/^чрез(?=[кпстфхцчшщ])/, "черес")
+          .replace(/^(и|ра|ро|бе|во|в|ни|чере)з(?=[кпстфхцчшщ])/, "$1с");
+      }
+      if (/(?:аго|яго|ыя|ія)$/.test(lower)) undecided.add(word);
+    }
+    if (lower === modern) return word;
+    if (word === word.toUpperCase()) return modern.toUpperCase();
+    if (word.charAt(0) === word.charAt(0).toUpperCase()) return modern.charAt(0).toUpperCase() + modern.slice(1);
+    return modern;
+  });
+}
+
+module.exports = { modernizeRussian };
+if (require.main !== module) return;
+
+const [tplPath, out, kapitanPath, dochkaPath, picsPath, tomPath] = process.argv.slice(2);
 const PICS = JSON.parse(fs.readFileSync(picsPath, "utf8"));
 const tpl = fs.readFileSync(tplPath, "utf8");
 
@@ -124,6 +165,50 @@ function parseDochka(text) {
   return chapters;
 }
 
+// Engelhardt's text has an author preface, 35 numbered chapters and a conclusion.
+function parseTom(text) {
+  const undecided = new Set();
+  const roman = "I II III IV V VI VII VIII IX X XI XII XIII XIV XV XVI XVII XVIII XIX XX XXI XXII XXIII XXIV XXV XXVI XXVII XXVIII XXIX XXX XXXI XXXII XXXIII XXXIV XXXV".split(" ");
+  const chapters = [];
+  let cur;
+  for (const raw of modernizeRussian(text, undecided).split("\n")) {
+    const line = raw.trim();
+    if (line.startsWith("{{---|")) break; // Bibliographic metadata follows.
+    if (!line || (!cur && line !== "=== Предисловие автора ===")) continue;
+    let heading = line.match(/^=== (Предисловие автора|Заключение) ===$/);
+    const numbered = line.match(/^=== Глава ([IVX]+) <br>''.*'' ===$/);
+    if (numbered) {
+      const expected = roman[chapters.length - 1];
+      if (numbered[1] !== expected) throw new Error("tom: expected chapter " + expected + ", got " + numbered[1]);
+      heading = [line, "Глава " + numbered[1]];
+    }
+    if (heading) {
+      const n = chapters.length;
+      if ((heading[1] === "Предисловие автора" && n !== 0) || (heading[1] === "Заключение" && n !== 36)) {
+        throw new Error("tom: unexpected " + heading[1]);
+      }
+      const label = numbered ? "гл. " + numbered[1] : heading[1];
+      cur = { id: "t-" + n, head: "<h2>" + heading[1] + "</h2>", toc: heading[1], label, doc: label, paras: [] };
+      chapters.push(cur);
+      continue;
+    }
+    const centered = line.match(/^<div style="text-align: center;">(.*)<\/div>$/);
+    const signature = line.match(/^\{\{right\|(''Марк Твен'')<br>$/) || line.match(/^(''Гартфорд, 1876'')\}\}$/);
+    if (centered) cur.paras.push('<p class="c">' + inline(centered[1]) + "</p>");
+    else if (signature && cur.id === "t-0") cur.paras.push('<p class="r">' + inline(signature[1]) + "</p>");
+    else {
+      if (/^=+|\{\{|\[\[|<\/?[a-z]/i.test(line)) throw new Error("tom: unexpected markup in " + cur.id + ": " + line.slice(0, 80));
+      // The transcription joins the author's note label to its first sentence.
+      cur.paras.push("<p>" + inline(line.replace(/^Примечание автора\.(?=\S)/, "Примечание автора. ")) + "</p>");
+    }
+  }
+  if (chapters.length !== 37 || chapters.some(ch => !ch.paras.length)) {
+    throw new Error("tom: expected nonempty preface, 35 chapters and conclusion, got " + chapters.length + " sections");
+  }
+  if (undecided.size) console.warn("tom: unresolved pre-reform forms:", [...undecided].sort().join(", "));
+  return chapters;
+}
+
 const books = [
   {
     slug: "kapitan", key: "k", toc: "index", def: "2-8", posFile: "position.json",
@@ -136,6 +221,12 @@ const books = [
     chRe: "^d-[0-9]{1,2}$", short: "Дочка",
     title: "Капитанская дочка", by: "Александр Пушкин · 1836",
     chapters: parseDochka(fs.readFileSync(dochkaPath, "utf8")),
+  },
+  {
+    slug: "tomsawyer", key: "kt", toc: "t-index", def: "t-0", posFile: "position-tomsawyer.json",
+    chRe: "^t-[0-9]{1,2}$", short: "Том Сойер", anchorOrLater: true,
+    title: "Приключения Тома Сойера", by: "Марк Твен · перевод М. Энгельгардта, 1911",
+    chapters: parseTom(fs.readFileSync(tomPath, "utf8")),
   },
 ];
 
@@ -164,11 +255,20 @@ for (const bk of books) {
     const c = bk.chapters.find(x => x.id === pic.chapter);
     if (!c) throw new Error(bk.slug + ": no chapter " + pic.chapter + " for " + pic.img);
     const a = norm(pic.anchor);
+    if (!a) throw new Error(bk.slug + ": empty anchor for " + pic.img);
     if (!orig.has(c)) orig.set(c, c.paras.map(h => norm(plain(h))));
     const hits = orig.get(c).map((t, i) => i).filter(i => orig.get(c)[i].endsWith(a));
     // A short anchor (a one-line reply) can repeat in a chapter: `nth` picks the occurrence.
-    const at = hits.length === 1 && pic.nth === undefined ? hits[0] : hits[pic.nth];
-    if (at === undefined) throw new Error(bk.slug + " " + pic.chapter + " " + pic.img + ": anchor matches " + hits.length + " paragraphs");
+    const anchor = hits.length === 1 && pic.nth === undefined ? hits[0] : hits[pic.nth];
+    if (anchor === undefined) throw new Error(bk.slug + " " + pic.chapter + " " + pic.img + ": anchor matches " + hits.length + " paragraphs");
+    let at = anchor;
+    if (bk.anchorOrLater) {
+      if (!Number.isInteger(pic.after) || pic.after < 1 || pic.after > c.paras.length) {
+        throw new Error(bk.slug + " " + pic.img + ": invalid placement paragraph");
+      }
+      at = pic.after - 1;
+      if (at < anchor) throw new Error(bk.slug + " " + pic.img + ": placement precedes its anchor");
+    }
     c.paras[at] += '\n<div class="artmk"></div><div class="art"><img class="pic" data-d="/img/' + pic.img + '" alt="">' +
       '<p class="cap">' + esc(pic.caption) + '</p><p class="src">' + esc(pic.credit) + "</p></div>";
     bk.imgs.add(pic.img);
@@ -177,6 +277,7 @@ for (const bk of books) {
 
 const fill = (o) => tpl
   .replace("%%DOCTITLE%%", o.doctitle).replace("%%ID%%", o.id).replace(/%%KEY%%/g, o.key)
+  .replace("%%ART_BACKTRACK%%", o.anchorOrLater ? 1 : 4)
   .replace("%%TOC%%", o.toc)
   .replace("%%PREV%%", o.prev).replace("%%NEXT%%", o.next)
   .replace("%%ISCH%%", o.isCh ? "true" : "false").replace("%%BODY%%", o.body);
@@ -187,7 +288,7 @@ for (const bk of books) {
   chs.forEach((c, i) => {
     fs.writeFileSync(path.join(out, "book", c.id + ".html"), fill({
       doctitle: bk.short + " · " + c.doc, id: c.id, key: bk.key, toc: bk.toc, isCh: true,
-      body: c.head + "\n" + c.paras.join("\n"),
+      body: c.head + "\n" + c.paras.join("\n"), anchorOrLater: bk.anchorOrLater,
       prev: i > 0 ? chs[i - 1].id : "", next: i < chs.length - 1 ? chs[i + 1].id : "",
     }));
   });
@@ -201,7 +302,7 @@ for (const bk of books) {
   }
   toc += "</ul>";
   fs.writeFileSync(path.join(out, "book", bk.toc + ".html"),
-    fill({ doctitle: bk.short + " · содержание", id: bk.toc, key: bk.key, toc: bk.toc, isCh: false, body: toc, prev: "", next: "" }));
+    fill({ doctitle: bk.short + " · содержание", id: bk.toc, key: bk.key, toc: bk.toc, isCh: false, body: toc, prev: "", next: "", anchorOrLater: bk.anchorOrLater }));
 
   // /b/<slug> -> resume: this browser's position first, else the server's copy (embedded at serve time),
   // else the book's default chapter.

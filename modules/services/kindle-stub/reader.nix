@@ -18,7 +18,15 @@ let
     url = "https://ru.wikisource.org/w/index.php?title=%D0%9A%D0%B0%D0%BF%D0%B8%D1%82%D0%B0%D0%BD%D1%81%D0%BA%D0%B0%D1%8F_%D0%B4%D0%BE%D1%87%D0%BA%D0%B0_(%D0%9F%D1%83%D1%88%D0%BA%D0%B8%D0%BD)/1978_(%D0%A1%D0%9E)&oldid=5754617&action=raw";
     hash = "sha256-H+sKr73LfI/4RCEc6sJvDl/E85tfLJut9KYksEJhy/Q=";
   };
+
+  # M. A. Engelhardt (1861–1915), Soikin, St Petersburg, 1911, Wikisource revision 5783244.
+  tomText = pkgs.fetchurl {
+    name = "tom-sawyer-5783244.wiki";
+    url = "https://ru.wikisource.org/w/index.php?oldid=5783244&action=raw";
+    hash = "sha256-NTE7lAZ31ARdCQ40kMMpc06CGof+CG+xH1+fcJpPvQg=";
+  };
 in
 pkgs.runCommand "kindle-reader" { nativeBuildInputs = [ pkgs.nodejs ]; } ''
-  node ${./build.js} ${./page.tpl.html} $out ${bookText} ${dochkaText} ${./pictures.json}
+  node ${./.}/test.js ${./page.tpl.html} ${bookText} ${dochkaText} ${./pictures.json} ${tomText}
+  node ${./build.js} ${./page.tpl.html} $out ${bookText} ${dochkaText} ${./pictures.json} ${tomText}
 ''
