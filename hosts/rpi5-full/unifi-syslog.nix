@@ -111,6 +111,9 @@ in
       StandardInput = "socket";
       StandardOutput = "journal";
       StandardError = "journal";
+      CPUQuota = "20%";
+      Nice = 10;
+      IOSchedulingClass = "idle";
       Restart = "on-failure";
       RestartSec = "5s";
     };

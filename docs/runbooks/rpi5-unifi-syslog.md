@@ -19,11 +19,16 @@ is deferred. Empty and malformed datagrams increment `rejected` and leave
 `lines` and `last_received` unchanged. `ambiguous` counts valid datagrams with
 duplicate CEF extension fields. Each affected record also lists extra
 occurrences by field in `duplicate_fields`.
+The receiver processes up to 100 datagrams from the allowed sender per
+monotonic clock second. Excess datagrams increment `rate_limited` before
+parsing and leave no event record. The service runs with a 20% CPU quota,
+nice level 10, and idle I/O scheduling.
 
 The `unifi-syslog-drops` timer reads the kernel receive-drop count by socket
 inode about once a minute, even after a burst followed by silence. Compare
 `drops.json`'s `rx_socket` with `stats.json`'s `socket_inode` to confirm that
-`rx_drops` refers to the current socket. The count is per socket. Captured
+`rx_drops` refers to the current socket. `sampled_at` is the Unix timestamp of
+the lookup. A missing inode row is reported as `rx_drops: null`. Captured
 payloads stay on rpi5. Use synthetic lines in the repository and share only
 relevant summaries in `soc/FINDINGS`.
 
@@ -43,7 +48,7 @@ available Security/Threats, Admin/System, Clients and Firewall categories.
 
    ```sh
    systemctl is-active unifi-syslog.socket unifi-syslog.service unifi-syslog-drops.timer
-   sudo jq '{sender, lines, last_received, rejected, ambiguous, counts, socket_inode}' /var/lib/unifi-syslog/stats.json
+   sudo jq '{sender, lines, last_received, rejected, ambiguous, rate_limited, counts, socket_inode}' /var/lib/unifi-syslog/stats.json
    ```
 
 2. After the owner step, generate an ordinary console event such as signing
@@ -54,7 +59,7 @@ available Security/Threats, Admin/System, Clients and Firewall categories.
 
    ```sh
    sudo tail -n 1 /var/lib/unifi-syslog/events.jsonl | jq '{received_at, sender}'
-   sudo jq '{rx_socket, rx_drops}' /var/lib/unifi-syslog/drops.json
+   sudo jq '{rx_socket, rx_drops, sampled_at}' /var/lib/unifi-syslog/drops.json
    ```
 
 3. From another LAN host, and from a tailnet host if it can route to the LAN

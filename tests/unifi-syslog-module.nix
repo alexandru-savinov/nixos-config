@@ -45,6 +45,7 @@ let
       && builtins.elem "~@aio" receiver.SystemCallFilter
       && receiver.StandardInput == "socket" && receiver.StandardOutput == "journal"
       && receiver.MemoryMax == "64M" && receiver.LimitFSIZE == 50331648
+      && receiver.CPUQuota == "20%" && receiver.Nice == 10 && receiver.IOSchedulingClass == "idle"
       && lib.hasInfix "--sender 192.168.1.1" receiver.ExecStart
       && receiverUnit.wantedBy == [ "multi-user.target" ]
       && receiverUnit.requires == [ "unifi-syslog.socket" ]

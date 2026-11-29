@@ -10,7 +10,7 @@ import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -56,6 +56,29 @@ class UniFiSyslogTests(unittest.TestCase):
         self.assertEqual(events[8]["syslog"]["format"], "rfc3164")
         self.assertEqual(events[8]["syslog"]["app"], "ips")
         self.assertEqual(collector.parse("<134>" + LINES[7])["raw"], "<134>" + LINES[7])
+
+    def test_rfc5424_accepts_omitted_message(self):
+        header = "<134>1 2026-01-01T00:00:00Z gateway.example unifi - - "
+        for data in ("-", "[fixture@32473]",
+                     r'[fixture@32473 note="é \] \" \\ \q"][other@32473 empty=""]'):
+            with self.subTest(data=data):
+                raw = header + data
+                event = collector.parse(raw)
+                self.assertIsNotNone(event)
+                self.assertEqual(event["raw"], raw)
+                self.assertEqual(event["syslog"], {
+                    "priority": 134, "format": "rfc5424", "timestamp": "2026-01-01T00:00:00Z",
+                    "host": "gateway.example", "app": "unifi",
+                })
+
+    def test_rfc5424_rejects_malformed_structured_data(self):
+        header = "<134>1 - gateway.example unifi - - "
+        for data in ("[bogus data]", "[]", '[fixture@32473 note=bare]',
+                     '[fixture@32473 note="unescaped ] bracket"]', '[fixture@32473 note="missing quote]',
+                     '[fixture@32473][fixture@32473]', '[é@32473]', '[' + 'x' * 33 + ']'):
+            for message in ("", " ordinary event"):
+                with self.subTest(data=data, message=message):
+                    self.assertIsNone(collector.parse(header + data + message))
 
     def test_rotation_never_exceeds_cap_and_recovers_partial_tail(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -128,10 +151,12 @@ class UniFiSyslogTests(unittest.TestCase):
             feed = collector.Feed(root)
             self.assertNotIn("last_received", feed.stats)
             self.assertEqual(feed.stats, {
-                "lines": 2, "counts": {"unknown": 1}, "rejected": 3, "ambiguous": 1,
+                "lines": 2, "counts": {"unknown": 1}, "rejected": 3, "ambiguous": 1, "rate_limited": 0,
             })
-            stats.write_text(json.dumps({**previous, "published_at": 2_000_000_001}))
-            self.assertEqual(collector.Feed(root).stats["last_received"], previous["last_received"])
+            stats.write_text(json.dumps({**previous, "published_at": 2_000_000_001, "rate_limited": 5}))
+            stats_after_restart = collector.Feed(root).stats
+            self.assertEqual(stats_after_restart["last_received"], previous["last_received"])
+            self.assertEqual(stats_after_restart["rate_limited"], 5)
 
     def test_drop_samples_follow_the_socket_counter_and_inode(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -143,20 +168,66 @@ class UniFiSyslogTests(unittest.TestCase):
                 self.assertFalse(drops.exists())
                 feed.stats["socket_inode"] = 1234
                 feed.publish()
-                udp_row(root, 4567, 31)
-                collector.sample_drops(root)
-                self.assertFalse(drops.exists())
                 udp_row(root, 1234, 31)
-                collector.sample_drops(root)
-                self.assertEqual(json.loads(drops.read_text()), {"rx_socket": 1234, "rx_drops": 31})
-                udp_row(root, 1234, 32)
-                collector.sample_drops(root)
-                self.assertEqual(json.loads(drops.read_text())["rx_drops"], 32)
+                for sampled_at in (2_000_000_000, 2_000_000_060):
+                    with patch.object(collector.time, "time", return_value=sampled_at):
+                        collector.sample_drops(root)
+                    self.assertEqual(json.loads(drops.read_text()), {
+                        "rx_socket": 1234, "rx_drops": 31, "sampled_at": sampled_at,
+                    })
+                udp_row(root, 4567, 31)
+                with patch.object(collector.time, "time", return_value=2_000_000_120):
+                    collector.sample_drops(root)
+                self.assertEqual(json.loads(drops.read_text()), {
+                    "rx_socket": 1234, "rx_drops": None, "sampled_at": 2_000_000_120,
+                })
                 feed.stats["socket_inode"] = 4567
                 feed.publish()
                 udp_row(root, 4567, 0)
-                collector.sample_drops(root)
-                self.assertEqual(json.loads(drops.read_text()), {"rx_socket": 4567, "rx_drops": 0})
+                with patch.object(collector.time, "time", return_value=2_000_000_180):
+                    collector.sample_drops(root)
+                self.assertEqual(json.loads(drops.read_text()), {
+                    "rx_socket": 4567, "rx_drops": 0, "sampled_at": 2_000_000_180,
+                })
+
+    def test_receiver_counts_and_skips_datagrams_over_per_second_cap(self):
+        with (tempfile.TemporaryDirectory() as tmp,
+              socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock,
+              patch.object(collector.signal, "signal") as register_stop,
+              patch.object(collector, "MAX_DATAGRAMS_PER_SECOND", 2)):
+            root = Path(tmp)
+            sender = "192.0.2.1"
+            packets = iter((
+                (10.1, LINES[3], "192.0.2.2"),
+                (10.2, LINES[7], sender),
+                (10.3, LINES[1], sender),
+                (10.4, LINES[5], sender),
+                (10.5, LINES[6], sender),
+                (11.1, LINES[0], sender),
+            ))
+            now = 10.0
+
+            def recvmsg(_size):
+                nonlocal now
+                packet = next(packets, None)
+                if packet is None:
+                    register_stop.call_args.args[1](signal.SIGTERM, None)
+                    raise TimeoutError
+                now, raw, peer = packet
+                return raw.encode(), [], 0, (peer, 12345)
+
+            listener = Mock(wraps=sock)
+            listener.recvmsg.side_effect = recvmsg
+            with (patch.object(collector.time, "monotonic", side_effect=lambda: now),
+                  patch.object(collector, "parse", wraps=collector.parse) as parse):
+                collector.receive(listener, collector.Feed(root), sender)
+            self.assertEqual([call.args[0] for call in parse.call_args_list], [LINES[7], LINES[1], LINES[0]])
+            stats = json.loads((root / "stats.json").read_text())
+            self.assertEqual(stats["rate_limited"], 2)
+            self.assertEqual(stats["lines"], 3)
+            self.assertEqual(stats["rejected"], 0)
+            events = [json.loads(line) for line in (root / "events.jsonl").read_text().splitlines()]
+            self.assertEqual([event["raw"] for event in events], [LINES[7], LINES[1], LINES[0]])
 
     def test_loopback_receiver_keeps_valid_lines_private_and_counts_rejections(self):
         with (tempfile.TemporaryDirectory() as tmp,
