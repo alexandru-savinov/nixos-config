@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Usage: bash tests/sancta-soc-page-gh-arms.sh <wrapper> <real gh>
+# Usage: bash tests/sancta-soc-page-gh-arms.sh <wrapper> <real gh> [fixture.jsonl]
 set -euo pipefail
 
 wrapper=$1
 export REAL_GH=$2
+fixture=${3:-$(dirname "$0")/fixtures/sancta-soc-page-gh-calls.jsonl}
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 export CALL_LOG="$work/calls"
@@ -16,7 +17,7 @@ printf '%s\n' 'soc_fixture_token' > "$work/credential"
 printf '#!%s\n' "$BASH" > "$work/gh"
 cat >> "$work/gh" <<'STUB'
 set -euo pipefail
-printf '%s\n' "$@" > "$CALL_LOG"
+printf '%s\0' "$@" > "$CALL_LOG"
 [[ $GH_PAGER == cat && $PAGER == cat && $GH_NO_UPDATE_NOTIFIER == 1 ]]
 [[ $GH_HOST == github.com && $GH_CONFIG_DIR == "$EXPECT_CONFIG" ]]
 [[ ! -v GH_DEBUG && ! -v DEBUG && ! -v GH_TOKEN && ! -v GITHUB_TOKEN ]]
@@ -34,12 +35,12 @@ invoke() {
 }
 
 allowed() {
-  invoke "$@"
+  invoke "$@" || return
   if [[ $1 == api ]]; then
     shift
     set -- api --method GET "$@"
   fi
-  printf '%s\n' "$@" | cmp - "$CALL_LOG"
+  printf '%s\0' "$@" | cmp - "$CALL_LOG"
 }
 
 refused() {
@@ -55,13 +56,34 @@ refused() {
 }
 
 credential="$work/credential"
+jq -es 'length > 0 and all(.[]; type == "array" and length > 0 and
+  all(.[]; type == "string" and index("\u0000") == null))' \
+  "$fixture" > /dev/null
+count=0
+failed=0
+while IFS= read -r line || [[ -n $line ]]; do
+  ((count += 1))
+  jq -j '.[] | ., "\u0000"' <<< "$line" > "$work/argv"
+  argv=()
+  while IFS= read -r -d '' arg; do
+    argv+=("$arg")
+  done < "$work/argv"
+  if ! allowed "${argv[@]}"; then
+    echo "FAIL: fixture line $count was rejected or changed: $line" >&2
+    failed=1
+  fi
+done < "$fixture"
+(( failed == 0 )) || exit 1
+echo "ok   replayed $count extracted GitHub calls"
+
 allowed api --paginate 'repos/owner/repo/code-scanning/alerts?state=open'
 allowed api 'repos/owner/repo/contents/.github/workflows?ref=main'
 allowed api repos/owner/repo/contents/.github/dependabot.yml
 allowed api /repos/owner/repo/actions/workflows
 allowed api 'https://api.github.com/repos/owner/repo/actions/runs?per_page=60'
-allowed api --hostname github.com repos/owner/repo
-allowed api repos/owner/repo --hostname=github.com --paginate
+allowed api 'https://api.github.com/rate_limit'
+allowed api repos/owner/repo/actions/runs --slurp --paginate
+allowed api 'repos/owner/repo/issues?filter=is%3Aopen&url=https%3A%2F%2Fgithub.com'
 allowed pr view 12 --repo alexandru-savinov/agterm-omarchy --json statusCheckRollup
 allowed pr view 34 -R alexandru-savinov/nixos-config --json statusCheckRollup
 allowed pr view 56 --repo owner/repo.name --json number,statusCheckRollup
@@ -92,6 +114,7 @@ refused "$policy" api -- repos/owner/repo
 refused "$policy" api repos/owner/repo -X POST
 refused "$policy" api repos/owner/repo -XDELETE
 refused "$policy" api repos/owner/repo -X=PATCH
+refused "$policy" api repos/owner/repo --method PATCH
 refused "$policy" api repos/owner/repo --method PUT
 refused "$policy" api repos/owner/repo --method=DELETE
 refused "$policy" api repos/owner/repo --method POST -X GET
@@ -103,8 +126,12 @@ refused "$policy" api repos/owner/repo --verbose
 refused "$policy" api repos/owner/repo --jq '.[].number'
 refused "$policy" api repos/owner/repo -F per_page=2
 refused "$policy" api repos/owner/repo -f state=open
+refused "$policy" api repos/owner/repo --field per_page=2
+refused "$policy" api repos/owner/repo --raw-field state=open
 refused "$policy" api repos/owner/repo -H 'Accept: application/json'
 refused "$policy" api repos/owner/repo --slurp
+refused "$policy" api repos/owner/repo --hostname github.com
+refused "$policy" api repos/owner/repo --hostname=github.com
 refused "$policy" api repos/owner/repo --hostname example.invalid
 refused "$policy" api repos/owner/repo --hostname=example.invalid
 refused "$policy" api repos/owner/repo --hostname=api.github.com
@@ -119,6 +146,12 @@ refused "$policy" api https://api.github.com:443/repos/owner/repo
 refused "$policy" api //api.github.com/repos/owner/repo
 refused "$policy" api 'repos/owner/repo?url=http://api.github.com/'
 refused "$policy" api 'repos/{owner}/{repo}'
+refused "$policy" api graphql
+refused "$policy" api /graphql
+refused "$policy" api 'https://api.github.com/graphql?query=test'
+refused "$policy" api 'https://api.github.com/%67raphql'
+refused "$policy" api 'repos/owner/../..%2Fgraphql'
+refused "$policy" api user
 
 invalid='GitHub credential is missing, unreadable, or invalid'
 refused "$invalid" api repos/owner/repo

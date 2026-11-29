@@ -36,14 +36,14 @@ pkgs.runCommand "sancta-soc-page-arms"
     gawk
   ];
 } ''
-  set -u
+  set -eu
   WRAPPER=$(printf '%s' "$execStart" | awk '{print $2}')
   if [ ! -r "$WRAPPER" ]; then
     echo "SELF-TEST FAILED: could not realise the unit's wrapper ($WRAPPER)" >&2
     exit 1
   fi
   bash ${./sancta-soc-page-arms.sh} "$WRAPPER"
-  bash ${./sancta-soc-page-gh-arms.sh} ${../modules/services/sancta-soc-page-gh.sh} ${pkgs.gh}/bin/gh
+  bash ${./sancta-soc-page-gh-arms.sh} ${../modules/services/sancta-soc-page-gh.sh} ${pkgs.gh}/bin/gh ${./fixtures/sancta-soc-page-gh-calls.jsonl}
 
   # (c) The soul mirror must never archive a soc-page stage.
   set -f

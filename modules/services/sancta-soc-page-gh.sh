@@ -18,29 +18,43 @@ case ${1-} in
     shift
     args=(api --method GET "$@")
     endpoint=
+    paginate=0
+    slurp=0
     while (( $# )); do
       case $1 in
-        --paginate|--hostname=github.com) ;;
-        --hostname)
-          [[ ${2-} == github.com ]] || refuse
-          shift
-          ;;
+        --paginate) paginate=1 ;;
+        --slurp) slurp=1 ;;
         -*) refuse ;;
         *)
-          [[ -z $endpoint && -n $1 ]] || refuse
-          # gh expands placeholders before treating arguments containing ://
-          # as absolute URLs. Only accept literal paths and the exact API origin.
+          [[ -z $endpoint ]] || refuse
           case $1 in
-            *'{'*|*'}'*|*\\*|*[[:space:][:cntrl:]]*) refuse ;;
-            https://api.github.com/*) ;;
-            *:*|//*) refuse ;;
+            *'{'*|*'}'*|*'#'*|*\\*|*[[:space:][:cntrl:]]*) refuse ;;
+          esac
+          path=${1%%\?*}
+          case $path in
+            https://api.github.com/*) path=${path#https://api.github.com} ;;
+            repos/?*|/repos/?*)
+              # gh treats any argument containing :// as an absolute URL.
+              [[ $1 != *://* ]] || refuse
+              path=/${path#/}
+              ;;
+            *) refuse ;;
+          esac
+          # Check for alternate spellings of GraphQL or traversal in the path.
+          path=${path,,}
+          path=${path//%2e/.}
+          path=${path//%2f/\/}
+          route=${path#/}
+          [[ ${route%%/*} != *%* ]] || refuse
+          case $path in
+            /graphql|/graphql/*|*/./*|*/../*|*/.|*/..|*//*|*%5c*) refuse ;;
           esac
           endpoint=$1
           ;;
       esac
       shift
     done
-    [[ -n $endpoint ]] || refuse
+    [[ -n $endpoint ]] && (( ! slurp || paginate )) || refuse
     ;;
   pr)
     shift

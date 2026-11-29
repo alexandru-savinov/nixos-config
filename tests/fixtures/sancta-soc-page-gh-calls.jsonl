@@ -1,0 +1,7 @@
+["api","--paginate","--slurp","repos/alexandru-savinov/agterm-omarchy/code-scanning/alerts?per_page=100&state=open"]
+["pr","view","1","-R","alexandru-savinov/agterm-omarchy","--json","state,isDraft,mergeStateStatus,mergedAt,statusCheckRollup"]
+["api","repos/alexandru-savinov/agterm-omarchy/contents/.github/workflows?ref=main"]
+["api","repos/alexandru-savinov/agterm-omarchy/actions/workflows"]
+["api","repos/alexandru-savinov/agterm-omarchy/contents/.github/dependabot.yml?ref=main"]
+["api","repos/alexandru-savinov/agterm-omarchy"]
+["api","repos/alexandru-savinov/agterm-omarchy/actions/runs?per_page=60"]
