@@ -3124,7 +3124,8 @@ let
         script = cfg.systemd.services.soul-mirror-pull.serviceConfig.ExecStart.drvAttrs.text;
         pin = cfg.environment.etc."soul-mirror-pull/known_hosts".text or "";
       in
-      if nixpkgs.lib.hasInfix "\nREMOTE=sancta@100.94.191.54\n" script
+      if nixpkgs.lib.hasInfix ''REMOTE_HOST=100.94.191.54'' script
+        && nixpkgs.lib.hasInfix ''REMOTE=sancta@$REMOTE_HOST'' script
         && nixpkgs.lib.hasInfix "/bin/ssh -p 2222 -i " script
         && nixpkgs.lib.hasInfix "-o StrictHostKeyChecking=yes -o UserKnownHostsFile=/etc/soul-mirror-pull/known_hosts" script
         && nixpkgs.lib.hasPrefix "[100.94.191.54]:2222 ssh-ed25519 " pin
@@ -3142,6 +3143,19 @@ let
       then true
       else builtins.throw "FAIL: rpi5 soul-mirror pull must ignore implicit SSH config and global known hosts";
 
+    rpi5-soul-mirror-tailnet-readiness =
+      let
+        rpi5 = self.nixosConfigurations.rpi5-full;
+        svc = rpi5.config.systemd.services.soul-mirror-pull;
+        script = svc.serviceConfig.ExecStart.drvAttrs.text;
+        probe = builtins.unsafeDiscardStringContext ''${rpi5.pkgs.netcat}/bin/nc -z "$REMOTE_HOST" 2222'';
+      in
+      if builtins.elem "tailscaled.service" svc.after
+        && builtins.elem "tailscaled.service" svc.wants
+        && nixpkgs.lib.hasInfix probe script
+        && nixpkgs.lib.hasInfix "tailnet endpoint $REMOTE_HOST:2222 is unreachable" script
+      then true
+      else builtins.throw "FAIL: rpi5 soul-mirror pull must order after tailscaled and check TCP 2222 before transferring";
 
 
     # ── diag: read-only forced-command account on 2222 ──

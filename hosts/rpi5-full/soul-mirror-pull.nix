@@ -64,7 +64,8 @@ let
     umask 077
 
     VAULT=${escapeShellArg cfg.vaultDir}
-    REMOTE=${escapeShellArg cfg.remoteUser}@${escapeShellArg cfg.remoteHost}
+    REMOTE_HOST=${escapeShellArg cfg.remoteHost}
+    REMOTE=${escapeShellArg cfg.remoteUser}@$REMOTE_HOST
     REMOTE_DIR=${escapeShellArg cfg.remoteDir}
     KEEP=${toString cfg.keep}
     SSH_KEY=${escapeShellArg cfg.sshKeyFile}
@@ -78,6 +79,18 @@ let
     if ! ${openssh}/bin/ssh-keygen -y -f "$SSH_KEY" >/dev/null 2>&1; then
       echo "pull ssh key is a placeholder / unusable — self-suppressing (no-auth)" >&2; exit 0
     fi
+
+    # The persistent timer can fire at boot before tailscaled can reach choir.
+    for ((attempt = 1; ; attempt++)); do
+      if ${cu}/timeout 5s ${pkgs.netcat}/bin/nc -z "$REMOTE_HOST" ${toString cfg.remotePort} >/dev/null 2>&1; then
+        break
+      fi
+      if (( attempt == 30 )); then
+        echo "soul-mirror-pull: tailnet endpoint $REMOTE_HOST:${toString cfg.remotePort} is unreachable after $attempt attempts" >&2
+        exit 1
+      fi
+      ${cu}/sleep 2
+    done
 
     SSH="${openssh}/bin/ssh -p ${toString cfg.remotePort} -i $SSH_KEY -F /dev/null -o GlobalKnownHostsFile=/dev/null -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=${
       if effectiveKnownHosts != null then "yes -o UserKnownHostsFile=${effectiveKnownHosts}" else "accept-new"
@@ -178,7 +191,7 @@ in
         services.sancta-soul-mirror.localDir there — currently
         /var/lib/sancta/soul-mirror). "/" means "everything under that root".
         Do NOT set this to an absolute filesystem path like the producer's
-        localDir itself — rrsync 3.4.1 re-anchors an absolute path UNDER the
+        localDir itself — rrsync re-anchors an absolute path UNDER the
         restricted root (so "/var/lib/sancta/soul-mirror" would look for
         var/lib/sancta/soul-mirror *inside* the vault) and the pull silently
         finds nothing. Trailing slash matters (rsync "copy contents of dir"
@@ -210,8 +223,8 @@ in
 
     systemd.services.soul-mirror-pull = {
       description = "Sancta soul-mirror puller (rpi5 → choir read-only rrsync endpoint)";
-      after = [ "network-online.target" ];
-      wants = [ "network-online.target" ];
+      after = [ "network-online.target" "tailscaled.service" ];
+      wants = [ "network-online.target" "tailscaled.service" ];
       serviceConfig = {
         Type = "oneshot";
         User = "root";
