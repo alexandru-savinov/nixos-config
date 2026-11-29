@@ -16,6 +16,9 @@
 
 let
   cfg = config.sancta-choir.adminKeys;
+  inbox = config.services.sancta-inbox or { enable = false; };
+  inboxKey = if inbox.enable then inbox.publicKey else null;
+  inboxKeyFile = "/etc/ssh/authorized_keys.sancta-inbox-2222";
 
   tailnetFrom = "100.64.0.0/10,fd7a:115c:a1e0::/48";
   restrict = key: "from=\"${tailnetFrom}\" ${key}";
@@ -41,7 +44,11 @@ let
   choirDiag = pkgs.writeShellApplication {
     name = "choir-diag";
     runtimeInputs = with pkgs; [ coreutils systemd iproute2 util-linux tailscale procps ];
-    text = builtins.readFile ./choir-diag.sh;
+    text = lib.optionalString inbox.enable ''
+      choir_inbox_status() {
+        exec ${inbox.diagCommand}
+      }
+    '' + builtins.readFile ./choir-diag.sh;
   };
   diagLine = key: "restrict,command=\"${lib.getExe choirDiag}\",from=\"${macFrom}\" ${key}";
   diagLines = map diagLine cfg.diag;
@@ -89,6 +96,11 @@ in
   config = {
     assertions = [
       {
+        assertion = inboxKey == null || (isPlainKey inboxKey
+          && builtins.match "100\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\.[0-9]{1,3}\\.[0-9]{1,3},fd7a:115c:a1e0:[0-9a-f:]+" macFrom != null);
+        message = "The Sancta inbox writer requires one plain public key and exact Mac tailnet IPv4 and IPv6 addresses.";
+      }
+      {
         assertion = lib.all isPlainKey (cfg.owner ++ cfg.agent ++ cfg.sanctaPoll ++ cfg.sanctaSession ++ cfg.diag);
         message = "sancta-choir.adminKeys: every key must be a plain public key (key type first, no options); the module prepends the from= restriction itself.";
       }
@@ -109,6 +121,13 @@ in
 
     environment.etc."ssh/authorized_keys.diag-2222" = lib.mkIf (diagLines != [ ]) {
       text = lib.concatStringsSep "\n" diagLines + "\n";
+      mode = "0444";
+      user = "root";
+      group = "root";
+    };
+
+    environment.etc."ssh/authorized_keys.sancta-inbox-2222" = lib.mkIf (inboxKey != null) {
+      text = ''restrict,command="${inbox.writerCommand}",from="${macFrom}" ${inboxKey}'' + "\n";
       mode = "0444";
       user = "root";
       group = "root";
@@ -177,7 +196,7 @@ in
           AuthorizedKeysFile /etc/ssh/authorized_keys.d/%u
 
         Match LocalPort 22
-          DenyUsers alexandru agent diag
+          DenyUsers alexandru agent diag${lib.optionalString inbox.enable " sancta-inbox"}
 
         # Must precede the generic 2222 block: the first match wins per keyword.
         Match User sancta LocalPort ${toString listenerPort}
@@ -196,8 +215,17 @@ in
           PermitTTY no
           X11Forwarding no
 
+        ${lib.optionalString inbox.enable ''
+          Match User sancta-inbox LocalPort ${toString listenerPort}
+            AuthorizedKeysFile ${inboxKeyFile}
+            AuthenticationMethods publickey
+            DisableForwarding yes
+            PermitTTY no
+            PermitUserRC no
+            SetEnv SANCTA_INBOX_OPENSSH=1
+        ''}
         Match LocalPort ${toString listenerPort}
-          AllowUsers alexandru agent sancta diag
+          AllowUsers alexandru agent sancta diag${lib.optionalString inbox.enable " sancta-inbox"}
           PermitRootLogin no
       '';
     };

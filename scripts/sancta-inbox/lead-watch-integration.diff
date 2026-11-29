@@ -1,0 +1,79 @@
+--- a/tools/lead-watch/lead-watch.py
++++ b/tools/lead-watch/lead-watch.py
+@@ -382,7 +382,7 @@
+     os.replace(tmp, p)
+
+
+-def run_daily_command(schedule, st, now, state_path, state_dir):
++def run_daily_command(schedule, st, now, state_path, state_dir, *, save_state=save):
+     """Attempt one configured command per local calendar day while polling."""
+     if not schedule:
+         return []
+@@ -394,7 +394,7 @@
+     # The watcher owns this state directory's lock. Save before spawning so a
+     # crash or a normal wake and relaunch cannot run the paid command twice.
+     st["daily_command_date"] = day
+-    save(state_path, st)
++    save_state(state_path, st)
+     try:
+         with open(os.path.join(state_dir, "daily-command.log"), "a") as log:
+             log.write(f"{local.isoformat()} daily-command attempt\n")
+@@ -479,11 +479,18 @@
+     started, wake_at = time.time(), None
+     relaunch = " ".join(shlex.quote(x) for x in ["python3", os.path.abspath(sys.argv[0]), "--config",
+                                                   os.path.abspath(a.config), "--state-dir", sd])
++    inbox_enabled = bool(cfg.get("sancta_inbox"))
++    save_state = save
++    if inbox_enabled:
++        import sancta_inbox_poll
++        save_state = sancta_inbox_poll.save_lead_state
+     while True:
+         now = time.time()
+-        ev = run_daily_command(cfg.get("daily_command"), st, now, sp, sd)
++        ev = run_daily_command(cfg.get("daily_command"), st, now, sp, sd, save_state=save_state)
+         ev += poll(cfg, st, now)
+         ev += due_events(cfg, st, now)
++        if inbox_enabled:
++            ev += sancta_inbox_poll.lead_events(cfg, st, sd)
+         ev += run_sweep(cfg, st, now)
+         if ev:
+             stamp = time.strftime("%H:%M:%S")
+@@ -491,7 +498,7 @@
+                 for e in ev:
+                     f.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S')} {'!' if is_wake(e) else ' '} {e}\n")
+             st["pending"] += [[stamp, e] for e in ev]
+-        save(sp, st)
++        save_state(sp, st)
+         wake = any(is_wake(e) for _, e in st["pending"])
+         if wake and wake_at is None and not a.once:
+             wake_at = now + settle_s  # one short settle poll so a burst lands as one batch
+@@ -502,9 +509,12 @@
+                 print(f"heartbeat: no events in {int(hb_s // 60)} min")
+             for stamp, e in st["pending"]:
+                 print(f"{stamp} {'!' if is_wake(e) else ' '} {e}")
++            print(f"relaunch: {relaunch}")
++            sys.stdout.flush()
++            if inbox_enabled:
++                sancta_inbox_poll.mark_emitted(st)
+             st["pending"] = []
+-            save(sp, st)
+-            print(f"relaunch: {relaunch}")
++            save_state(sp, st)
+             return 0
+         time.sleep(min(poll_s, max(1, (wake_at or now + poll_s) - now)))
+
+--- a/orchestrator/lead-watch-orchestrator.json
++++ b/orchestrator/lead-watch-orchestrator.json
+@@ -25,3 +25,11 @@
+   ],
+-  "sweep_every_s": 900
++  "sweep_every_s": 900,
++  "sancta_inbox": {
++    "host": "sancta-choir-1",
++    "identity_file": "~/.ssh/id_ed25519_choir_diag",
++    "writer_identity_file": "~/.ssh/id_ed25519_sancta_inbox",
++    "known_hosts": "~/.ssh/known_hosts.choir-2222",
++    "incident": "~/.local/bin/incident",
++    "errorflow_home": "~/Documents/orchestrator/errorflow"
++  }
+ }
