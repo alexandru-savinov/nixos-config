@@ -100,9 +100,14 @@ let
             testsuite/{rsync-ssl-type-option,rsync-ssl-stunnel-{ca-required,hostname-check}}_test.py \
             --replace-fail '#!/usr/bin/env bash' '#!${pkgs.stdenv.shell}'
         '';
-        # These rsync tests need set-id, chown, xattrs or unrestricted /proc.
+        # Excluded only where the Nix build sandbox cannot provide what the
+        # test needs: set-id bits (chmod-setid, chmod-option), chown to other
+        # ids (chown-fake), xattrs/fifos for fake-super (fake-super-backup-
+        # fifo-regression) and the broad `variety` matrix that combines them.
+        # Every rrsync test runs, including rrsync-pull-delivers-content (the
+        # read-only pull really delivers bytes) and the in-band pivot test.
         preCheck = lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
-          export RSYNC_EXCLUDE=chmod-option,chmod-setid,chown-fake,fake-super-backup-fifo-regression,protected-regular,rrsync-backup-dir-inband-pivot,rrsync-pull-delivers-content,variety-symlink-traversal,variety
+          export RSYNC_EXCLUDE=chmod-option,chmod-setid,chown-fake,fake-super-backup-fifo-regression,variety
         '' + lib.optionalString pkgs.stdenv.hostPlatform.isDarwin ''
           export RSYNC_EXCLUDE=chmod-setid,daemon-groupmap-wild
         '';
