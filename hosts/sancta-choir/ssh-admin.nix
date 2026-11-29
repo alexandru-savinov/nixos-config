@@ -1,8 +1,8 @@
 # sancta-choir: named admin and agent accounts over OpenSSH on the tailnet.
 #
 # Named accounts (alexandru, agent, diag), sancta's workstation keys and the
-# soul-mirror pull use port 2222 over tailscale0. During the transition the
-# pull can also authenticate on port 22. Root has no OpenSSH keys and
+# soul-mirror pull use port 2222 over tailscale0. The host firewall blocks
+# public TCP 22 and 2222. Root has no OpenSSH keys and
 # PermitRootLogin is no (configuration.nix/networking.nix).
 #
 # Keys come from the options below; every key is rendered with a `from=`
@@ -193,16 +193,14 @@ in
         LogLevel = "VERBOSE";
         KbdInteractiveAuthentication = false;
       };
-      # Second listener. `ports` stays [ 22 ] (it also drives the firewall
-      # opening), so 2222 is not opened publicly; it is reachable via
-      # tailscale0, which the firewall trusts. Port 22 is untouched.
+      # OpenSSH still listens on both ports. networking.nix keeps them
+      # private, and the firewall trusts tailscale0.
       # Match blocks must come last in sshd_config, hence mkAfter.
       extraConfig = lib.mkAfter ''
         Port ${toString listenerPort}
 
         # These two accounts: only the declarative, from=-restricted key file
-        # (never a self-added ~/.ssh/authorized_keys), and never the public
-        # port-22 listener.
+        # (never a self-added ~/.ssh/authorized_keys), and only port 2222.
         Match User alexandru,agent
           AuthorizedKeysFile /etc/ssh/authorized_keys.d/%u
 

@@ -2955,8 +2955,8 @@ let
         cfg = self.nixosConfigurations.sancta-choir.config;
         extra = nixpkgs.lib.trim cfg.services.openssh.extraConfig;
         failed = nixpkgs.lib.filter (c: !c.ok) [
+          { ok = !(builtins.elem 22 cfg.networking.firewall.allowedTCPPorts); what = "22 not in public allowedTCPPorts"; }
           { ok = !(builtins.elem 2222 cfg.networking.firewall.allowedTCPPorts); what = "2222 not in public allowedTCPPorts"; }
-          { ok = cfg.networking.firewall.allowedTCPPorts == [ 22 ]; what = "allowedTCPPorts unchanged"; }
           { ok = cfg.services.openssh.ports == [ 22 ]; what = "sshd ports unchanged (22)"; }
           { ok = cfg.networking.firewall.interfaces ? "eth0" -> !(builtins.elem 2222 cfg.networking.firewall.interfaces.eth0.allowedTCPPorts); what = "2222 not opened on eth0"; }
           { ok = builtins.elem "tailscale0" cfg.networking.firewall.trustedInterfaces; what = "tailscale0 is trusted"; }
