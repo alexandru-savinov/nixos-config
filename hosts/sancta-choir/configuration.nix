@@ -166,6 +166,9 @@
   # error, from the 0700 soul volume).
   services.claudeCodeManagedSettings.enable = true;
   services.sancta-inbox.enable = true;
+  # Mac-side writer key for the acknowledged inbox (public half only; the private
+  # half stays on the owner's Mac, ~/.ssh/id_ed25519_sancta_inbox). Owner yes 2026-11-29.
+  services.sancta-inbox.publicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIH36oXo/Bn12KP7vrQRvnoARzL10wRCy22peSwyg+10w sancta-inbox@mac";
 
   # At boot, per-user HM activation must not run before the encrypted soul
   # volume is mounted at ~/.claude — otherwise its symlinks land on the bare

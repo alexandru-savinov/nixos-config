@@ -3266,7 +3266,11 @@ let
         file = "ssh/authorized_keys.sancta-inbox-2222";
         key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDUMMYDUMMYDUMMYDUMMYDUMMYDUMMYDUMMYDUMMYDUMM inbox-fixture";
         withKey = (host.extendModules {
-          modules = [{ services.sancta-inbox.publicKey = key; }];
+          modules = [{ services.sancta-inbox.publicKey = nixpkgs.lib.mkForce key; }];
+        }).config;
+        # The module's own default is "no writer key": evaluate it with the host's key removed.
+        noKey = (host.extendModules {
+          modules = [{ services.sancta-inbox.publicKey = nixpkgs.lib.mkForce null; }];
         }).config;
         writer = withKey.users.users.sancta-inbox;
         line = withKey.environment.etc.${file}.text;
@@ -3292,9 +3296,12 @@ let
           && (service.unitConfig.ConditionPathExists or null) == inbox
           && !(service.unitConfig ? AssertPathIsMountPoint);
         checks = {
-          noWriterKeyByDefault = cfg.services.sancta-inbox.publicKey == null
-            && !(builtins.hasAttr file cfg.environment.etc)
-            && cfg.users.users.sancta-inbox.openssh.authorizedKeys.keys == [ ];
+          noWriterKeyByDefault = host.options.services.sancta-inbox.publicKey.default == null
+            && noKey.services.sancta-inbox.publicKey == null
+            && !(builtins.hasAttr file noKey.environment.etc)
+            && noKey.users.users.sancta-inbox.openssh.authorizedKeys.keys == [ ];
+          hostWriterKeyIsTheMacKey = cfg.services.sancta-inbox.publicKey
+            == "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIH36oXo/Bn12KP7vrQRvnoARzL10wRCy22peSwyg+10w sancta-inbox@mac";
           restricted = line == ''
             restrict,command="${command}",from="100.77.178.43,fd7a:115c:a1e0::a73a:b22b" ${key}
           '' && withKey.environment.etc.${file}.mode == "0444";
