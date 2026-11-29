@@ -90,6 +90,142 @@ let
     else
       builtins.throw "FAIL: ${name} — expected assertion failure but evaluation succeeded";
 
+  socPageTestSecret = "sancta-soc-page-test-credential";
+  socPageChoirWithSecret = name: self.nixosConfigurations.sancta-choir.extendModules {
+    modules = [{ services.sancta-soc-page.githubTokenSecret = nixpkgs.lib.mkForce name; }];
+  };
+  socPageChoirWithTestSecret = socPageChoirWithSecret socPageTestSecret;
+
+  # The SOC page's daily rebuild. Shape only: tests/sancta-soc-page.nix
+  # drives the wrapper's promotion rule in both directions.
+  checkSocPageChoirWiring = host:
+    let
+      inherit (nixpkgs) lib;
+      inherit (host) pkgs;
+      choir = host.config;
+      tokenEnabled = choir.services.sancta-soc-page.githubTokenSecret != null;
+      svc = choir.systemd.services.sancta-soc-page;
+      timer = choir.systemd.timers.sancta-soc-page;
+      soulRoot = toString choir.services.sancta-soul-volume.mountPoint;
+      indexRoot = "${soulRoot}/index";
+      galleryDir = "${indexRoot}/gallery";
+      env = svc.serviceConfig.Environment or [ ];
+      execStart = toString (svc.serviceConfig.ExecStart or "");
+      rw = svc.serviceConfig.ReadWritePaths or [ ];
+      families = svc.serviceConfig.RestrictAddressFamilies or [ ];
+      pathHas = pname: nixpkgs.lib.any (p: (p.pname or "") == pname) (svc.path or [ ]);
+      dirs = lib.splitString ":" (svc.environment.PATH or "");
+      credentialGh = lib.findFirst
+        (p: (p.meta.mainProgram or "") == "gh" && lib.hasInfix "sancta-soc-page-gh.sh" (p.text or ""))
+        null
+        (svc.path or [ ]);
+      profileProbes = lib.findFirst (p: (p.name or "") == "sancta-soc-page-probes") null (svc.path or [ ]);
+      credentialDirs = lib.splitString ":" (lib.makeBinPath [
+        credentialGh
+        pkgs.nodejs
+        choir.systemd.package
+        pkgs.iproute2
+        choir.services.tailscale.package
+        pkgs.util-linux
+        pkgs.jq
+        pkgs.coreutils
+        pkgs.git
+        pkgs.findutils
+        pkgs.gnugrep
+        pkgs.gnused
+        profileProbes
+      ]);
+      checks = {
+        # Every input is on the soul volume: skipped, not red, without it.
+        hasMountCondition = (svc.unitConfig.ConditionPathIsMountPoint or null) == soulRoot;
+        hasMountRequires = builtins.elem "sancta-soul-mount.service" (svc.requires or [ ]);
+        hasMountAfter = builtins.elem "sancta-soul-mount.service" (svc.after or [ ]);
+        alertsOnFailure = (svc.onFailure or [ ]) == [ "sancta-soul-mirror-alert@%N.service" ];
+        runsAsSancta = (svc.serviceConfig.User or "") == "sancta";
+        isOneshot = (svc.serviceConfig.Type or "") == "oneshot";
+
+        # The store-backed wrapper, so unit-script-refs sees it and
+        # tests/sancta-soc-page.nix drives exactly this string.
+        execIsStoreWrapper =
+          nixpkgs.lib.hasPrefix builtins.storeDir execStart
+          && nixpkgs.lib.hasSuffix "sancta-soc-page.sh" execStart;
+
+        # Promotes into the directory the gallery SERVES, not a copy of it.
+        outIsServedGallery =
+          builtins.elem "SANCTA_SOC_OUT_DIR=${galleryDir}" env
+          && toString choir.services.sancta-gallery.galleryDir == galleryDir;
+        indexInEnv = builtins.elem "SANCTA_SOC_INDEX=${indexRoot}" env;
+        # Legacy gh finds its auth under the service user's HOME.
+        homeInEnv =
+          if tokenEnabled then
+            builtins.filter (v: lib.hasPrefix "HOME=" v || lib.hasPrefix "GH_CONFIG_DIR=" v) env == [
+              "HOME=/run/sancta-soc-page"
+              "GH_CONFIG_DIR=/run/sancta-soc-page"
+            ]
+            && (svc.serviceConfig.RuntimeDirectory or "") == "sancta-soc-page::ro"
+            && (svc.serviceConfig.RuntimeDirectoryMode or "") == "0700"
+            && lib.all (home: builtins.elem "-${home}/.config/gh" (svc.serviceConfig.InaccessiblePaths or [ ])) [
+              (builtins.dirOf soulRoot)
+              choir.users.users.${svc.serviceConfig.User}.home
+            ]
+          else
+            builtins.elem "HOME=${builtins.dirOf soulRoot}" env;
+
+        # Writable: the gallery (stage + rename) and the history file, and
+        # nothing wider. The soul root or index/ itself must never appear.
+        writableExact = rw == [ galleryDir "-${indexRoot}/soc-history.jsonl" ];
+        strictSystem = (svc.serviceConfig.ProtectSystem or null) == "strict";
+
+        # gh needs INET; `ss` needs NETLINK. Without NETLINK the listener
+        # panel reads "unread" and the unit still exits 0.
+        hasNetwork = builtins.elem "AF_INET" families && builtins.elem "AF_INET6" families;
+        hasNetlink = builtins.elem "AF_NETLINK" families;
+
+        # Credential PATH admits only the pinned packages and probe directory.
+        pathHasTools =
+          if tokenEnabled then
+            credentialGh != null && profileProbes != null
+            && builtins.head dirs == "${credentialGh}/bin"
+            && lib.sort builtins.lessThan dirs == lib.sort builtins.lessThan credentialDirs
+          else
+            pathHas "nodejs" && pathHas "gh" && pathHas "iproute2" && pathHas "jq" && pathHas "util-linux";
+        # The installed-tools probe in soc.mjs reads $PATH. The profile entries
+        # follow the pinned tools. Credential mode exposes only the probe links.
+        # Check the rendered PATH because NixOS appends defaults to `path`.
+        systemProfileAfterPinned =
+          if tokenEnabled then
+            profileProbes != null && lib.last dirs == "${profileProbes}/bin"
+            && lib.hasInfix "for tool in lynis aide nmap; do" (profileProbes.buildCommand or "")
+            && lib.hasInfix ''ln -s "/run/current-system/sw/bin/$tool" "$out/bin/$tool"'' (profileProbes.buildCommand or "")
+          else
+            let
+              # Index of the first entry matching pred, or null.
+              at =
+                pred:
+                let
+                  m = nixpkgs.lib.findFirst (x: pred x.v) null (nixpkgs.lib.imap0 (i: v: { inherit i v; }) dirs);
+                in
+                if m == null then null else m.i;
+              sys = at (d: d == "/run/current-system/sw/bin");
+              node = at (d: nixpkgs.lib.hasInfix "-nodejs-" d && nixpkgs.lib.hasSuffix "/bin" d);
+              gh = at (d: nixpkgs.lib.hasInfix "-gh-" d && nixpkgs.lib.hasSuffix "/bin" d);
+            in
+            sys != null && node != null && gh != null && node < sys && gh < sys;
+
+        dailyCatchUp =
+          (timer.timerConfig.Persistent or false) == true
+          && (timer.timerConfig.RandomizedDelaySec or null) != null
+          && builtins.elem "timers.target" (timer.wantedBy or [ ]);
+
+        statuslineSurfaced = builtins.elem "sancta-soc-page.service" choir.services.sancta-statusline-refresh.units;
+      };
+      failed = builtins.attrNames (nixpkgs.lib.filterAttrs (_: v: !v) checks);
+    in
+    if failed == [ ] then
+      true
+    else
+      builtins.throw "FAIL: sancta-choir soc-page wiring — failed checks: ${builtins.toJSON failed}";
+
   # ── Test definitions ──────────────────────────────────────────────
 
   tests = {
@@ -2028,89 +2164,85 @@ let
         builtins.throw "FAIL: sancta-choir absent-guard wiring — failed checks: ${builtins.toJSON failed}";
 
     # ── sancta-soc-page ───────────────────────────────────────────
-    # The SOC page's daily rebuild. Shape only: tests/sancta-soc-page.nix
-    # drives the wrapper's promotion rule in both directions.
-    sancta-soc-page-choir-wiring =
+    sancta-soc-page-choir-wiring = checkSocPageChoirWiring self.nixosConfigurations.sancta-choir;
+
+    sancta-soc-page-choir-wiring-with-credential = checkSocPageChoirWiring socPageChoirWithTestSecret;
+
+    sancta-soc-page-github-credential =
       let
-        choir = self.nixosConfigurations.sancta-choir.config;
-        svc = choir.systemd.services.sancta-soc-page;
-        timer = choir.systemd.timers.sancta-soc-page;
-        soulRoot = toString choir.services.sancta-soul-volume.mountPoint;
-        indexRoot = "${soulRoot}/index";
-        galleryDir = "${indexRoot}/gallery";
-        env = svc.serviceConfig.Environment or [ ];
-        execStart = toString (svc.serviceConfig.ExecStart or "");
-        rw = svc.serviceConfig.ReadWritePaths or [ ];
-        families = svc.serviceConfig.RestrictAddressFamilies or [ ];
-        pathHas = pname: nixpkgs.lib.any (p: (p.pname or "") == pname) (svc.path or [ ]);
+        lib = nixpkgs.lib;
+        choir = self.nixosConfigurations.sancta-choir;
+        testSecret = socPageTestSecret;
+        off =
+          if choir.config.services.sancta-soc-page.githubTokenSecret == null then choir.config
+          else (socPageChoirWithSecret null).config;
+        on = socPageChoirWithTestSecret.config;
+        offSvc = off.systemd.services.sancta-soc-page;
+        onSvc = on.systemd.services.sancta-soc-page;
+        ageSecret = on.age.secrets.${testSecret};
+        ghShim = builtins.head onSvc.path;
+        offEnv = offSvc.serviceConfig.Environment;
+        onEnv = onSvc.serviceConfig.Environment;
+        onPath = lib.splitString ":" onSvc.environment.PATH;
+        unsetEnv = onSvc.serviceConfig.UnsetEnvironment;
         checks = {
-          # Every input is on the soul volume: skipped, not red, without it.
-          hasMountCondition = (svc.unitConfig.ConditionPathIsMountPoint or null) == soulRoot;
-          hasMountRequires = builtins.elem "sancta-soul-mount.service" (svc.requires or [ ]);
-          hasMountAfter = builtins.elem "sancta-soul-mount.service" (svc.after or [ ]);
-          alertsOnFailure = (svc.onFailure or [ ]) == [ "sancta-soul-mirror-alert@%N.service" ];
-          runsAsSancta = (svc.serviceConfig.User or "") == "sancta";
-          isOneshot = (svc.serviceConfig.Type or "") == "oneshot";
-
-          # The store-backed wrapper, so unit-script-refs sees it and
-          # tests/sancta-soc-page.nix drives exactly this string.
-          execIsStoreWrapper =
-            nixpkgs.lib.hasPrefix builtins.storeDir execStart
-            && nixpkgs.lib.hasSuffix "sancta-soc-page.sh" execStart;
-
-          # Promotes into the directory the gallery SERVES, not a copy of it.
-          outIsServedGallery =
-            builtins.elem "SANCTA_SOC_OUT_DIR=${galleryDir}" env
-            && toString choir.services.sancta-gallery.galleryDir == galleryDir;
-          indexInEnv = builtins.elem "SANCTA_SOC_INDEX=${indexRoot}" env;
-          # gh finds its auth under $HOME; systemd gives a service no HOME.
-          homeInEnv = builtins.elem "HOME=${builtins.dirOf soulRoot}" env;
-
-          # Writable: the gallery (stage + rename) and the history file, and
-          # nothing wider. The soul root or index/ itself must never appear.
-          writableExact = rw == [ galleryDir "-${indexRoot}/soc-history.jsonl" ];
-          strictSystem = (svc.serviceConfig.ProtectSystem or null) == "strict";
-
-          # gh needs INET; `ss` needs NETLINK. Without NETLINK the listener
-          # panel reads "unread" and the unit still exits 0.
-          hasNetwork = builtins.elem "AF_INET" families && builtins.elem "AF_INET6" families;
-          hasNetlink = builtins.elem "AF_NETLINK" families;
-
-          pathHasTools =
-            pathHas "nodejs" && pathHas "gh" && pathHas "iproute2" && pathHas "jq" && pathHas "util-linux";
-          # The installed-tools probe in soc.mjs reads $PATH; the system
-          # profile must be there, and AFTER the pinned tools so they still
-          # win. Read off the rendered PATH: NixOS appends its own defaults
-          # after `path`, so the list's last element is not ours.
-          systemProfileAfterPinned =
-            let
-              dirs = nixpkgs.lib.splitString ":" (svc.environment.PATH or "");
-              # Index of the first entry matching pred, or null.
-              at =
-                pred:
-                let
-                  m = nixpkgs.lib.findFirst (x: pred x.v) null (nixpkgs.lib.imap0 (i: v: { inherit i v; }) dirs);
-                in
-                if m == null then null else m.i;
-              sys = at (d: d == "/run/current-system/sw/bin");
-              node = at (d: nixpkgs.lib.hasInfix "-nodejs-" d && nixpkgs.lib.hasSuffix "/bin" d);
-              gh = at (d: nixpkgs.lib.hasInfix "-gh-" d && nixpkgs.lib.hasSuffix "/bin" d);
-            in
-            sys != null && node != null && gh != null && node < sys && gh < sys;
-
-          dailyCatchUp =
-            (timer.timerConfig.Persistent or false) == true
-            && (timer.timerConfig.RandomizedDelaySec or null) != null
-            && builtins.elem "timers.target" (timer.wantedBy or [ ]);
-
-          statuslineSurfaced = builtins.elem "sancta-soc-page.service" choir.services.sancta-statusline-refresh.units;
+          defaultOff = choir.options.services.sancta-soc-page.githubTokenSecret.default == null;
+          noDefaultCredential = !(offSvc.serviceConfig ? LoadCredential);
+          onlyOneSecretAdded = builtins.attrNames (builtins.removeAttrs on.age.secrets [ testSecret ])
+            == builtins.attrNames off.age.secrets && !(builtins.hasAttr testSecret off.age.secrets);
+          execStartUnchanged = offSvc.serviceConfig.ExecStart
+            == "${choir.pkgs.bash}/bin/bash ${../modules/services/sancta-soc-page.sh}"
+            && onSvc.serviceConfig.ExecStart == offSvc.serviceConfig.ExecStart;
+          rootOnlySecret = ageSecret.owner == "root" && ageSecret.mode == "0400"
+            && toString ageSecret.file == "${self}/secrets/${testSecret}.age";
+          loadedBySystemd = onSvc.serviceConfig.LoadCredential == "github-token:${ageSecret.path}";
+          noCoreOrSwap = onSvc.serviceConfig.LimitCORE == 0 && onSvc.serviceConfig.MemorySwapMax == 0
+            && !(offSvc.serviceConfig ? LimitCORE) && !(offSvc.serviceConfig ? MemorySwapMax);
+          hostStateReadable = !(onSvc.serviceConfig ? ProtectProc) && !(onSvc.serviceConfig ? ProcSubset);
+          wrapperOnUnitPath = ghShim.meta.mainProgram == "gh"
+            && builtins.head onPath == "${ghShim}/bin"
+            && builtins.elem "${choir.pkgs.gh}/bin" (lib.splitString ":" offSvc.environment.PATH)
+            && !lib.any (d: builtins.match ".*-gh-[0-9].*" d != null || lib.hasPrefix "/run/" d) onPath;
+          readsRuntimeCredential = lib.hasInfix
+            (builtins.unsafeDiscardStringContext "${../modules/services/sancta-soc-page-gh.sh} ${choir.pkgs.gh}/bin/gh /run/credentials/sancta-soc-page.service/github-token ")
+            ghShim.text;
+          noAmbientGhConfig = onSvc.serviceConfig.RuntimeDirectory == "sancta-soc-page::ro"
+            && onSvc.serviceConfig.RuntimeDirectoryMode == "0700"
+            && onEnv == (builtins.filter (v: !(lib.hasPrefix "HOME=" v)) offEnv) ++ [
+            "HOME=/run/sancta-soc-page"
+            "GH_CONFIG_DIR=/run/sancta-soc-page"
+          ]
+            && builtins.elem "-/var/lib/sancta/.config/gh" onSvc.serviceConfig.InaccessiblePaths;
+          noTokenInUnitEnvironment = !(onSvc.serviceConfig ? EnvironmentFile)
+            && lib.all (v: builtins.elem v unsetEnv && !(builtins.hasAttr v onSvc.environment)) [
+            "CREDENTIALS_DIRECTORY"
+            "GH_TOKEN"
+            "GITHUB_TOKEN"
+            "GH_ENTERPRISE_TOKEN"
+            "GITHUB_ENTERPRISE_TOKEN"
+          ];
         };
-        failed = builtins.attrNames (nixpkgs.lib.filterAttrs (_: v: !v) checks);
+        failed = builtins.attrNames (lib.filterAttrs (_: v: !v) checks);
       in
       if failed == [ ] then
         true
       else
-        builtins.throw "FAIL: sancta-choir soc-page wiring — failed checks: ${builtins.toJSON failed}";
+        builtins.throw "FAIL: sancta-choir soc-page GitHub credential — failed checks: ${builtins.toJSON failed}";
+
+    sancta-soc-page-null-without-agenix = shouldEval "soc-page enabled without agenix" {
+      modules = [
+        ../modules/services/sancta-soc-page.nix
+        ({ lib, ... }: {
+          options.services.sancta-soul-volume = lib.mkOption { type = lib.types.attrs; };
+          options.services.sancta-soul-mirror = lib.mkOption { type = lib.types.attrs; };
+          config = {
+            services.sancta-soc-page.enable = true;
+            services.sancta-soul-volume = { enable = true; mountPoint = "/var/lib/sancta/.claude"; };
+            services.sancta-soul-mirror = { enable = true; };
+          };
+        })
+      ];
+    };
 
     # Negative arm for the galleryDir assertion, matched by MESSAGE so the arm
     # cannot pass on an unrelated eval error (bare shouldFail would): point the

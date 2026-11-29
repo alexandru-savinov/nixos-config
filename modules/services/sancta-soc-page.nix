@@ -30,15 +30,53 @@
 # live reads and passed the gate. A reader soc.mjs cannot reach is rendered as
 # "unread" by soc.mjs itself, never guessed — that honesty lives there.
 
-{ config, lib, pkgs, ... }:
+{ config, lib, options, pkgs, self, ... }:
 
 let
-  inherit (lib) mkIf mkOption mkEnableOption types;
+  inherit (lib) mkIf mkOption mkEnableOption optional optionalAttrs types;
+  inherit (import ../../lib/secrets.nix { inherit self; }) secret;
   cfg = config.services.sancta-soc-page;
   soulRoot = toString config.services.sancta-soul-volume.mountPoint;
+  defaultHome = builtins.dirOf soulRoot;
   indexRoot = "${soulRoot}/index";
   galleryDir = "${indexRoot}/gallery";
   wrapper = ./sancta-soc-page.sh;
+  tokenEnabled = cfg.githubTokenSecret != null;
+  hasAgenix = options ? age.secrets;
+  runtimeDir = "sancta-soc-page";
+  credentialFile = "/run/credentials/sancta-soc-page.service/github-token";
+  # The config version prevents gh from trying to migrate the supplied token.
+  credentialGhConfig = pkgs.runCommand "sancta-soc-page-gh-config" { } ''
+    mkdir -p "$out"
+    printf '%s\n' 'version: 1' > "$out/config.yml"
+    ln -s /dev/fd/3 "$out/hosts.yml"
+  '';
+  credentialGh = pkgs.writeShellScriptBin "gh" ''
+    exec ${pkgs.bash}/bin/bash ${./sancta-soc-page-gh.sh} ${pkgs.gh}/bin/gh ${credentialFile} ${credentialGhConfig} "$@"
+  '';
+  # Preserve the generator's installed-tools probe without exposing the system
+  # profile's gh. A symlink to an uninstalled tool remains dangling.
+  profileProbes = pkgs.runCommand "sancta-soc-page-probes" { } ''
+    mkdir -p "$out/bin"
+    for tool in lynis aide nmap; do
+      ln -s "/run/current-system/sw/bin/$tool" "$out/bin/$tool"
+    done
+  '';
+  servicePath = optional tokenEnabled credentialGh ++ [ pkgs.nodejs ]
+    ++ optional (!tokenEnabled) pkgs.gh ++ [
+    config.systemd.package
+    pkgs.iproute2
+    config.services.tailscale.package
+    pkgs.util-linux
+    pkgs.jq
+    pkgs.coreutils
+  ] ++ (if tokenEnabled then [
+    pkgs.git
+    pkgs.findutils
+    pkgs.gnugrep
+    pkgs.gnused
+    profileProbes
+  ] else [ "/run/current-system/sw" ]);
 in
 {
   options.services.sancta-soc-page = {
@@ -47,7 +85,18 @@ in
     user = mkOption {
       type = types.str;
       default = "sancta";
-      description = "Account that owns the INDEX repo and the `gh` auth the generator reads GitHub with.";
+      description = "Account that owns the INDEX repo and provides the default GitHub CLI login.";
+    };
+
+    githubTokenSecret = mkOption {
+      type = types.nullOr (types.strMatching "[A-Za-z0-9_][A-Za-z0-9_.-]*");
+      default = null;
+      example = "sancta-soc-page-gh-token";
+      description = ''
+        Agenix secret name for the generator's read-only GitHub token. When
+        set, the module loads secrets/<name>.age through a systemd credential.
+        The default uses the service user's GitHub CLI login.
+      '';
     };
 
     onCalendar = mkOption {
@@ -78,8 +127,12 @@ in
     };
   };
 
-  config = mkIf cfg.enable {
-    assertions = [
+  config = mkIf cfg.enable ({
+    assertions = optional tokenEnabled
+      {
+        assertion = hasAgenix;
+        message = "services.sancta-soc-page.githubTokenSecret requires the agenix module.";
+      } ++ [
       {
         assertion = config.services.sancta-soul-volume.enable or false;
         message = "services.sancta-soc-page requires services.sancta-soul-volume — the generator, the gate and the page all live on that mount.";
@@ -102,7 +155,7 @@ in
         # while the gallery kept serving a page nobody rebuilds.
         assertion =
           !(config.services.sancta-gallery.enable or false)
-          || toString config.services.sancta-gallery.galleryDir == galleryDir;
+            || toString config.services.sancta-gallery.galleryDir == galleryDir;
         message = "services.sancta-soc-page promotes into ${galleryDir}, but services.sancta-gallery.galleryDir is ${toString (config.services.sancta-gallery.galleryDir or "")} — the rebuilt page would never be served.";
       }
     ];
@@ -126,22 +179,11 @@ in
       #   tailscale  — `tailscale status --json` (estate)
       #   util-linux — `last` (logins), `flock` (wrapper)
       #   jq, coreutils — the wrapper's post-promotion hash check, mktemp/mv
-      # LAST: /run/current-system/sw. soc.mjs reports whether lynis/aide/nmap
-      # are installed by looking them up on $PATH. With only the pinned list
-      # above that probe would say "absent" for a tool the system does carry —
-      # a false reading on a security page. The system profile is appended, not
-      # prepended, so every tool named above still resolves to its pinned path.
-      path = [
-        pkgs.nodejs
-        pkgs.gh
-        config.systemd.package
-        pkgs.iproute2
-        config.services.tailscale.package
-        pkgs.util-linux
-        pkgs.jq
-        pkgs.coreutils
-        "/run/current-system/sw"
-      ];
+      # The legacy PATH ends with the system profile for installed-tools
+      # probes. Token mode lists its tools explicitly, including probe links.
+      path = servicePath;
+      # NixOS appends systemd's defaults to `path`, including the system profile.
+      environment.PATH = mkIf tokenEnabled (lib.mkForce (lib.makeBinPath servicePath));
 
       serviceConfig = {
         Type = "oneshot";
@@ -152,9 +194,13 @@ in
         Environment = [
           "SANCTA_SOC_INDEX=${indexRoot}"
           "SANCTA_SOC_OUT_DIR=${galleryDir}"
-          # gh reads its auth from $HOME/.config/gh; systemd gives no HOME.
-          "HOME=${builtins.dirOf soulRoot}"
-        ];
+        ] ++ (if tokenEnabled then [
+          "HOME=/run/${runtimeDir}"
+          "GH_CONFIG_DIR=/run/${runtimeDir}"
+        ] else [
+          # The default gh login lives in $HOME/.config/gh.
+          "HOME=${defaultHome}"
+        ]);
         TimeoutStartSec = cfg.timeoutStartSec;
         Nice = 15;
         IOSchedulingClass = "idle";
@@ -198,6 +244,30 @@ in
           "AF_NETLINK"
         ];
         SystemCallFilter = [ "@system-service" ];
+      } // optionalAttrs tokenEnabled {
+        LimitCORE = 0;
+        MemorySwapMax = 0;
+        RuntimeDirectory = "${runtimeDir}::ro";
+        RuntimeDirectoryMode = "0700";
+        InaccessiblePaths = map (home: "-${home}/.config/gh")
+          (lib.unique [ defaultHome (config.users.users.${cfg.user}.home or defaultHome) ]);
+        UnsetEnvironment = [
+          "CREDENTIALS_DIRECTORY"
+          "GH_TOKEN"
+          "GITHUB_TOKEN"
+          "GH_ENTERPRISE_TOKEN"
+          "GITHUB_ENTERPRISE_TOKEN"
+          "XDG_CONFIG_HOME"
+          "DBUS_SESSION_BUS_ADDRESS"
+        ];
+        # No ProtectProc/ProcSubset here: the page reads live host state (ss, systemctl,
+        # /proc/net, meminfo), and ProtectProc only limits what THIS unit sees; it does
+        # not hide the unit from other sancta processes. The token travels by pipe.
+      } // optionalAttrs (tokenEnabled && hasAgenix) {
+        # systemd grants the service UID access to this file. The generator,
+        # gate and other processes sharing that UID can still read it during
+        # the run (documented residual).
+        LoadCredential = "github-token:${config.age.secrets.${cfg.githubTokenSecret}.path}";
       };
     };
 
@@ -210,5 +280,12 @@ in
         RandomizedDelaySec = cfg.randomizedDelaySec;
       };
     };
-  };
+  } // optionalAttrs hasAgenix {
+    age.secrets = mkIf tokenEnabled {
+      ${cfg.githubTokenSecret} = secret cfg.githubTokenSecret // {
+        owner = "root";
+        mode = "0400";
+      };
+    };
+  });
 }
