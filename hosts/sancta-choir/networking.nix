@@ -9,7 +9,8 @@
 
 let
   fw = config.networking.firewall;
-  publicRules = [ fw ] ++ builtins.attrValues (builtins.removeAttrs fw.interfaces [ "lo" "tailscale0" ]);
+  privateInterfaces = [ "lo" "tailscale0" ];
+  publicRules = [ fw ] ++ builtins.attrValues (builtins.removeAttrs fw.interfaces privateInterfaces);
   allowsTcpPort = port: rules:
     builtins.elem port rules.allowedTCPPorts
     || lib.any (range: range.from <= port && port <= range.to) rules.allowedTCPPortRanges;
@@ -67,9 +68,10 @@ in
 
   assertions = map
     (port: {
-      assertion = fw.enable && !(builtins.elem "eth0" fw.trustedInterfaces)
+      assertion = fw.enable
+        && lib.all (iface: builtins.elem iface privateInterfaces) fw.trustedInterfaces
         && !(lib.any (allowsTcpPort port) publicRules);
-      message = "sancta-choir firewall must block public TCP ${toString port}.";
+      message = "sancta-choir firewall must be enabled, trust only lo and tailscale0, and exclude TCP ${toString port} from the global and other interfaces' TCP allowlists. This assertion covers structured firewall options only.";
     })
     [ 22 2222 ];
 

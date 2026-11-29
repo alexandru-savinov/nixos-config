@@ -3010,6 +3010,31 @@ let
       then true
       else builtins.throw "FAIL: sancta-2222 key file: ${builtins.toJSON lines}";
 
+    sancta-choir-firewall-trusted-interfaces =
+      let
+        inherit (nixpkgs) lib;
+        choir = self.nixosConfigurations.sancta-choir;
+        firewallFailures = interfaces:
+          let
+            cfg = (choir.extendModules {
+              modules = [{ networking.firewall.trustedInterfaces = lib.mkForce interfaces; }];
+            }).config;
+          in
+          lib.filter (a: !a.assertion && lib.hasPrefix "sancta-choir firewall must " a.message) cfg.assertions;
+        cases = [
+          { interfaces = [ ]; allowed = true; }
+          { interfaces = [ "lo" ]; allowed = true; }
+          { interfaces = [ "tailscale0" ]; allowed = true; }
+          { interfaces = [ "lo" "tailscale0" ]; allowed = true; }
+          { interfaces = [ "lo" "tailscale0" "eth+" ]; allowed = false; }
+          { interfaces = [ "lo" "tailscale0" "ens3" ]; allowed = false; }
+        ];
+        failed = lib.filter (c: builtins.length (firewallFailures c.interfaces) != (if c.allowed then 0 else 2)) cases;
+      in
+      if failed == [ ]
+      then true
+      else builtins.throw "FAIL: choir firewall trust must be limited to lo and tailscale0: ${builtins.toJSON failed}";
+
     sancta-choir-ssh-sancta-global-file-absent =
       let
         cfg = self.nixosConfigurations.sancta-choir.config;
