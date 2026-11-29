@@ -73,8 +73,46 @@ let
   inherit (lib) mkEnableOption mkOption mkIf types escapeShellArg concatStringsSep concatMapStringsSep;
   cfg = config.services.sancta-soul-mirror;
 
-  inherit (pkgs) coreutils gnutar gzip age nodejs rrsync;
+  inherit (pkgs) coreutils gnutar gzip age nodejs;
   cu = "${coreutils}/bin";
+
+  # Keep the restricted helper and its server binary on the same release
+  # (CVE-2026-53783). Use the locked unstable package once it reaches 3.5.2.
+  unstableRsync = (pkgs.unstable or pkgs).rsync;
+  pullRsync =
+    if lib.versionAtLeast unstableRsync.version "3.5.2" then unstableRsync
+    else
+      pkgs.rsync.overrideAttrs (final: old: {
+        version = "3.5.2";
+        src = pkgs.fetchurl {
+          url = "https://download.samba.org/pub/rsync/src/rsync-${final.version}.tar.gz";
+          hash = "sha256-oQ1ZGCUlHgcPdMmN89qtGV3vTtgbSi3hYWkCauoz9sg=";
+        };
+        patches = [ ];
+        buildInputs = old.buildInputs ++ [ pkgs.bashNonInteractive pkgs.libidn2 ];
+        nativeCheckInputs = [ pkgs.python3 ] ++ lib.optional pkgs.stdenv.buildPlatform.isDarwin pkgs.unixtools.locale;
+        preBuild = ''
+          patchShebangs ./runtests.py ./support/rrsync
+          substituteInPlace \
+            testsuite/{daemon-namecvt-{empty-response,newline-token},rrsync-{sender-parent-pin,symlink,receiver-file-arg}}_test.py \
+            --replace-fail '#!/usr/bin/env python3' '#!${pkgs.python3}/bin/python3'
+          substituteInPlace \
+            testsuite/{rsync-ssl-type-option,rsync-ssl-stunnel-{ca-required,hostname-check}}_test.py \
+            --replace-fail '#!/usr/bin/env bash' '#!${pkgs.stdenv.shell}'
+        '';
+        # These rsync tests need set-id, chown, xattrs or unrestricted /proc.
+        preCheck = lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+          export RSYNC_EXCLUDE=chmod-option,chmod-setid,chown-fake,fake-super-backup-fifo-regression,protected-regular,rrsync-backup-dir-inband-pivot,rrsync-pull-delivers-content,variety-symlink-traversal,variety
+        '' + lib.optionalString pkgs.stdenv.hostPlatform.isDarwin ''
+          export RSYNC_EXCLUDE=chmod-setid,daemon-groupmap-wild
+        '';
+        meta = lib.recursiveUpdate old.meta { identifiers.cpeParts.version = final.version; };
+      });
+  rrsync = (pkgs.rrsync.override { rsync = pullRsync; }).overrideAttrs {
+    postPatch = ''
+      substituteInPlace support/rrsync --replace-fail /usr/bin/rsync ${pullRsync}/bin/rsync
+    '';
+  };
 
   recipientFlags =
     concatStringsSep " " (map (r: "-r ${escapeShellArg r}") cfg.recipients);

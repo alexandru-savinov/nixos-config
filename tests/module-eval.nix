@@ -3090,7 +3090,7 @@ let
         cfg = choir.config;
         k = cfg.sancta-choir.adminKeys;
         mirror = cfg.services.sancta-soul-mirror;
-        pullCommand = "${choir.pkgs.rrsync}/bin/rrsync -ro ${mirror.localDir}";
+        pullCommand = mirror.pullCommand;
         e = cfg.environment.etc."ssh/authorized_keys.sancta-2222";
         from = "from=\"100.77.178.43,fd7a:115c:a1e0::a73a:b22b\"";
         lines = nixpkgs.lib.splitString "\n" (nixpkgs.lib.removeSuffix "\n" e.text);
@@ -3107,6 +3107,15 @@ let
         && global == [ ''restrict,command="${pullCommand}" ${mirror.pullPubKey}'' ]
       then true
       else builtins.throw "FAIL: shipped sancta 2222 key file: ${builtins.toJSON lines}";
+
+    sancta-choir-soul-mirror-rrsync-version =
+      let
+        command = self.nixosConfigurations.sancta-choir.config.services.sancta-soul-mirror.pullCommand;
+        version = builtins.match "/nix/store/[^/]+-rrsync-([^/]+)/bin/rrsync -ro .+" command;
+      in
+      if version != null && nixpkgs.lib.versionAtLeast (builtins.head version) "3.5.2"
+      then true
+      else builtins.throw "FAIL: soul-mirror pull command must use rrsync >= 3.5.2, got ${command}";
 
     rpi5-soul-mirror-tailnet-pull =
       let
