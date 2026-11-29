@@ -494,8 +494,8 @@
   # morning and promote it only through the PII gate. Until now it was rebuilt
   # only when a live session happened to run soc.mjs by hand.
   services.sancta-soc-page.enable = true;
-  # Enable after encrypting secrets/sancta-soc-page-gh-token.age for choir.
-  # services.sancta-soc-page.githubTokenSecret = "sancta-soc-page-gh-token";
+  # Read-only GitHub token for the SOC page (owner-created 2026-11-29, expires 2026-12-29).
+  services.sancta-soc-page.githubTokenSecret = "sancta-soc-page-gh-token";
 
   # The work queue's heartbeat. Its handlers are what keep the rest of this
   # honest — soul-mirror health, MEMORY.md parity, witness requests rotting past
