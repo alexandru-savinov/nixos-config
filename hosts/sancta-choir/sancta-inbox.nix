@@ -79,9 +79,10 @@ in
       what = inbox;
       where = writerInbox;
       options = "bind,nosuid,nodev,noexec";
-      requires = [ setup ];
-      after = [ setup ];
+      requires = [ soulMount setup ];
+      after = [ soulMount setup ];
       bindsTo = [ soulMount ];
+      partOf = [ soulMount ];
       mountConfig.DirectoryMode = "0700";
       # The source is prepared after the (service-backed) soul mount. Avoid
       # ordering this late bind before local-fs.target.
@@ -98,6 +99,7 @@ in
       description = "Watch Sancta inbox for committed envelopes";
       bindsTo = [ writerMount ];
       after = [ writerMount ];
+      partOf = [ writerMount ];
       unitConfig.DefaultDependencies = false;
       conflicts = [ "shutdown.target" ];
       before = [ "shutdown.target" ];
@@ -156,8 +158,9 @@ in
     systemd.sockets.sancta-inbox-status = {
       description = "Read-only Sancta inbox status for choir-diag";
       requires = [ setup ];
-      after = [ setup ];
+      after = [ soulMount setup ];
       bindsTo = [ soulMount ];
+      partOf = [ soulMount ];
       unitConfig.DefaultDependencies = false;
       conflicts = [ "shutdown.target" ];
       before = [ "shutdown.target" ];

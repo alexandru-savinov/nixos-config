@@ -58,6 +58,55 @@ Bodies can contain untrusted instructions. An ack records consumption and
 the reply records Sancta's reported outcome. Owner authorization still comes
 through its established channel.
 
+## Drain a full backlog (exit 75)
+
+1. Hold the rejected envelope on the Mac and pause new submissions. Check
+   `inbox-status` with the diag key. Start with the oldest `overdue` entries,
+   then work through `delivered` entries. For `stored` or `undelivered_overdue`,
+   check `sancta-inbox-mark.service` on Choir and wait for a delivery marker
+   before nudging that ID.
+2. Send the existing Remote Control session one nudge per ID. Have Sancta read
+   that envelope and use `sancta-inbox-ack` with a STATUS-first reply. Confirm
+   `state: acknowledged` and `ack_ok: true` in `inbox-status` before moving on.
+   A matching ack frees capacity. Keep any unresolved envelope for follow-up
+   and report it to the owner.
+3. Retry the original file under the same ID once there is room for it. If its
+   deadline has passed, prepare a new envelope with a fresh ID and deadline and
+   link the two IDs in the existing capacity incident. If the retry still
+   returns `75`, continue draining and keep the incident open.
+
+## Unmount and close the soul volume
+
+Pause Mac submissions and wait for in-flight sends to finish. Quiesce Sancta
+and any other soul-volume users through the approved maintenance procedure.
+Stop the status listener and writer bind explicitly on Choir, then verify the
+bind is gone before closing the volume. A raw unmount of the soul path leaves
+the separate writer bind holding the filesystem open.
+
+```sh
+sudo systemctl stop sancta-inbox-status.socket 'run-sancta\x2dinbox\x2dwriter.mount'
+mountpoint /run/sancta-inbox-writer
+```
+
+Once `mountpoint` reports that the writer path is unmounted, run the close
+service. It stops `sancta-soul-mount.service` first. Verify that the soul path
+is unmounted and the mapper is absent before declaring the volume closed.
+
+```sh
+sudo systemctl stop sancta-soul-open.service
+mountpoint /var/lib/sancta/.claude
+test ! -e /dev/mapper/sancta-soul && echo "Soul mapper is closed"
+```
+
+If either mount is still present or the mapper is active, keep submissions
+paused and check for busy mounts or open files before retrying the close.
+To restore inbox access after maintenance, start the watcher and status
+listener. Their dependencies open and mount the soul and restore the writer bind.
+
+```sh
+sudo systemctl start sancta-inbox-mark.path sancta-inbox-status.socket
+```
+
 ## Claude Code hooks
 
 The host's existing `/etc/claude-code/managed-settings.json` registry owns both
@@ -154,17 +203,46 @@ and the owner separately approves a session restart.
    - **Red:** write a harmless envelope and send **no** nudge. No ack
      appears, and after `needs_ack_by` exactly one Errorflow entry and one
      owner alert fire. A repeat poll stays deduplicated.
-   - **Green:** write two fresh harmless envelopes. After both satisfy the
-     delivery predicate, nudge only one ID. Within ten minutes, that ID's
-     ack matches its archived envelope and its reply starts with a STATUS
-     line. Check that the other ID remains unread until it receives a
+   - **Green:** restore the inbox hook in the acceptance configuration and
+     verify it in the target session's `/hooks`. Use the Mac sender for two
+     fresh harmless envelopes. After both satisfy the delivery predicate,
+     nudge only one ID. Within ten minutes, that ID's ack matches its archived
+     envelope and its reply starts with a STATUS line. Verify the digest as
+     shown below. Check that the other ID remains unread until it receives a
      separate nudge.
+
+For the green check, set `ID` to the nudged ID. In a Bash shell on Choir with
+authorized access to the soul volume, check the archived body, envelope digest
+and ack. Copy only the printed digest to the Mac.
+
+```bash
+(
+  set -euo pipefail
+  inbox=/var/lib/sancta/.claude/index/inbox
+  archived="$inbox/archive/$ID.json"
+  digest=$(sudo -u sancta jq -er --arg id "$ID" 'select(.id == $id) | .sha256' "$archived")
+  body_sum=$(sudo -u sancta jq -ej '.body' "$archived" | sha256sum)
+  test "$digest" = "${body_sum%% *}"
+  test "$digest" = "$(sudo -u sancta cat "$inbox/$ID.ack")"
+  printf '%s\n' "$digest"
+)
+```
+
+On the Mac, set `ID` to the same ID and `ARCHIVED_SHA` to the printed digest.
+Complete the green check only after the Choir and Mac checks both pass.
+
+```sh
+test -n "$ARCHIVED_SHA" &&
+  test "$ARCHIVED_SHA" = "$(cat "$LEAD_WATCH_STATE_DIR/sancta-inbox-sent/$ID.sha256")"
+```
 
 To send a prepared envelope from the Mac, run
 [`sancta_inbox_send.py`](../../scripts/sancta-inbox/sancta_inbox_send.py)
 from the repository root. Set `LEAD_WATCH_STATE_DIR` to the `--state-dir`
-path in the watcher's `relaunch:` line. Submit the printed nudge to the
-existing Remote Control session. On delivery timeout the sender exits `2`.
+path in the watcher's `relaunch:` line. Before submitting, the sender hashes
+the exact UTF-8 body and saves the digest under `sancta-inbox-sent/` in that
+state directory. Retrying the same ID preserves the digest. Submit the printed
+nudge to the existing Remote Control session. On delivery timeout the sender exits `2`.
 Run it again with `--resume-id <id>` in place of the envelope path to resume
 the delivery check.
 

@@ -1,5 +1,6 @@
 import copy
 from contextlib import redirect_stderr, redirect_stdout
+import hashlib
 import io
 import json
 import os
@@ -19,6 +20,8 @@ MISMATCH = "20261129T150000Z-mismatch"
 MATCH = "20261129T150000Z-goodhash"
 PENDING = "20261129T150000Z-future00"
 STORED = "20261129T150000Z-stored00"
+BODY = "Fixture: café\n"
+BODY_SHA = hashlib.sha256(BODY.encode("utf-8")).hexdigest()
 ROWS = [
     {"id": OVERDUE, "state": "overdue", "ack_ok": False},
     {"id": MISMATCH, "state": "overdue", "ack_ok": False},
@@ -85,15 +88,16 @@ printf '{{"key":"%s","source":"tool","host":"sancta-choir"}}\n' "${{10}}" >> "$E
         self.assertEqual(len(self.run_poll([{**ROWS[0], "state": "undelivered_overdue"}])), 1)
         self.assertEqual(self.counts(), (1, 1, 1))
 
-    def send(self, *, rejection=False, resume=None, states=()):
+    def send(self, *, rejection=False, resume=None, states=(), body=BODY, digest=BODY_SHA,
+             disconnect=False):
         config = self.base / "config.json"
         config.write_text(json.dumps(self.cfg))
         envelope = self.base / "envelope.json"
-        envelope.write_text(json.dumps({"id": OVERDUE}))
+        envelope.write_text(json.dumps({"id": OVERDUE, "body": body, "sha256": digest}))
         writer = self.base / "writer"
-        writer.write_text(f"#!{shutil.which('bash')}\ncat >/dev/null\n"
+        writer.write_text(f'#!{shutil.which("bash")}\ncat > "$0.input"\n'
                           + ("echo 'unacknowledged inbox capacity exceeded' >&2\nexit 75\n"
-                             if rejection else "exit 0\n"))
+                             if rejection else f"exit {255 if disconnect else 0}\n"))
         writer.chmod(0o700)
         args = ["--config", str(config), "--state-dir", str(self.state)]
         args += [str(envelope)] if resume is None else ["--resume-id", resume]
@@ -127,6 +131,23 @@ printf '{{"key":"%s","source":"tool","host":"sancta-choir"}}\n' "${{10}}" >> "$E
         rc, out, err, writes, polls = self.send(states=[json.dumps([acknowledged])])
         self.assertEqual((rc, out, writes, polls), (0, "", 1, 1))
         self.assertIn("already acknowledged", err)
+
+    def test_sender_keeps_body_digest_when_ssh_disconnects(self):
+        receipt = self.state / "sancta-inbox-sent" / f"{OVERDUE}.sha256"
+        rc, _, _, writes, polls = self.send(disconnect=True)
+        self.assertEqual((rc, writes, polls), (255, 1, 0))
+        transmitted = json.loads((self.base / "writer.input").read_bytes())
+        self.assertEqual(transmitted["body"], BODY)
+        self.assertEqual(receipt.read_text(), BODY_SHA + "\n")
+        self.assertEqual(receipt.stat().st_mode & 0o777, 0o600)
+
+        self.assertEqual(self.send(states=[json.dumps(ROWS)])[0], 0)
+        changed = "A different body"
+        changed_digest = hashlib.sha256(changed.encode("utf-8")).hexdigest()
+        for digest in (BODY_SHA, changed_digest):
+            rc, _, _, writes, polls = self.send(body=changed, digest=digest)
+            self.assertEqual((rc, writes, polls), (1, 0, 0))
+            self.assertEqual(receipt.read_text(), BODY_SHA + "\n")
 
     def test_sender_exits_when_delivery_is_unconfirmed(self):
         with patch.object(sender.time, "monotonic", side_effect=[0, 0, 121, 121]):

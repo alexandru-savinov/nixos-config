@@ -1,12 +1,16 @@
 """Submit one envelope and print its Remote Control nudge when marked."""
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import subprocess
 import sys
 import time
 
-from sancta_inbox_poll import ID, report_capacity_rejection, ssh_command, ssh_status, status_by_id
+from sancta_inbox_poll import (
+    ID, persist, report_capacity_rejection, ssh_command, ssh_status, state_lock, status_by_id,
+    sync_dir,
+)
 
 
 LIMIT = 64 * 1024
@@ -20,6 +24,29 @@ NUDGE = (
     "Use `sancta-inbox-ack` for `{msg_id}` with a STATUS-first reply. "
     "Ask the owner before taking any separate action."
 )
+
+
+def remember_digest(state_dir, msg_id, envelope):
+    body = envelope.get("body")
+    if not isinstance(body, str):
+        raise ValueError("envelope body must be a string")
+    digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
+    if envelope.get("sha256") != digest:
+        raise ValueError("envelope body hash mismatch")
+
+    with state_lock(state_dir):
+        directory = state_dir / "sancta-inbox-sent"
+        directory.mkdir(mode=0o700, exist_ok=True)
+        sync_dir(state_dir)
+        receipt = directory / f"{msg_id}.sha256"
+        try:
+            previous = receipt.read_text(encoding="ascii")
+        except FileNotFoundError:
+            persist(receipt, digest + "\n")
+        else:
+            if previous != digest + "\n":
+                raise ValueError("envelope ID already recorded with a different body hash")
+            sync_dir(directory)
 
 
 def submit(cfg, state_dir, msg_id, raw):
@@ -89,6 +116,9 @@ def main(argv=None):
         if args.envelope is not None:
             state_dir = args.state_dir.expanduser()
             state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            # Preserve the digest even if the remote write succeeds but SSH
+            # disconnects before returning its exit status.
+            remember_digest(state_dir, msg_id, envelope)
             rc = submit(cfg, state_dir, msg_id, raw)
             if rc:
                 return rc

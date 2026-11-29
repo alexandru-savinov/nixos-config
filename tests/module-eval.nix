@@ -3142,6 +3142,7 @@ let
         extra = withKey.services.openssh.extraConfig;
         watcher = cfg.systemd.paths.sancta-inbox-mark;
         soul = "/var/lib/sancta/.claude";
+        soulService = "sancta-soul-mount.service";
         inbox = "${soul}/index/inbox";
         mount = builtins.head (builtins.filter (m: m.where == "/run/sancta-inbox-writer") cfg.systemd.mounts);
         socket = cfg.systemd.sockets.sancta-inbox-status.socketConfig;
@@ -3183,7 +3184,11 @@ let
           isolatedMount = mount.what == inbox
             && mount.options == "bind,nosuid,nodev,noexec"
             && mount.mountConfig.DirectoryMode == "0700"
-            && mount.unitConfig.AssertPathIsMountPoint == "/var/lib/sancta/.claude";
+            && mount.unitConfig.AssertPathIsMountPoint == soul;
+          writerStopsBeforeSoulUnmount = builtins.all (builtins.elem soulService)
+            [ mount.requires mount.after mount.bindsTo mount.partOf ]
+          && builtins.elem "sancta-soul-open.service" cfg.systemd.services.sancta-soul-mount.after
+          && builtins.elem "sancta-soul-open.service" cfg.systemd.services.sancta-soul-mount.requires;
           readOnlyStatus = socket.ListenStream == "/run/sancta-inbox-status.sock"
             && socket.SocketMode == "0660" && socket.SocketGroup == "sancta-inbox-status"
             && cfg.systemd.services."sancta-inbox-status@".serviceConfig.ProtectSystem == "strict";
