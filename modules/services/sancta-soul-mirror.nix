@@ -101,9 +101,9 @@ let
             --replace-fail '#!/usr/bin/env bash' '#!${pkgs.stdenv.shell}'
         '';
         # Excluded only where the Nix build sandbox cannot provide what the
-        # test needs: set-id bits (chmod-setid, chmod-option), chown to other
-        # ids (chown-fake), xattrs/fifos for fake-super (fake-super-backup-
-        # fifo-regression) and the broad `variety` matrix that combines them.
+        # test needs: set-id bits (chmod-setid, chmod-option) and the broad
+        # `variety` matrix. chown-fake and fake-super-backup-fifo-regression
+        # are not excluded: they self-skip when the sandbox has no xattrs.
         # variety-symlink-traversal compares this rsync against an older peer
         # (RSYNC_PEER). With no peer it compares the build with itself, and it
         # builds the same variety tree before reaching its own no-peer skip,
@@ -112,7 +112,7 @@ let
         # and the in-band pivot tests (each may still self-skip when its own
         # prerequisites are missing).
         preCheck = lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
-          export RSYNC_EXCLUDE=chmod-option,chmod-setid,chown-fake,fake-super-backup-fifo-regression,variety,variety-symlink-traversal
+          export RSYNC_EXCLUDE=chmod-option,chmod-setid,variety,variety-symlink-traversal
         '' + lib.optionalString pkgs.stdenv.hostPlatform.isDarwin ''
           export RSYNC_EXCLUDE=chmod-setid,daemon-groupmap-wild
         '';
