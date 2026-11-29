@@ -3158,6 +3158,12 @@ let
           pathMarker = watcher.pathConfig.PathChanged == inbox
             && cfg.systemd.services.sancta-inbox-mark.serviceConfig.User == "sancta"
             && hasSuffix "/bin/sancta-inbox-mark" cfg.systemd.services.sancta-inbox-mark.serviceConfig.ExecStart;
+          periodicMarker = (cfg.systemd.timers.sancta-inbox-mark.timerConfig.OnCalendar or null) == "minutely"
+            && builtins.elem "timers.target" cfg.systemd.timers.sancta-inbox-mark.wantedBy;
+          periodicCleanup = (cfg.systemd.timers.sancta-inbox-cleanup.timerConfig.OnCalendar or null) == "daily"
+            && cfg.systemd.timers.sancta-inbox-cleanup.timerConfig.Persistent
+            && builtins.elem "timers.target" cfg.systemd.timers.sancta-inbox-cleanup.wantedBy
+            && hasSuffix "/bin/sancta-inbox-cleanup" cfg.systemd.services.sancta-inbox-cleanup.serviceConfig.ExecStart;
           isolatedMount = mount.what == inbox
             && mount.options == "bind,nosuid,nodev,noexec"
             && mount.mountConfig.DirectoryMode == "0700"

@@ -1,6 +1,8 @@
 """Sancta inbox protocol. The Nix entry points supply fixed directories."""
+from contextlib import contextmanager
 import ctypes
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+import fcntl
 import hashlib
 import json
 import os
@@ -14,8 +16,10 @@ import tempfile
 
 
 LIMIT = 64 * 1024
+MAX_ENVELOPES = 32
+MAX_BYTES = 2 * 1024 * 1024
+ACK_RETENTION = timedelta(days=7)
 ID = re.compile(r"[0-9]{8}T[0-9]{6}Z-[a-z0-9]{8}")
-SHA = re.compile(r"[0-9a-f]{64}")
 TIMESTAMP = re.compile(
     r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"
     r"(?:\.[0-9]{1,6})?(?:Z|[+-][0-2][0-9]:[0-5][0-9])"
@@ -89,21 +93,42 @@ def rename_exclusive(source, target):
         raise OSError(err, os.strerror(err))
 
 
-def publish(path, data, mode=0o600):
-    # mkstemp creates an O_EXCL temporary file in the target directory.
-    fd, tmp = tempfile.mkstemp(prefix=".inbox-", dir=path.parent)
+@contextmanager
+def inbox_lock(inbox, operation=fcntl.LOCK_EX):
+    # The bind mount and the soul path refer to the same directory inode.
+    fd = os.open(inbox, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, operation)
+        yield
+    finally:
+        os.close(fd)
+
+
+def sync_directory(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def publish(path, data, mode=0o600, *, staging=None, replace=False):
+    if staging is None:
+        fd, tmp = tempfile.mkstemp(prefix=".inbox-", dir=path.parent)
+    else:
+        tmp = staging
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
         with os.fdopen(fd, "wb") as stream:
             stream.write(data)
             stream.flush()
             os.fchmod(stream.fileno(), mode)
             os.fsync(stream.fileno())
-        rename_exclusive(tmp, path)
-        directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.fsync(directory)
-        finally:
-            os.close(directory)
+        if replace:
+            os.replace(tmp, path)
+        else:
+            rename_exclusive(tmp, path)
+        sync_directory(path.parent)
     finally:
         Path(tmp).unlink(missing_ok=True)
 
@@ -118,11 +143,21 @@ def publish_same(path, data):
 
 def write(inbox, raw):
     msg = envelope(raw)
-    if timestamp(msg["needs_ack_by"]) <= datetime.now(timezone.utc):
-        raise ValueError("ack deadline has passed")
-    # Search permission on the private inbox gates reads. This mode also
-    # lets the already-running Sancta process read without a group refresh.
-    publish(inbox / (msg["id"] + ".json"), raw, mode=0o644)
+    path = inbox / (msg["id"] + ".json")
+    with inbox_lock(inbox):
+        if timestamp(msg["needs_ack_by"]) <= datetime.now(timezone.utc):
+            raise ValueError("ack deadline has passed")
+        # Reuse a single staging slot even if a previous writer was killed.
+        staging = inbox / ".inbox-write"
+        staging.unlink(missing_ok=True)
+        if any(os.path.lexists(path.with_suffix(suffix)) for suffix in (".json", ".ack", ".delivered")):
+            raise FileExistsError(path)
+        sizes = [existing.stat().st_size for existing in messages(inbox)]
+        if len(sizes) >= MAX_ENVELOPES or sum(sizes) + len(raw) > MAX_BYTES:
+            raise ValueError("inbox capacity exceeded")
+        # The private parent gates reads. This mode also lets an existing
+        # Sancta process read without a group refresh.
+        publish(path, raw, mode=0o644, staging=staging)
 
 
 def messages(inbox):
@@ -132,44 +167,55 @@ def messages(inbox):
 
 
 def mark(inbox):
-    for path in messages(inbox):
-        marker = path.with_suffix(".delivered")
-        if regular(marker):
-            continue
-        try:
-            msg = read_envelope(path, path.stem)
-        except (ValueError, RecursionError, FileNotFoundError):
-            continue
-        # Expiry is an admission rule. An admitted envelope still gets its
-        # marker when the service catches up after the deadline.
-        publish_same(marker, (msg["sha256"] + "\n").encode("ascii"))
+    while True:
+        published = False
+        for path in messages(inbox):
+            marker = path.with_suffix(".delivered")
+            with inbox_lock(inbox):
+                if os.path.lexists(marker):
+                    continue
+                try:
+                    msg = read_envelope(path, path.stem)
+                except (ValueError, RecursionError, FileNotFoundError):
+                    continue
+                # Expiry is checked only at admission.
+                publish_same(marker, (msg["sha256"] + "\n").encode("ascii"))
+                published = True
+        if not published:
+            return
 
 
 def hook(inbox):
-    # Read only directory-entry metadata, including when a body is malformed.
     if not inbox.is_dir():
         return
-    unread = [path.stem for path in messages(inbox)
-              if regular(path.with_suffix(".delivered")) and not regular(path.with_suffix(".ack"))]
+    with inbox_lock(inbox, fcntl.LOCK_SH):
+        unread = [path.stem for path in messages(inbox)
+                  if regular(path.with_suffix(".delivered")) and not ack_matches(path)]
     if unread:
         print(f"{len(unread)} unread: {', '.join(unread)}")
+        print("Open only the ID named in the current Remote Control nudge. "
+              "Leave other unread IDs unopened unless separately nudged. "
+              "If no ID was nudged, leave the inbox unopened.")
 
 
 def ack(inbox, msg_id, reply):
     if not ID.fullmatch(msg_id):
         raise ValueError("invalid id")
-    msg = read_envelope(inbox / (msg_id + ".json"), msg_id)
-    sha = (msg["sha256"] + "\n").encode("ascii")
-    if read_bounded(inbox / (msg_id + ".delivered")) != sha:
-        raise ValueError("delivery marker does not match envelope")
     if len(reply) > LIMIT:
         raise ValueError("reply exceeds 64 KiB")
     lines = reply.decode("utf-8").splitlines()
     if not lines or not lines[0].startswith("STATUS:") or not lines[0][7:].strip():
         raise ValueError("reply must start with a STATUS line")
-    # Publishing the reply first lets a retry finish an interrupted ack.
-    publish_same(inbox / "reply" / (msg_id + ".md"), reply)
-    publish_same(inbox / (msg_id + ".ack"), sha)
+    path = inbox / (msg_id + ".json")
+    with inbox_lock(inbox):
+        msg = read_envelope(path, msg_id)
+        sha = (msg["sha256"] + "\n").encode("ascii")
+        if read_bounded(path.with_suffix(".delivered")) != sha:
+            raise ValueError("delivery marker does not match envelope")
+        # Publishing the reply first lets a retry finish an interrupted ack.
+        publish_same(inbox / "reply" / (msg_id + ".md"), reply)
+        if not ack_matches(path, msg):
+            publish(path.with_suffix(".ack"), sha, replace=True)
 
 
 def ack_sha(path):
@@ -184,26 +230,58 @@ def ack_sha(path):
     return None
 
 
-def status(inbox):
-    # Use the inbox host clock and compare against the envelope hash here.
-    # The SSH response contains only the id, state, and optional ack hash.
-    now = datetime.now(timezone.utc)
-    result = []
-    for path in messages(inbox):
+def ack_matches(path, msg=None):
+    received = ack_sha(path.with_suffix(".ack"))
+    if received is None:
+        return False
+    if msg is None:
         try:
             msg = read_envelope(path, path.stem)
         except (ValueError, RecursionError, FileNotFoundError):
-            continue
-        received = ack_sha(path.with_suffix(".ack"))
-        if received == msg["sha256"]:
-            state = "acknowledged"
-        elif timestamp(msg["needs_ack_by"]) <= now:
-            state = "overdue"
-        elif regular(path.with_suffix(".delivered")):
-            state = "delivered"
-        else:
-            state = "stored"
-        result.append({"id": msg["id"], "state": state, "ack_sha": received})
+            return False
+    return received == msg["sha256"]
+
+
+def cleanup(inbox):
+    cutoff = (datetime.now(timezone.utc) - ACK_RETENTION).timestamp()
+    replies = inbox / "reply"
+    with inbox_lock(inbox):
+        for receipt in inbox.glob("*.ack"):
+            if not ID.fullmatch(receipt.stem) or not regular(receipt) or receipt.stat().st_mtime > cutoff:
+                continue
+            path = receipt.with_suffix(".json")
+            if os.path.lexists(path) and not ack_matches(path):
+                continue
+            # Keep the receipt until the other removals are durable. If
+            # interrupted, an old orphan receipt lets the next run finish.
+            (replies / (receipt.stem + ".md")).unlink(missing_ok=True)
+            sync_directory(replies)
+            path.with_suffix(".delivered").unlink(missing_ok=True)
+            path.unlink(missing_ok=True)
+            sync_directory(inbox)
+            receipt.unlink()
+            sync_directory(inbox)
+
+
+def status(inbox):
+    now = datetime.now(timezone.utc)
+    result = []
+    with inbox_lock(inbox, fcntl.LOCK_SH):
+        for path in messages(inbox):
+            try:
+                msg = read_envelope(path, path.stem)
+            except (ValueError, RecursionError, FileNotFoundError):
+                continue
+            ack_ok = ack_matches(path, msg)
+            if ack_ok:
+                state = "acknowledged"
+            elif timestamp(msg["needs_ack_by"]) <= now:
+                state = "overdue"
+            elif regular(path.with_suffix(".delivered")):
+                state = "delivered"
+            else:
+                state = "stored"
+            result.append({"id": msg["id"], "state": state, "ack_ok": ack_ok})
     print(json.dumps(result, separators=(",", ":")))
 
 
@@ -231,6 +309,8 @@ def main(inbox, action, args, hook_user=None):
             ack(inbox, args[0], sys.stdin.buffer.read(LIMIT + 1))
         elif action == "mark" and not args:
             mark(inbox)
+        elif action == "cleanup" and not args:
+            cleanup(inbox)
         elif action == "hook" and not args:
             if ((hook_user is None or pwd.getpwuid(os.geteuid()).pw_name == hook_user)
                     and os.environ.get("SANCTA_INBOX_SKIP_HOOK") != "1"):

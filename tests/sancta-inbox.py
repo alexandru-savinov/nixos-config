@@ -1,5 +1,6 @@
 import ctypes
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -8,9 +9,14 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 SOURCE = Path(sys.argv.pop(1))
+RUNBOOK = Path(sys.argv.pop(1))
+SPEC = importlib.util.spec_from_file_location("sancta_inbox", SOURCE)
+inbox_protocol = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(inbox_protocol)
 TOOLS = [Path(arg) for arg in sys.argv[1:]]
 del sys.argv[1:]
 MSG = "20261129T120000Z-memoabcd"
@@ -48,7 +54,7 @@ class InboxTests(unittest.TestCase):
             for original in TOOLS:
                 self.install_tool(original.name, original.read_text())
         else:
-            for action in ("write", "mark", "hook", "ack", "status"):
+            for action in ("write", "mark", "hook", "ack", "status", "cleanup"):
                 # Source-only fallback. The Nix fixture checks the exact
                 # generated entry points, including the hook identity guard.
                 self.install_tool(f"sancta-inbox-{action}", f"#!{sys.executable} -I\n"
@@ -139,6 +145,35 @@ class InboxTests(unittest.TestCase):
         self.assertEqual(sorted(child.returncode for child in children), [0, 1])
         self.assertEqual((self.inbox / f"{MSG}.json").read_bytes(), encoded())
 
+    def test_writer_limits_existing_envelopes_under_concurrency(self):
+        for index in range(31):
+            msg_id = f"20261129T120000Z-{index:08d}"
+            (self.inbox / f"{msg_id}.json").write_bytes(encoded(id=msg_id))
+        command = self.command("write")
+        children = [subprocess.Popen(command + ["-c", command[0]], env=self.env,
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=subprocess.PIPE) for _ in range(2)]
+        for child, msg_id in zip(children, (MSG, NEXT)):
+            child.stdin.write(encoded(id=msg_id))
+            child.stdin.close()
+            child.stdin = None
+        for child in children:
+            child.communicate(timeout=10)
+        self.assertEqual(sorted(child.returncode for child in children), [0, 1])
+        self.assertEqual(len(list(self.inbox.glob("*.json"))), 32)
+
+    def test_writer_counts_existing_bytes(self):
+        with (self.inbox / f"{NEXT}.json").open("wb") as stream:
+            stream.truncate(2 * 1024 * 1024 - len(encoded()) + 1)
+        self.write(encoded(), rc=1)
+        self.assertFalse((self.inbox / f"{MSG}.json").exists())
+
+    def test_writer_reclaims_interrupted_upload_staging(self):
+        staging = self.inbox / ".inbox-write"
+        staging.write_bytes(b"interrupted upload")
+        self.write(encoded())
+        self.assertFalse(staging.exists())
+
     def test_marker_validates_and_reconciles_even_after_deadline(self):
         self.write(encoded())
         self.assertEqual(self.run_tool("hook"), b"")
@@ -154,19 +189,52 @@ class InboxTests(unittest.TestCase):
         self.assertFalse((self.inbox / f"{NEXT}.delivered").exists())
         self.assertTrue((self.inbox / f"{old}.delivered").exists())
 
-    def test_hook_only_opens_directory_and_outputs_ids(self):
+    def test_marker_rescans_after_publish(self):
+        self.write(encoded())
+        original = inbox_protocol.publish_same
+
+        def publish_with_arrival(path, data):
+            original(path, data)
+            if path.stem == MSG:
+                (self.inbox / f"{NEXT}.json").write_bytes(encoded(id=NEXT))
+
+        with patch.object(inbox_protocol, "publish_same", side_effect=publish_with_arrival):
+            inbox_protocol.mark(self.inbox)
+        self.assertTrue((self.inbox / f"{NEXT}.delivered").exists())
+
+    def test_hook_scopes_ids_without_reading_unacked_bodies(self):
         self.write(encoded(id=NEXT))
         self.write(encoded())
         self.run_tool("mark")
         for path in self.inbox.glob("*.json"):
             path.chmod(0)
-        self.assertEqual(self.run_tool("hook", data=b'{"prompt":"do not print me"}'),
-                         f"2 unread: {MSG}, {NEXT}\n".encode())
+        output = self.run_tool("hook", data=b'{"prompt":"do not print me"}').decode()
+        self.assertEqual(output.splitlines()[0], f"2 unread: {MSG}, {NEXT}")
+        self.assertIn("Open only the ID named in the current Remote Control nudge.", output)
+        self.assertIn("Leave other unread IDs unopened unless separately nudged.", output)
+        self.assertNotIn("do not print me", output)
+        self.assertNotIn(RAW_BODY.strip(), output)
+        self.assertNotIn(HASH, output)
         if TOOLS:
             self.assertEqual(self.run_tool("hook", env=dict(self.env, SANCTA_INBOX_SKIP_HOOK="1")), b"")
             source = TOOLS[2].read_text().replace("@HOOK_USER@", "not-the-fixture-user")
             self.install_tool("sancta-inbox-hook", source)
             self.assertEqual(self.run_tool("hook"), b"")
+
+    def test_nudge_names_one_envelope(self):
+        runbook = RUNBOOK.read_text()
+        self.assertIn("Check only the Sancta inbox envelope `<id>`", runbook)
+        self.assertIn("other unread IDs unopened unless separately nudged", runbook)
+
+    def test_stale_ack_stays_unread_and_can_be_repaired(self):
+        self.write(encoded())
+        self.run_tool("mark")
+        receipt = self.inbox / f"{MSG}.ack"
+        receipt.write_text("0" * 64 + "\n")
+        self.assertIn(f"1 unread: {MSG}".encode(), self.run_tool("hook"))
+        self.run_tool("ack", MSG, data=REPLY)
+        self.assertEqual(receipt.read_text(), HASH + "\n")
+        self.assertEqual(self.run_tool("hook"), b"")
 
     def test_ack_checks_marker_then_publishes_reply_before_hash(self):
         self.write(encoded())
@@ -192,18 +260,36 @@ class InboxTests(unittest.TestCase):
     def test_status_only_reports_metadata_and_compares_hash(self):
         self.write(encoded())
         self.assertEqual(json.loads(self.run_tool("status")),
-                         [{"id": MSG, "state": "stored", "ack_sha": None}])
+                         [{"id": MSG, "state": "stored", "ack_ok": False}])
         self.run_tool("mark")
         self.assertEqual(json.loads(self.run_tool("status")),
-                         [{"id": MSG, "state": "delivered", "ack_sha": None}])
+                         [{"id": MSG, "state": "delivered", "ack_ok": False}])
         self.run_tool("ack", MSG, data=REPLY)
         (self.inbox / f"{NEXT}.json").write_bytes(encoded(id=NEXT, needs_ack_by=OLD))
         other_hash = "0" * 64
         (self.inbox / f"{NEXT}.ack").write_text(other_hash + "\n")
         self.assertEqual(json.loads(self.run_tool("status")), [
-            {"id": MSG, "state": "acknowledged", "ack_sha": HASH},
-            {"id": NEXT, "state": "overdue", "ack_sha": other_hash},
+            {"id": MSG, "state": "acknowledged", "ack_ok": True},
+            {"id": NEXT, "state": "overdue", "ack_ok": False},
         ])
+
+    def test_cleanup_reclaims_only_old_matching_acknowledgements(self):
+        fresh = "20261129T120000Z-freshack"
+        for msg_id in (MSG, NEXT, fresh):
+            self.write(encoded(id=msg_id))
+        self.run_tool("mark")
+        self.run_tool("ack", MSG, data=REPLY)
+        self.run_tool("ack", fresh, data=REPLY)
+        stale = self.inbox / f"{NEXT}.ack"
+        stale.write_text("0" * 64 + "\n")
+        for path in (self.inbox / f"{MSG}.ack", stale):
+            os.utime(path, (1, 1))
+        self.run_tool("cleanup")
+        self.assertEqual({p.stem for p in self.inbox.glob("*.json")}, {NEXT, fresh})
+        self.assertEqual({p.stem for p in self.inbox.glob("*.delivered")}, {NEXT, fresh})
+        self.assertEqual({p.stem for p in self.inbox.glob("*.ack")}, {NEXT, fresh})
+        self.assertEqual({p.stem for p in (self.inbox / "reply").glob("*.md")}, {fresh})
+        self.write(encoded(id=MSG))
 
 
 def set_process_name(name):

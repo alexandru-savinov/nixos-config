@@ -11,6 +11,7 @@ in
 {
   write = mkTool "write" writerInbox;
   mark = mkTool "mark" inbox;
+  cleanup = mkTool "cleanup" inbox;
   hook = mkTool "hook" inbox;
   ack = mkTool "ack" inbox;
   status = mkTool "status" inbox;

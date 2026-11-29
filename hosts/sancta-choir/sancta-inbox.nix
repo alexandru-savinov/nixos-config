@@ -119,6 +119,37 @@ in
       };
     };
 
+    systemd.timers.sancta-inbox-mark = {
+      description = "Reconcile Sancta inbox delivery after missed path events";
+      wantedBy = [ "timers.target" ];
+      timerConfig = {
+        OnCalendar = "minutely";
+        AccuracySec = "1s";
+      };
+    };
+
+    systemd.services.sancta-inbox-cleanup = {
+      description = "Expire old acknowledged Sancta inbox envelopes";
+      requires = [ setup ];
+      after = [ setup ];
+      unitConfig.AssertPathIsMountPoint = soul;
+      serviceConfig = {
+        Type = "oneshot";
+        User = "sancta";
+        ExecStart = lib.getExe tools.cleanup;
+        NoNewPrivileges = true;
+      };
+    };
+
+    systemd.timers.sancta-inbox-cleanup = {
+      description = "Run Sancta inbox retention daily";
+      wantedBy = [ "timers.target" ];
+      timerConfig = {
+        OnCalendar = "daily";
+        Persistent = true;
+      };
+    };
+
     systemd.sockets.sancta-inbox-status = {
       description = "Read-only Sancta inbox status for choir-diag";
       requires = [ setup ];
