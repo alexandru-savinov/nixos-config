@@ -43,6 +43,7 @@ pkgs.runCommand "sancta-soc-page-arms"
     exit 1
   fi
   bash ${./sancta-soc-page-arms.sh} "$WRAPPER"
+  bash ${./sancta-soc-page-gh-arms.sh} ${../modules/services/sancta-soc-page-gh.sh} ${pkgs.gh}/bin/gh
 
   # (c) The soul mirror must never archive a soc-page stage.
   set -f

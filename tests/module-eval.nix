@@ -2127,8 +2127,11 @@ let
         offSvc = off.systemd.services.sancta-soc-page;
         onSvc = on.systemd.services.sancta-soc-page;
         ageSecret = on.age.secrets.${testSecret};
-        nodeShim = builtins.head onSvc.path;
-        ghScript = builtins.readFile ../modules/services/sancta-soc-page-gh.sh;
+        ghShim = builtins.head onSvc.path;
+        offEnv = offSvc.serviceConfig.Environment;
+        onEnv = onSvc.serviceConfig.Environment;
+        onPath = lib.splitString ":" onSvc.environment.PATH;
+        unsetEnv = onSvc.serviceConfig.UnsetEnvironment;
         checks = {
           defaultOff = choir.options.services.sancta-soc-page.githubTokenSecret.default == null;
           noDefaultCredential = !(offSvc.serviceConfig ? LoadCredential);
@@ -2140,18 +2143,31 @@ let
           rootOnlySecret = ageSecret.owner == "root" && ageSecret.mode == "0400"
             && toString ageSecret.file == "${self}/secrets/${testSecret}.age";
           loadedBySystemd = onSvc.serviceConfig.LoadCredential == "github-token:${ageSecret.path}";
-          scopesGhToGenerator = builtins.tail onSvc.path == offSvc.path
-            && nodeShim.meta.mainProgram == "node"
-            && lib.hasPrefix "${nodeShim}/bin:" onSvc.environment.PATH
-            && lib.hasInfix "if [[ \${1:-} == gallery/soc.mjs ]]; then" nodeShim.text
-            && lib.hasInfix ''/bin:"$PATH"'' nodeShim.text;
-          readsRuntimeCredential = lib.hasInfix ''token=$(<"$CREDENTIALS_DIRECTORY/github-token")'' ghScript
-            && lib.hasInfix ''GH_TOKEN="$token"'' ghScript;
-          noAmbientGhConfig = lib.hasInfix ''GH_CONFIG_DIR="$CREDENTIALS_DIRECTORY"'' ghScript;
-          unchangedUnitEnvironment = onSvc.serviceConfig.Environment == offSvc.serviceConfig.Environment
-            && !(onSvc.serviceConfig ? EnvironmentFile)
-            && !lib.any (lib.hasPrefix "GH_TOKEN=") onSvc.serviceConfig.Environment
-            && !(onSvc.environment ? GH_TOKEN);
+          noCoreOrSwap = onSvc.serviceConfig.LimitCORE == 0 && onSvc.serviceConfig.MemorySwapMax == 0
+            && !(offSvc.serviceConfig ? LimitCORE) && !(offSvc.serviceConfig ? MemorySwapMax);
+          privateProc = onSvc.serviceConfig.ProtectProc == "invisible" && onSvc.serviceConfig.ProcSubset == "pid";
+          wrapperOnUnitPath = ghShim.meta.mainProgram == "gh"
+            && builtins.head onPath == "${ghShim}/bin"
+            && builtins.elem "${choir.pkgs.gh}/bin" (lib.splitString ":" offSvc.environment.PATH)
+            && !lib.any (d: builtins.match ".*-gh-[0-9].*" d != null || lib.hasPrefix "/run/" d) onPath;
+          readsRuntimeCredential = lib.hasInfix
+            (builtins.unsafeDiscardStringContext "${../modules/services/sancta-soc-page-gh.sh} ${choir.pkgs.gh}/bin/gh /run/credentials/sancta-soc-page.service/github-token ")
+            ghShim.text;
+          noAmbientGhConfig = onSvc.serviceConfig.RuntimeDirectory == "sancta-soc-page::ro"
+            && onSvc.serviceConfig.RuntimeDirectoryMode == "0700"
+            && onEnv == (builtins.filter (v: !(lib.hasPrefix "HOME=" v)) offEnv) ++ [
+            "HOME=/run/sancta-soc-page"
+            "GH_CONFIG_DIR=/run/sancta-soc-page"
+          ]
+            && builtins.elem "-/var/lib/sancta/.config/gh" onSvc.serviceConfig.InaccessiblePaths;
+          noTokenInUnitEnvironment = !(onSvc.serviceConfig ? EnvironmentFile)
+            && lib.all (v: builtins.elem v unsetEnv && !(builtins.hasAttr v onSvc.environment)) [
+            "CREDENTIALS_DIRECTORY"
+            "GH_TOKEN"
+            "GITHUB_TOKEN"
+            "GH_ENTERPRISE_TOKEN"
+            "GITHUB_ENTERPRISE_TOKEN"
+          ];
         };
         failed = builtins.attrNames (lib.filterAttrs (_: v: !v) checks);
       in
@@ -2159,6 +2175,21 @@ let
         true
       else
         builtins.throw "FAIL: sancta-choir soc-page GitHub credential — failed checks: ${builtins.toJSON failed}";
+
+    sancta-soc-page-null-without-agenix = shouldEval "soc-page enabled without agenix" {
+      modules = [
+        ../modules/services/sancta-soc-page.nix
+        ({ lib, ... }: {
+          options.services.sancta-soul-volume = lib.mkOption { type = lib.types.attrs; };
+          options.services.sancta-soul-mirror = lib.mkOption { type = lib.types.attrs; };
+          config = {
+            services.sancta-soc-page.enable = true;
+            services.sancta-soul-volume = { enable = true; mountPoint = "/var/lib/sancta/.claude"; };
+            services.sancta-soul-mirror = { enable = true; };
+          };
+        })
+      ];
+    };
 
     # Negative arm for the galleryDir assertion, matched by MESSAGE so the arm
     # cannot pass on an unrelated eval error (bare shouldFail would): point the
