@@ -139,6 +139,12 @@ export async function check(c, options = {}) {
   const read = operation => filesystem(operation, options.fsTimeout ?? 10000);
   try {
     switch (c.verifica) {
+      case 'freshness': {
+        const stat = await read(() => io.stat(c.tinta));
+        if (!stat.isFile()) return unreadable('freshness-unreadable');
+        const result = age(stat.mtimeMs, duration(c.prag), clock());
+        return result.verdict === 'picat' ? answer('galben', result.motiv) : result;
+      }
       case 'tcp': return await tcp(c.tinta);
       case 'http': {
         const response = await get(new URL(c.tinta), { timeout: c.astept.body ? 9400 : 10000,
@@ -223,6 +229,7 @@ export async function check(c, options = {}) {
       default: return unreadable('contract-invalid');
     }
   } catch (error) {
+    if (c.verifica === 'freshness' && error.code === 'ENOENT') return answer('galben', 'freshness-missing');
     if (['tcp', 'http'].includes(c.verifica) && error.message === 'request-failed') return failed('network-unreachable');
     return unreadable(`${c.verifica === 'hass-state' ? 'hass' : c.verifica}-unreadable`);
   }

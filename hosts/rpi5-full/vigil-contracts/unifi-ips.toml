@@ -1,0 +1,12 @@
+[contract]
+nume = "unifi-ips"
+ce = "UniFi: IPS alert at medium severity or above"
+driver = "operational"
+verifica = "age"
+tinta = "/var/lib/unifi-syslog/ips-clean"
+picat_dupa = 2
+prag = "20m"
+page = true
+
+[spune]
+nivel = "incident"

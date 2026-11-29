@@ -22,6 +22,7 @@ let
     soul-mirror = "Soul backup freshness";
     soul-mirror-pull = "Soul backup pull freshness";
     tailscaled = "Tailscale service";
+    unifi-feed = "UniFi syslog freshness";
   };
 in
 lib.listToAttrs (map

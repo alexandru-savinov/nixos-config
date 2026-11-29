@@ -9,7 +9,7 @@ export function loadStore(root) {
   if (!value || value.version !== 1 || !value.contracts || Array.isArray(value.contracts)
     || typeof value.contracts !== 'object' || !Array.isArray(value.queue) || !Array.isArray(value.cleanup)) fail();
   for (const [name, state] of Object.entries(value.contracts)) {
-    if (!NAME.test(name) || !state || !['verde', 'picat', 'NECITIT'].includes(state.verdict)
+    if (!NAME.test(name) || !state || !['verde', 'galben', 'picat', 'NECITIT'].includes(state.verdict)
       || !Number.isInteger(state.consecutive) || state.consecutive < 1 || state.consecutive > 12
       || !(state.greenSince === null || Number.isFinite(state.greenSince))
       || !(state.open === null || validTime(state.open)) || typeof state.openDelivered !== 'boolean'

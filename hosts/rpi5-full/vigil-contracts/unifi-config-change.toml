@@ -1,0 +1,12 @@
+[contract]
+nume = "unifi-config-change"
+ce = "UniFi: Configuration change"
+driver = "operational"
+verifica = "age"
+tinta = "/var/lib/unifi-syslog/config-change-clean"
+picat_dupa = 2
+prag = "20m"
+page = true
+
+[spune]
+nivel = "incident"

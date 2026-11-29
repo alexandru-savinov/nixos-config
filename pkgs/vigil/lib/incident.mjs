@@ -8,7 +8,7 @@ export function initial() {
 
 // Pure transition calculation: the caller commits state and events together.
 export function advance(previous, contract, verdict, { now, gazda, ack = false, uuid = randomUUID }) {
-  if (!['verde', 'picat', 'NECITIT'].includes(verdict)) throw new Error('incident-verdict');
+  if (!['verde', 'galben', 'picat', 'NECITIT'].includes(verdict)) throw new Error('incident-verdict');
   const state = { ...(previous || initial()) };
   const events = [];
   const changed = verdict !== state.verdict;

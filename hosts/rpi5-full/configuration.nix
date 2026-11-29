@@ -73,6 +73,7 @@ in
     ../../modules/services/kindle-stub
     ../../modules/services/vigil.nix
     ./rpi5-serve.nix
+    ./unifi-syslog.nix
     ../sancta-choir/studio-n8n-gate.nix # shared fact: is choir's studio n8n on (sq085)
 
     # Open-WebUI and Qdrant disabled — too heavy for RPi5 right now
@@ -257,7 +258,7 @@ in
   services.vigil = {
     enable = true;
     contractsDirs = [ ./vigil-contracts "/run/vigil-contracts" ];
-    expectedContracts = 9;
+    expectedContracts = 14;
     expectedRuntimeContracts = 2;
     telegramEnvFile = secret "backup-telegram-env";
     hassTokenFile = secret "ha-vigil-token";

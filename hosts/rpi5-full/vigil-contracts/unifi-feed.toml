@@ -1,0 +1,13 @@
+[contract]
+nume = "unifi-feed"
+ce = "UniFi gateway syslog freshness"
+dimension = "timeliness"
+driver = "operational"
+verifica = "freshness"
+tinta = "/var/lib/unifi-syslog/stats.json"
+picat_dupa = 1
+prag = "30m"
+page = false
+
+[spune]
+nivel = "nota"

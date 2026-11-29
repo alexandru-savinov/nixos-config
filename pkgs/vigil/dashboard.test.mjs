@@ -7,6 +7,7 @@ import { run } from './vigil-check.mjs';
 import { publish, response } from './vigil-tick.mjs';
 import { publicNames } from './lib/dashboard.mjs';
 import { HOLD_DOWN } from './lib/incident.mjs';
+import { contract } from './lib/schema.mjs';
 
 async function fixture(fn) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vigil-dashboard-'));
@@ -108,6 +109,49 @@ test('dashboard public-name allowlist is explicit and bounded', () => {
   for (const input of ['{}', '["../secret"]', '["one","one"]', '[1]', JSON.stringify(Array.from({ length: 257 }, (_, i) => `a-${i}`))]) {
     assert.throws(() => publicNames({ VIGIL_PUBLIC_NAMES: input }), /dashboard-invalid/);
   }
+});
+
+test('freshness is yellow with no lines or a stale stamp and green with fresh evidence', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vigil-feed-'));
+  const source = `[contract]
+nume = "feed"
+ce = "Fixture feed"
+verifica = "freshness"
+tinta = "${path.join(root, 'last-line')}"
+prag = "30m"
+picat_dupa = 1
+page = false
+[spune]
+nivel = "nota"`;
+  const env = { STATE_DIRECTORY: root, VIGIL_SAY: '1', VIGIL_PUBLIC_NAMES: '["feed"]' };
+  let now = Date.parse('2026-09-22T06:00:00.000Z');
+  let serial = 0;
+  const body = target => JSON.parse(response(root, 'GET', target, now, env).split('\r\n\r\n')[1]);
+  try {
+    const feed = contract(source);
+    assert.throws(() => contract(source.replace('page = false', 'page = true')), /contract-invalid/);
+    const tick = async (stare, reason) => {
+      env.INVOCATION_ID = `fixture-feed-${++serial}`;
+      const code = await run([{ contract: feed }], { env, gazda: 'fixture', clock: () => now,
+        probe: async () => 0, deliver: async () => assert.fail('unexpected page'),
+        output: () => {}, summary: () => {} });
+      assert.equal(code, 0);
+      assert.equal(publish({ ...env, SERVICE_RESULT: 'success', EXIT_STATUS: String(code) }), true);
+      const check = body('/checks/feed');
+      assert.equal(check.stare, stare);
+      assert.equal(check.reason, reason);
+      assert.equal(check.incident, 'none');
+      assert.deepEqual(check.pending, []);
+      assert.equal(body('/status').stare, stare);
+      assert.equal(body('/')[stare], 1);
+    };
+    await tick('galben', 'freshness-missing');
+    fs.writeFileSync(feed.tinta, '');
+    fs.utimesSync(feed.tinta, now / 1000, now / 1000);
+    await tick('verde', 'ok');
+    now += 30 * 60 * 1000;
+    await tick('galben', 'age-stale');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
 test('dashboard shows a contract label and marks suppressed delivery', async () => {

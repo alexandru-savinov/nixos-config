@@ -1,0 +1,12 @@
+[contract]
+nume = "unifi-admin-non-lan"
+ce = "UniFi: Admin login from outside the LAN"
+driver = "operational"
+verifica = "age"
+tinta = "/var/lib/unifi-syslog/admin-non-lan-clean"
+picat_dupa = 2
+prag = "20m"
+page = true
+
+[spune]
+nivel = "incident"

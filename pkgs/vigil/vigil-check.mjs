@@ -120,7 +120,8 @@ export async function run(entries, options = {}) {
   for (let index = 0; index < entries.length; index++) {
     const c = entries[index].contract;
     const result = results[index];
-    counts[result.verdict === 'NECITIT' ? 'necitit' : result.verdict]++;
+    const count = result.verdict === 'NECITIT' ? 'necitit' : result.verdict;
+    counts[count] = (counts[count] ?? 0) + 1;
     const ack = ackIdentity(root, c.nume);
     const previous = Object.hasOwn(store.contracts, c.nume) ? store.contracts[c.nume] : undefined;
     if (enabled && previous?.open && !previous.openDelivered
@@ -181,7 +182,8 @@ export async function run(entries, options = {}) {
   if (enabled) await drain(root, store, options.deliver || ((event, timeout) => invokeSay([], event, env, timeout)), { boundary });
 
   const stare = counts.necitit || !entries.length ? 'NECITIT'
-    : counts.picat || Object.values(store.contracts).some(state => state.open) ? 'picat' : 'verde';
+    : counts.picat || Object.values(store.contracts).some(state => state.open) ? 'picat'
+      : counts.galben ? 'galben' : 'verde';
   const completed = iso(clock());
   atomicWrite(statePath(root, 'row.json'), { gazda, stare, la: completed, ...counts });
   const published = { run_id: env.INVOCATION_ID || randomUUID(), la: completed, ...counts };
