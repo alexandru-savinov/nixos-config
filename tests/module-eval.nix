@@ -3132,6 +3132,17 @@ let
       then true
       else builtins.throw "FAIL: rpi5 soul-mirror pull must use pinned OpenSSH at 100.94.191.54:2222 and keep the default remote port 22";
 
+    rpi5-soul-mirror-exclusive-pin =
+      let
+        svc = self.nixosConfigurations.rpi5-full.config.systemd.services.soul-mirror-pull;
+        script = svc.serviceConfig.ExecStart.drvAttrs.text;
+      in
+      if nixpkgs.lib.hasInfix " -F /dev/null " script
+        && nixpkgs.lib.hasInfix " -o GlobalKnownHostsFile=/dev/null " script
+      then true
+      else builtins.throw "FAIL: rpi5 soul-mirror pull must ignore implicit SSH config and global known hosts";
+
+
 
     # ── diag: read-only forced-command account on 2222 ──
     # The vscode-server watcher user unit runs only for root and the owner,

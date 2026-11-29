@@ -79,7 +79,7 @@ let
       echo "pull ssh key is a placeholder / unusable — self-suppressing (no-auth)" >&2; exit 0
     fi
 
-    SSH="${openssh}/bin/ssh -p ${toString cfg.remotePort} -i $SSH_KEY -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=${
+    SSH="${openssh}/bin/ssh -p ${toString cfg.remotePort} -i $SSH_KEY -F /dev/null -o GlobalKnownHostsFile=/dev/null -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=${
       if effectiveKnownHosts != null then "yes -o UserKnownHostsFile=${effectiveKnownHosts}" else "accept-new"
     } -o ConnectTimeout=30"
 
