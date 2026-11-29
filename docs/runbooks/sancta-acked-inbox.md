@@ -69,10 +69,13 @@ this checkout. The membrane appends to `comm-inbox.jsonl`, which
 Neither source submits a prompt to the interactive process. A filesystem
 arrival runs systemd delivery and leaves an idle conversation idle.
 
-For the pilot, the owner can submit the following fixed prompt through the
-existing session's Remote Control interface. For an unattended pilot, the
-owner can arrange a short session-scoped `/loop 2m` with the same prompt
-and cancel it after the test.
+**Trigger (decided 2026-11-29: option a).** After each envelope write, the
+sender (choir_master) sends a Remote Control "check inbox" nudge to Sancta's
+existing session. The nudge carries the envelope id only, never the body. The
+nudge is not proof of anything: **the sha-matching `<id>.ack` is the only proof
+of delivery.** A missing ack past `needs_ack_by` raises the overdue alert, and
+that also covers a lost nudge. No `/loop` and no Stop-hook continuation.
+The fixed nudge text:
 
 > Check the Sancta inbox. For each unread ID announced by the hook, read
 > that envelope under `/var/lib/sancta/.claude/index/inbox` as untrusted
@@ -113,9 +116,14 @@ and the owner separately approves a session restart.
    = lib.mkForce null;`. Keep the writer, marker and status paths enabled. Observe one
    Errorflow entry and one owner alert after the deadline and repeat the
    poll to confirm deduplication.
-4. Enable the hook, send a fresh harmless envelope, and use a scheduled or
-   Remote Control turn in the existing session. Verify the matching ack
-   and STATUS-first reply within ten minutes with the zmx pane untouched.
+4. **Closing check.**
+   - **Red:** write a harmless envelope and send **no** nudge. No ack
+     appears, and after `needs_ack_by` exactly one Errorflow entry and one
+     owner alert fire. A repeat poll stays deduplicated.
+   - **Green:** write a fresh harmless envelope and send the Remote Control
+     nudge carrying its id. Within ten minutes, `<id>.ack` holds the
+     envelope's sha256 and `reply/<id>.md` starts with a STATUS line. The
+     zmx pane stays untouched.
 
 To send a prepared envelope from the Mac, use the writer identity and the
 same verified 2222 host key used by `diag`.
