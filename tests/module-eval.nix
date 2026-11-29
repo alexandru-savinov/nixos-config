@@ -2112,6 +2112,54 @@ let
       else
         builtins.throw "FAIL: sancta-choir soc-page wiring — failed checks: ${builtins.toJSON failed}";
 
+    sancta-soc-page-github-credential =
+      let
+        lib = nixpkgs.lib;
+        choir = self.nixosConfigurations.sancta-choir;
+        testSecret = "sancta-soc-page-test-credential";
+        withSecret = name: (choir.extendModules {
+          modules = [{ services.sancta-soc-page.githubTokenSecret = lib.mkForce name; }];
+        }).config;
+        off =
+          if choir.config.services.sancta-soc-page.githubTokenSecret == null then choir.config
+          else withSecret null;
+        on = withSecret testSecret;
+        offSvc = off.systemd.services.sancta-soc-page;
+        onSvc = on.systemd.services.sancta-soc-page;
+        ageSecret = on.age.secrets.${testSecret};
+        nodeShim = builtins.head onSvc.path;
+        ghScript = builtins.readFile ../modules/services/sancta-soc-page-gh.sh;
+        checks = {
+          defaultOff = choir.options.services.sancta-soc-page.githubTokenSecret.default == null;
+          noDefaultCredential = !(offSvc.serviceConfig ? LoadCredential);
+          onlyOneSecretAdded = builtins.attrNames (builtins.removeAttrs on.age.secrets [ testSecret ])
+            == builtins.attrNames off.age.secrets && !(builtins.hasAttr testSecret off.age.secrets);
+          execStartUnchanged = offSvc.serviceConfig.ExecStart
+            == "${choir.pkgs.bash}/bin/bash ${../modules/services/sancta-soc-page.sh}"
+            && onSvc.serviceConfig.ExecStart == offSvc.serviceConfig.ExecStart;
+          rootOnlySecret = ageSecret.owner == "root" && ageSecret.mode == "0400"
+            && toString ageSecret.file == "${self}/secrets/${testSecret}.age";
+          loadedBySystemd = onSvc.serviceConfig.LoadCredential == "github-token:${ageSecret.path}";
+          scopesGhToGenerator = builtins.tail onSvc.path == offSvc.path
+            && nodeShim.meta.mainProgram == "node"
+            && lib.hasPrefix "${nodeShim}/bin:" onSvc.environment.PATH
+            && lib.hasInfix "if [[ \${1:-} == gallery/soc.mjs ]]; then" nodeShim.text
+            && lib.hasInfix ''/bin:"$PATH"'' nodeShim.text;
+          readsRuntimeCredential = lib.hasInfix ''token=$(<"$CREDENTIALS_DIRECTORY/github-token")'' ghScript
+            && lib.hasInfix ''GH_TOKEN="$token"'' ghScript;
+          noAmbientGhConfig = lib.hasInfix ''GH_CONFIG_DIR="$CREDENTIALS_DIRECTORY"'' ghScript;
+          unchangedUnitEnvironment = onSvc.serviceConfig.Environment == offSvc.serviceConfig.Environment
+            && !(onSvc.serviceConfig ? EnvironmentFile)
+            && !lib.any (lib.hasPrefix "GH_TOKEN=") onSvc.serviceConfig.Environment
+            && !(onSvc.environment ? GH_TOKEN);
+        };
+        failed = builtins.attrNames (lib.filterAttrs (_: v: !v) checks);
+      in
+      if failed == [ ] then
+        true
+      else
+        builtins.throw "FAIL: sancta-choir soc-page GitHub credential — failed checks: ${builtins.toJSON failed}";
+
     # Negative arm for the galleryDir assertion, matched by MESSAGE so the arm
     # cannot pass on an unrelated eval error (bare shouldFail would): point the
     # gallery somewhere else and this module's own assertion must be the one

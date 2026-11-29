@@ -204,6 +204,9 @@ in
   # cannot read the unit-private credential directory.
   "sancta-membrane-auth.age".publicKeys = [ sancta-choir rpi5 ];
 
+  # Enable with services.sancta-soc-page.githubTokenSecret on choir.
+  # "sancta-soc-page-gh-token.age".publicKeys = [ sancta-choir ];
+
   # ── Hermes Agent combined env file (hermes-claw) ─────────────────────
   # KEY=VALUE format for the upstream NixOS module's environmentFiles.
   # Contains OPENROUTER_API_KEY + TELEGRAM_BOT_TOKEN (same plaintext as

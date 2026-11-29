@@ -30,15 +30,27 @@
 # live reads and passed the gate. A reader soc.mjs cannot reach is rendered as
 # "unread" by soc.mjs itself, never guessed — that honesty lives there.
 
-{ config, lib, pkgs, ... }:
+{ config, lib, pkgs, self, ... }:
 
 let
-  inherit (lib) mkIf mkOption mkEnableOption types;
+  inherit (lib) mkIf mkOption mkEnableOption optional optionalAttrs types;
+  inherit (import ../../lib/secrets.nix { inherit self; }) secret;
   cfg = config.services.sancta-soc-page;
   soulRoot = toString config.services.sancta-soul-volume.mountPoint;
   indexRoot = "${soulRoot}/index";
   galleryDir = "${indexRoot}/gallery";
   wrapper = ./sancta-soc-page.sh;
+  tokenEnabled = cfg.githubTokenSecret != null;
+  credentialGh = pkgs.writeShellScriptBin "gh" ''
+    exec ${pkgs.bash}/bin/bash ${./sancta-soc-page-gh.sh} ${pkgs.gh}/bin/gh "$@"
+  '';
+  # The promotion wrapper uses Node for both the generator and the gate.
+  credentialNode = pkgs.writeShellScriptBin "node" ''
+    if [[ ''${1:-} == gallery/soc.mjs ]]; then
+      export PATH=${credentialGh}/bin:"$PATH"
+    fi
+    exec ${pkgs.nodejs}/bin/node "$@"
+  '';
 in
 {
   options.services.sancta-soc-page = {
@@ -47,7 +59,18 @@ in
     user = mkOption {
       type = types.str;
       default = "sancta";
-      description = "Account that owns the INDEX repo and the `gh` auth the generator reads GitHub with.";
+      description = "Account that owns the INDEX repo and provides the default GitHub CLI login.";
+    };
+
+    githubTokenSecret = mkOption {
+      type = types.nullOr (types.strMatching "[A-Za-z0-9_][A-Za-z0-9_.-]*");
+      default = null;
+      example = "sancta-soc-page-gh-token";
+      description = ''
+        Agenix secret name for the generator's read-only GitHub token. When
+        set, the module loads secrets/<name>.age through a systemd credential.
+        The default uses the service user's GitHub CLI login.
+      '';
     };
 
     onCalendar = mkOption {
@@ -79,6 +102,13 @@ in
   };
 
   config = mkIf cfg.enable {
+    age.secrets = mkIf tokenEnabled {
+      ${cfg.githubTokenSecret} = secret cfg.githubTokenSecret // {
+        owner = "root";
+        mode = "0400";
+      };
+    };
+
     assertions = [
       {
         assertion = config.services.sancta-soul-volume.enable or false;
@@ -131,7 +161,7 @@ in
       # above that probe would say "absent" for a tool the system does carry —
       # a false reading on a security page. The system profile is appended, not
       # prepended, so every tool named above still resolves to its pinned path.
-      path = [
+      path = optional tokenEnabled credentialNode ++ [
         pkgs.nodejs
         pkgs.gh
         config.systemd.package
@@ -152,7 +182,7 @@ in
         Environment = [
           "SANCTA_SOC_INDEX=${indexRoot}"
           "SANCTA_SOC_OUT_DIR=${galleryDir}"
-          # gh reads its auth from $HOME/.config/gh; systemd gives no HOME.
+          # The default gh login lives in $HOME/.config/gh.
           "HOME=${builtins.dirOf soulRoot}"
         ];
         TimeoutStartSec = cfg.timeoutStartSec;
@@ -198,6 +228,8 @@ in
           "AF_NETLINK"
         ];
         SystemCallFilter = [ "@system-service" ];
+      } // optionalAttrs tokenEnabled {
+        LoadCredential = "github-token:${config.age.secrets.${cfg.githubTokenSecret}.path}";
       };
     };
 
