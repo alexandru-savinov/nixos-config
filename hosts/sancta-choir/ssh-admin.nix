@@ -32,8 +32,7 @@ let
   listenerPort = 2222;
 
   # sshd reads this file only for `sancta` on the second listener. The
-  # workstation keys live here alone. The pull also has a port-22 key entry
-  # during the transition.
+  # workstation and pull keys live here alone.
   sanctaKeyFile = "/etc/ssh/authorized_keys.sancta-2222";
   macFrom = lib.concatStringsSep "," cfg.macAddresses;
   pollLine = key: "restrict,command=\"${cfg.sanctaPollCommand}\",from=\"${macFrom}\" ${key}";
@@ -205,7 +204,7 @@ in
           AuthorizedKeysFile /etc/ssh/authorized_keys.d/%u
 
         Match LocalPort 22
-          DenyUsers alexandru agent diag${lib.optionalString inbox.enable " sancta-inbox"}
+          DenyUsers alexandru agent diag sancta${lib.optionalString inbox.enable " sancta-inbox"}
 
         # Must precede the generic 2222 block: the first match wins per keyword.
         Match User sancta LocalPort ${toString listenerPort}

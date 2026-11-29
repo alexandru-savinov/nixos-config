@@ -366,6 +366,7 @@
   services.sancta-soul-mirror = {
     enable = true;
     user = "sancta";
+    legacyAuthorizedKeys = false; # ssh-admin.nix installs the pull key on port 2222.
     # rpi5's pull public key — authorizes the read-only rrsync pull endpoint.
     # Private half is agenix secrets/soul-mirror-pull-ssh-key.age (rpi5-only).
     pullPubKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIENdU1AjMRcMptUBi/7BGnOFZjTA11Z0pHFpZt0kbeNO rpi5 -> sancta-choir soul-mirror pull";

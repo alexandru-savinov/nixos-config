@@ -125,7 +125,7 @@ in
   # decrypts it at switch time. Until the file exists, do not rebuild rpi5.
   "sancta-selfbackup-push-ssh-key.age".publicKeys = users ++ [ rpi5 ];
 
-  # SSH private key for the soul-mirror PULL (rpi5 → choir:22, ACL-permitted).
+  # SSH private key for the soul-mirror PULL (rpi5 → choir:2222 over the tailnet).
   # rpi5 dials choir and pulls the choir-local encrypted vault via read-only
   # rrsync; only rpi5 needs to decrypt this (it holds the private half). The
   # matching PUBLIC half is authorized on choir via
