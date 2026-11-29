@@ -104,10 +104,14 @@ let
         # test needs: set-id bits (chmod-setid, chmod-option), chown to other
         # ids (chown-fake), xattrs/fifos for fake-super (fake-super-backup-
         # fifo-regression) and the broad `variety` matrix that combines them.
+        # variety-symlink-traversal compares this rsync against an older peer
+        # (RSYNC_PEER). With no peer it compares the build with itself, and it
+        # builds the same variety tree before reaching its own no-peer skip,
+        # which fails in the sandbox (CI run 46297381390). It adds no coverage here.
         # Every rrsync test runs, including rrsync-pull-delivers-content (the
         # read-only pull really delivers bytes) and the in-band pivot test.
         preCheck = lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
-          export RSYNC_EXCLUDE=chmod-option,chmod-setid,chown-fake,fake-super-backup-fifo-regression,variety
+          export RSYNC_EXCLUDE=chmod-option,chmod-setid,chown-fake,fake-super-backup-fifo-regression,variety,variety-symlink-traversal
         '' + lib.optionalString pkgs.stdenv.hostPlatform.isDarwin ''
           export RSYNC_EXCLUDE=chmod-setid,daemon-groupmap-wild
         '';
