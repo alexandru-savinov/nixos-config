@@ -12,6 +12,33 @@ refuse() {
   exit 2
 }
 
+LC_ALL=C
+repo='[A-Za-z0-9._-]+/[A-Za-z0-9._-]+'
+per_page='per_page=[1-9][0-9]*'
+ref='ref=[A-Za-z0-9._/-]+'
+api_routes=(
+  "repos/$repo"
+  "repos/$repo/code-scanning/alerts(\?($per_page(&state=open)?|state=open(&$per_page)?))?"
+  "repos/$repo/contents/\.github/workflows(\?$ref)?"
+  "repos/$repo/contents/\.github/dependabot\.yml(\?$ref)?"
+  "repos/$repo/actions/workflows"
+  "repos/$repo/actions/runs(\?$per_page)?"
+)
+
+check_api_endpoint() {
+  local endpoint path route
+  case $1 in
+    https://api.github.com/*) endpoint=${1#https://api.github.com/} ;;
+    *) endpoint=${1#/} ;;
+  esac
+  path=/${endpoint%%\?*}/
+  [[ $path != */./* && $path != */../* ]] || refuse
+  for route in "${api_routes[@]}"; do
+    [[ $endpoint =~ ^${route}$ ]] && return 0
+  done
+  refuse
+}
+
 # Validate the generator's command forms before reading the credential.
 case ${1-} in
   api)
@@ -27,28 +54,7 @@ case ${1-} in
         -*) refuse ;;
         *)
           [[ -z $endpoint ]] || refuse
-          case $1 in
-            *'{'*|*'}'*|*'#'*|*\\*|*[[:space:][:cntrl:]]*) refuse ;;
-          esac
-          path=${1%%\?*}
-          case $path in
-            https://api.github.com/*) path=${path#https://api.github.com} ;;
-            repos/?*|/repos/?*)
-              # gh treats any argument containing :// as an absolute URL.
-              [[ $1 != *://* ]] || refuse
-              path=/${path#/}
-              ;;
-            *) refuse ;;
-          esac
-          # Check for alternate spellings of GraphQL or traversal in the path.
-          path=${path,,}
-          path=${path//%2e/.}
-          path=${path//%2f/\/}
-          route=${path#/}
-          [[ ${route%%/*} != *%* ]] || refuse
-          case $path in
-            /graphql|/graphql/*|*/./*|*/../*|*/.|*/..|*//*|*%5c*) refuse ;;
-          esac
+          check_api_endpoint "$1"
           endpoint=$1
           ;;
       esac
@@ -57,10 +63,11 @@ case ${1-} in
     [[ -n $endpoint ]] && (( ! slurp || paginate )) || refuse
     ;;
   pr)
+    # The sole GraphQL exception. gh sends a read-only query by POST.
     shift
     [[ $# == 6 && $1 == view && $2 =~ ^[1-9][0-9]*$ &&
-      ( $3 == --repo || $3 == -R ) && $4 =~ ^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+$ &&
-      $5 == --json && $6 =~ ^[A-Za-z][A-Za-z0-9]*(,[A-Za-z][A-Za-z0-9]*)*$ ]] || refuse
+      $3 == -R && $4 =~ ^${repo}$ && /$4/ != */./* && /$4/ != */../* &&
+      $5 == --json && $6 == state,isDraft,mergeStateStatus,mergedAt,statusCheckRollup ]] || refuse
     args=(pr "$@")
     ;;
   *) refuse ;;
@@ -72,7 +79,9 @@ if ! token=$(<"$credential") ||
   exit 2
 fi
 
-unset GH_DEBUG DEBUG GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
+unset GH_DEBUG DEBUG GODEBUG GOTRACEBACK
+unset HTTPS_PROXY HTTP_PROXY ALL_PROXY NO_PROXY https_proxy http_proxy all_proxy no_proxy
+unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
 export GH_CONFIG_DIR="$gh_config" GH_HOST=github.com
 export GH_PAGER=cat PAGER=cat GH_NO_UPDATE_NOTIFIER=1
 

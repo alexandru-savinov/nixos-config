@@ -1,5 +1,17 @@
 # Verify the SOC page GitHub calls on choir
 
+The fine-grained read-only PAT is the GitHub write boundary. The credential
+wrapper adds defense in depth by allowing only the generator's six REST
+routes and their route-specific query keys. It forces GET for those calls.
+For paginated reads, GitHub CLI follows the next links in GitHub's response
+after the wrapper validates the initial URL.
+
+The sole GraphQL exception is
+`gh pr view <positive decimal number> -R <owner>/<repo> --json state,isDraft,mergeStateStatus,mergedAt,statusCheckRollup`.
+GitHub CLI sends a read-only query to `https://api.github.com/graphql` with
+HTTP POST. The wrapper clears inherited debug and proxy settings before it
+launches GitHub CLI.
+
 From the NixOS configuration checkout on choir, use an account that can read
 the mounted INDEX. Extract the live generator's GitHub arguments, compare them
 with the fixture, and replay them through the checkout's wrapper. The extractor
@@ -22,8 +34,11 @@ synthetic credential.
 )
 ```
 
-The current fixture contains seven calls. If the diff changes, review the new
-arguments and verify them against the wrapper before updating the fixture.
+The fixture contains eight argument lists from seven call sites, including
+one lookup for each distinct PR reference in the generator. The extractor
+reads the repository and PR references from source and fails on unsupported
+process invocation forms. If the diff changes, review the new arguments and
+verify them against the wrapper before updating the fixture.
 Only the extracted argv belongs in this repository. Keep `soc.mjs` in INDEX.
 
 After activating the generation, run the oneshot to verify the installed
