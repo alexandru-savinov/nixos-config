@@ -57,6 +57,8 @@ test("shelf, complete Tom Sawyer text, and offline pages", t => {
   const shelf = fs.readFileSync(path.join(out, "shelf.html"), "utf8");
   assert.equal((shelf.match(/href="\/b\//g) || []).length, 3);
   assert.ok(shelf.includes("Приключения Тома Сойера"));
+  const authorNote = fs.readFileSync(path.join(out, "book", "t-21.html"), "utf8");
+  assert.match(authorNote, /<i>Примечание автора\.<\/i> Приведенные выше/);
   for (const file of [...fs.readdirSync(out).filter(f => f.endsWith(".html")),
     ...fs.readdirSync(path.join(out, "book")).map(f => path.join("book", f))]) {
     const html = fs.readFileSync(path.join(out, file), "utf8");

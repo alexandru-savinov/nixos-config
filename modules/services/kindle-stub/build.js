@@ -199,7 +199,7 @@ function parseTom(text) {
     else {
       if (/^=+|\{\{|\[\[|<\/?[a-z]/i.test(line)) throw new Error("tom: unexpected markup in " + cur.id + ": " + line.slice(0, 80));
       // The transcription joins the author's note label to its first sentence.
-      cur.paras.push("<p>" + inline(line.replace(/^Примечание автора\.(?=\S)/, "Примечание автора. ")) + "</p>");
+      cur.paras.push("<p>" + inline(line.replace(/^(''Примечание автора\.'')(?=\S)/, "$1 ")) + "</p>");
     }
   }
   if (chapters.length !== 37 || chapters.some(ch => !ch.paras.length)) {
