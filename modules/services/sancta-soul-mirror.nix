@@ -108,8 +108,9 @@ let
         # (RSYNC_PEER). With no peer it compares the build with itself, and it
         # builds the same variety tree before reaching its own no-peer skip,
         # which fails in the sandbox (CI run 46297381390). It adds no coverage here.
-        # Every rrsync test runs, including rrsync-pull-delivers-content (the
-        # read-only pull really delivers bytes) and the in-band pivot test.
+        # No rrsync test is excluded, including rrsync-pull-delivers-content
+        # and the in-band pivot tests (each may still self-skip when its own
+        # prerequisites are missing).
         preCheck = lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
           export RSYNC_EXCLUDE=chmod-option,chmod-setid,chown-fake,fake-super-backup-fifo-regression,variety,variety-symlink-traversal
         '' + lib.optionalString pkgs.stdenv.hostPlatform.isDarwin ''
