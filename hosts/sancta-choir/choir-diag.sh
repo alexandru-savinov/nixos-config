@@ -104,8 +104,11 @@ case "$verb" in
     exec tailscale status
     ;;
   inbox-status)
-    [ "$argc" -eq 0 ] && declare -F choir_inbox_status >/dev/null || refuse
-    choir_inbox_status
+    if [ "$argc" -eq 0 ] && declare -F choir_inbox_status >/dev/null; then
+      choir_inbox_status
+    else
+      refuse
+    fi
     ;;
   generations)
     [ "$argc" -eq 0 ] || refuse

@@ -60,16 +60,16 @@ in
       requires = [ soulMount ];
       after = [ soulMount ];
       unitConfig.AssertPathIsMountPoint = soul;
+      script = ''
+        ${pkgs.coreutils}/bin/install -d -m 3770 -g ${writer} ${inbox}
+        ${pkgs.coreutils}/bin/install -d -m 0700 ${inbox}/reply ${inbox}/archive
+        # Archive existing private receipts before the writer bind mounts.
+        exec ${lib.getExe tools.cleanup}
+      '';
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;
         User = "sancta";
-        ExecStart = [
-          "${pkgs.coreutils}/bin/install -d -m 3770 -g ${writer} ${inbox}"
-          "${pkgs.coreutils}/bin/install -d -m 0700 ${inbox}/reply ${inbox}/archive"
-          # Archive existing private receipts before the writer bind mounts.
-          (lib.getExe tools.cleanup)
-        ];
       };
     };
 
@@ -107,9 +107,10 @@ in
 
     systemd.services.sancta-inbox-mark = {
       description = "Mark valid Sancta inbox envelopes delivered";
-      requires = [ setup ];
+      # Order boot reconciliation after setup without reopening the soul on a timer tick.
       after = [ setup ];
-      unitConfig.AssertPathIsMountPoint = soul;
+      unitConfig.ConditionPathIsMountPoint = soul;
+      unitConfig.ConditionPathExists = inbox;
       unitConfig.StartLimitIntervalSec = 0; # The path unit supplies its own trigger limit.
       # Reconcile envelopes that already exist when the watch starts.
       wantedBy = [ "multi-user.target" ];
@@ -132,9 +133,9 @@ in
 
     systemd.services.sancta-inbox-cleanup = {
       description = "Reconcile and bound the Sancta inbox archive";
-      requires = [ setup ];
       after = [ setup ];
-      unitConfig.AssertPathIsMountPoint = soul;
+      unitConfig.ConditionPathIsMountPoint = soul;
+      unitConfig.ConditionPathExists = inbox;
       serviceConfig = {
         Type = "oneshot";
         User = "sancta";

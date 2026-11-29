@@ -3141,9 +3141,23 @@ let
         command = withKey.services.sancta-inbox.writerCommand;
         extra = withKey.services.openssh.extraConfig;
         watcher = cfg.systemd.paths.sancta-inbox-mark;
-        inbox = "/var/lib/sancta/.claude/index/inbox";
+        soul = "/var/lib/sancta/.claude";
+        inbox = "${soul}/index/inbox";
         mount = builtins.head (builtins.filter (m: m.where == "/run/sancta-inbox-writer") cfg.systemd.mounts);
         socket = cfg.systemd.sockets.sancta-inbox-status.socketConfig;
+        hasNoStartDependencies = unit: builtins.all
+          (dependency: !(builtins.hasAttr dependency unit.unitConfig))
+          [ "Requires" "Wants" "BindsTo" "RequiresMountsFor" "WantsMountsFor" ];
+        timersSkipUnmountedSoul = name:
+          let
+            service = cfg.systemd.services.${name};
+            timer = cfg.systemd.timers.${name};
+          in
+          hasNoStartDependencies timer && hasNoStartDependencies service
+          && builtins.elem "sancta-inbox-setup.service" service.after
+          && (service.unitConfig.ConditionPathIsMountPoint or null) == soul
+          && (service.unitConfig.ConditionPathExists or null) == inbox
+          && !(service.unitConfig ? AssertPathIsMountPoint);
         checks = {
           noWriterKeyByDefault = cfg.services.sancta-inbox.publicKey == null
             && !(builtins.hasAttr file cfg.environment.etc)
@@ -3164,6 +3178,8 @@ let
             && cfg.systemd.timers.sancta-inbox-cleanup.timerConfig.Persistent
             && builtins.elem "timers.target" cfg.systemd.timers.sancta-inbox-cleanup.wantedBy
             && hasSuffix "/bin/sancta-inbox-cleanup" cfg.systemd.services.sancta-inbox-cleanup.serviceConfig.ExecStart;
+          markerSkipsUnmountedSoul = timersSkipUnmountedSoul "sancta-inbox-mark";
+          cleanupSkipsUnmountedSoul = timersSkipUnmountedSoul "sancta-inbox-cleanup";
           isolatedMount = mount.what == inbox
             && mount.options == "bind,nosuid,nodev,noexec"
             && mount.mountConfig.DirectoryMode == "0700"

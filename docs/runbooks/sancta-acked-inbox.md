@@ -26,6 +26,8 @@ message and retain the same ID when retrying a transport failure.
   service validates stored envelopes and publishes `<id>.delivered` with
   the digest. It scans again after publishing markers, reconciles at
   startup, and runs every minute to catch missed path events.
+  Periodic marking and retention skip runs unless the soul volume is mounted
+  and the inbox exists.
 - The hook prints `N unread: <ids>` for delivered messages without a matching
   ack. It instructs Sancta to open only the ID named in the current Remote
   Control nudge. It is silent when the inbox is clear.
@@ -134,7 +136,11 @@ and the owner separately approves a session restart.
 
 2. Approve the Choir rollout through the normal reviewed build and
    activation path. Confirm the mounted inbox path and status socket are
-   active, then install the proposed lead-watch diff and sender on the Mac.
+   active. On the Mac, copy
+   [`sancta_inbox_poll.py`](../../scripts/sancta-inbox/sancta_inbox_poll.py)
+   next to `~/Documents/tools/lead-watch/lead-watch.py` and apply the
+   [lead-watch integration patch](../../scripts/sancta-inbox/lead-watch-integration.diff)
+   from `~/Documents` with `git apply /path/to/nixos-config/scripts/sancta-inbox/lead-watch-integration.diff`.
    Use the dedicated writer key, existing diag key and pinned host key. Give
    the sender the same state directory as lead-watch so the watcher can
    retry a queued capacity incident. Owner alerts surface in choir_master's
@@ -154,15 +160,16 @@ and the owner separately approves a session restart.
      line. Check that the other ID remains unread until it receives a
      separate nudge.
 
-To send a prepared envelope from the Mac, run the proposed sender alongside
-lead-watch. Set `LEAD_WATCH_STATE_DIR` to the `--state-dir` path in the
-watcher's `relaunch:` line. Submit the printed nudge to the existing Remote
-Control session. On delivery timeout the sender exits `2`. Run it again
-with `--resume-id <id>` in place of the envelope path to resume the
-delivery check.
+To send a prepared envelope from the Mac, run
+[`sancta_inbox_send.py`](../../scripts/sancta-inbox/sancta_inbox_send.py)
+from the repository root. Set `LEAD_WATCH_STATE_DIR` to the `--state-dir`
+path in the watcher's `relaunch:` line. Submit the printed nudge to the
+existing Remote Control session. On delivery timeout the sender exits `2`.
+Run it again with `--resume-id <id>` in place of the envelope path to resume
+the delivery check.
 
 ```sh
-python3 ~/Documents/tools/lead-watch/sancta_inbox_send.py \
+python3 scripts/sancta-inbox/sancta_inbox_send.py \
   --config ~/Documents/orchestrator/lead-watch-orchestrator.json \
   --state-dir "$LEAD_WATCH_STATE_DIR" envelope.json
 ```
