@@ -123,7 +123,10 @@ let
         # Excluded only where the Nix build sandbox cannot provide what the
         # test needs: set-id bits (chmod-setid, chmod-option) and the broad
         # `variety` matrix. chown-fake and fake-super-backup-fifo-regression
-        # are not excluded: they self-skip when the sandbox has no xattrs.
+        # write user.rsync.* xattrs without a skip check, and the build
+        # sandbox returns EOPNOTSUPP for user xattrs (CI run 46507032148:
+        # chown-fake raises OSError 95 in xattr_set; the fifo test's
+        # fake-super upload fails with code 23 on the same error).
         # variety-symlink-traversal compares this rsync against an older peer
         # (RSYNC_PEER). With no peer it compares the build with itself, and it
         # builds the same variety tree before reaching its own no-peer skip,
@@ -132,7 +135,7 @@ let
         # and the in-band pivot tests (each may still self-skip when its own
         # prerequisites are missing).
         preCheck = lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
-          export RSYNC_EXCLUDE=chmod-option,chmod-setid,variety,variety-symlink-traversal
+          export RSYNC_EXCLUDE=chmod-option,chmod-setid,chown-fake,fake-super-backup-fifo-regression,variety,variety-symlink-traversal
         '' + lib.optionalString pkgs.stdenv.hostPlatform.isDarwin ''
           export RSYNC_EXCLUDE=chmod-setid,daemon-groupmap-wild
         '';
