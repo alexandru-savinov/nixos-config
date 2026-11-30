@@ -100,7 +100,7 @@ let
             testsuite/{rsync-ssl-type-option,rsync-ssl-stunnel-{ca-required,hostname-check}}_test.py \
             --replace-fail '#!/usr/bin/env bash' '#!${pkgs.stdenv.shell}'
         '' + lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
-          # Nix shows the last 25 lines on failure. Leave room for two log tails
+          # Nix shows the last 25 lines on failure. Leave room for three log tails
           # and repeat all failing names at the end in case more tests fail.
           substituteInPlace ./runtests.py --replace-fail $'\n    sys.exit(exit_code)' "$(cat <<'PY'
 
@@ -120,13 +120,17 @@ let
           PY
           )"
         '';
-        # Excluded only where the Nix build sandbox cannot provide what the
-        # test needs: set-id bits (chmod-setid, chmod-option) and the broad
-        # `variety` matrix. chown-fake and fake-super-backup-fifo-regression
-        # write user.rsync.* xattrs without a skip check, and the build
-        # sandbox returns EOPNOTSUPP for user xattrs (CI run 46507032148:
-        # chown-fake raises OSError 95 in xattr_set; the fifo test's
-        # fake-super upload fails with code 23 on the same error).
+        # Excluded only where the Nix build sandbox refuses what the test
+        # needs, each recorded in CI:
+        # - chmod-option, chmod-setid, variety: the sandbox refuses set-id
+        #   mode bits with EPERM (run 46514459607: chmod-option's
+        #   os.chmod(..., 0o4700), variety's setuid fixture via os.chmod, and
+        #   chmod-setid's `rsync -rp --chmod=a+s` exiting 23).
+        # - chown-fake, fake-super-backup-fifo-regression: the sandbox
+        #   returns EOPNOTSUPP for user xattrs. Their xattrs_supported() check
+        #   tests rsync's and Python's support, not the build filesystem
+        #   (run 46507032148: chown-fake raises OSError 95 in xattr_set; the
+        #   fifo test's fake-super upload exits 23 on the same error).
         # variety-symlink-traversal compares this rsync against an older peer
         # (RSYNC_PEER). With no peer it compares the build with itself, and it
         # builds the same variety tree before reaching its own no-peer skip,
@@ -135,7 +139,7 @@ let
         # and the in-band pivot tests (each may still self-skip when its own
         # prerequisites are missing).
         preCheck = lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
-          export RSYNC_EXCLUDE=chown-fake,fake-super-backup-fifo-regression,variety-symlink-traversal
+          export RSYNC_EXCLUDE=chmod-option,chmod-setid,chown-fake,fake-super-backup-fifo-regression,variety,variety-symlink-traversal
         '' + lib.optionalString pkgs.stdenv.hostPlatform.isDarwin ''
           export RSYNC_EXCLUDE=chmod-setid,daemon-groupmap-wild
         '';
