@@ -109,10 +109,10 @@ let
 
                   names = sorted(name for name, outcome in outcomes.items() if outcome == 'fail')
                   for name in names:
-                      print(f'----- {name} (last 10 lines of test.log)')
+                      print(f'----- {name} (last 6 lines of test.log)')
                       try:
                           with open(os.path.join(scratchbase, name, 'test.log'), errors='replace') as log:
-                              print("".join(deque(log, maxlen=10)).rstrip('\n'))
+                              print("".join(deque(log, maxlen=6)).rstrip('\n'))
                       except OSError as error:
                           print(f'Could not read test.log: {error}')
                   print('Failing rsync tests: ' + ', '.join(names))
@@ -135,7 +135,7 @@ let
         # and the in-band pivot tests (each may still self-skip when its own
         # prerequisites are missing).
         preCheck = lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
-          export RSYNC_EXCLUDE=chmod-option,chmod-setid,chown-fake,fake-super-backup-fifo-regression,variety,variety-symlink-traversal
+          export RSYNC_EXCLUDE=chown-fake,fake-super-backup-fifo-regression,variety-symlink-traversal
         '' + lib.optionalString pkgs.stdenv.hostPlatform.isDarwin ''
           export RSYNC_EXCLUDE=chmod-setid,daemon-groupmap-wild
         '';
