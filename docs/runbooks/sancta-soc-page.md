@@ -3,11 +3,11 @@
 The fine-grained read-only PAT is the GitHub write boundary. The credential
 wrapper adds defense in depth by allowing only the generator's six REST
 routes and their route-specific query keys. It forces GET for those calls.
-For paginated reads and redirects, GitHub CLI follows the next links and
-redirects in GitHub's own responses, with GET, after the wrapper validates
-the initial URL. The wrapper does not re-check those hops. They come from
-GitHub, not from the caller, and gh does not send the token to another host.
-This residual is accepted: the read-only PAT bounds what any hop can do.
+The wrapper validates the initial REST URL only. GitHub CLI follows
+response-provided pagination links and redirects with GET, and the wrapper
+does not re-check those hops; they come from GitHub, not from the caller.
+The read-only PAT limits GitHub permissions on authenticated requests.
+This residual is accepted.
 
 The sole GraphQL exception is
 `gh pr view <positive decimal number> -R <owner>/<repo> --json state,isDraft,mergeStateStatus,mergedAt,statusCheckRollup`.
