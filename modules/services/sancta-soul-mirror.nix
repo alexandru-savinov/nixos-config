@@ -99,6 +99,26 @@ let
           substituteInPlace \
             testsuite/{rsync-ssl-type-option,rsync-ssl-stunnel-{ca-required,hostname-check}}_test.py \
             --replace-fail '#!/usr/bin/env bash' '#!${pkgs.stdenv.shell}'
+        '' + lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+          # Nix shows the last 25 lines on failure. Leave room for two log tails
+          # and repeat all failing names at the end in case more tests fail.
+          substituteInPlace ./runtests.py --replace-fail $'\n    sys.exit(exit_code)' "$(cat <<'PY'
+
+              if failed:
+                  from collections import deque
+
+                  names = sorted(name for name, outcome in outcomes.items() if outcome == 'fail')
+                  for name in names:
+                      print(f'----- {name} (last 10 lines of test.log)')
+                      try:
+                          with open(os.path.join(scratchbase, name, 'test.log'), errors='replace') as log:
+                              print("".join(deque(log, maxlen=10)).rstrip('\n'))
+                      except OSError as error:
+                          print(f'Could not read test.log: {error}')
+                  print('Failing rsync tests: ' + ', '.join(names))
+              sys.exit(exit_code)
+          PY
+          )"
         '';
         # Excluded only where the Nix build sandbox cannot provide what the
         # test needs: set-id bits (chmod-setid, chmod-option) and the broad
