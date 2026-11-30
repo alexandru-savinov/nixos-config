@@ -58,8 +58,8 @@ let
     exec ${pkgs.coreutils}/bin/env -i \
       PATH=${pkgs.coreutils}/bin HOME=/run/${runtimeDir} LC_ALL=C \
       SSL_CERT_FILE=${config.security.pki.caBundle} \
-      ${pkgs.bash}/bin/bash --noprofile --norc -p ${./sancta-soc-page-gh.sh} \
-      ${pkgs.gh}/bin/gh ${credentialFile} ${credentialGhConfig} "$@"
+      ${pkgs.bash}/bin/bash --noprofile --norc -p \
+      ${./sancta-soc-page-gh.sh} ${pkgs.gh}/bin/gh ${credentialFile} ${credentialGhConfig} "$@"
   '';
   # Preserve the generator's installed-tools probe without exposing the system
   # profile's gh. A symlink to an uninstalled tool remains dangling.
