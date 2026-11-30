@@ -1,20 +1,23 @@
 #!/usr/bin/env bash
-# Usage: bash tests/sancta-soc-page-gh-arms.sh <wrapper> <real gh> [fixture.jsonl]
+# Usage: bash tests/sancta-soc-page-gh-arms.sh <wrapper> <real gh> [fixture.jsonl [launcher]]
 set -euo pipefail
 
 wrapper=$1
-export REAL_GH=$2
+real_gh=$2
 fixture=${3:-$(dirname "$0")/fixtures/sancta-soc-page-gh-calls.jsonl}
+launcher=${4-}
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
-export CALL_LOG="$work/calls"
-export EXPECT_CONFIG="$work/gh-config"
+CALL_LOG="$work/calls"
+EXPECT_CONFIG="$work/gh-config"
 mkdir "$EXPECT_CONFIG"
 printf '%s\n' 'version: 1' > "$EXPECT_CONFIG/config.yml"
 ln -s /dev/fd/3 "$EXPECT_CONFIG/hosts.yml"
 printf '%s\n' 'soc_fixture_token' > "$work/credential"
 
 printf '#!%s\n' "$BASH" > "$work/gh"
+printf 'CALL_LOG=%q\nEXPECT_CONFIG=%q\nREAL_GH=%q\n' \
+  "$CALL_LOG" "$EXPECT_CONFIG" "$real_gh" >> "$work/gh"
 cat >> "$work/gh" <<'STUB'
 set -euo pipefail
 printf '%s\0' "$@" > "$CALL_LOG"
@@ -29,6 +32,13 @@ for name in GODEBUG GOTRACEBACK HTTPS_PROXY HTTP_PROXY ALL_PROXY NO_PROXY \
     exit 1
   fi
 done
+if [[ -e $CALL_LOG.check-environment ]]; then
+  if [[ -v BASH_ENV || -v ENV || -v GH_FORCE_TTY || -v SSL_CERT_DIR ]] ||
+    shopt -q nullglob || declare -F grep > /dev/null; then
+    exit 1
+  fi
+  [[ $HOME == /run/sancta-soc-page && $LC_ALL == C && -r $SSL_CERT_FILE ]]
+fi
 # Read the synthetic credential through the real CLI's config parser, offline.
 [[ $("$REAL_GH" auth token --hostname github.com) == soc_fixture_token ]]
 STUB
@@ -41,7 +51,7 @@ export HTTPS_PROXY=http://fixture.invalid HTTP_PROXY=http://fixture.invalid ALL_
 export https_proxy=$HTTPS_PROXY http_proxy=$HTTP_PROXY all_proxy=$ALL_PROXY no_proxy=$NO_PROXY
 
 invoke() {
-  bash "$wrapper" "$work/gh" "$credential" "$EXPECT_CONFIG" "$@"
+  "$BASH" --noprofile --norc -p "$wrapper" "$work/gh" "$credential" "$EXPECT_CONFIG" "$@"
 }
 
 allowed() {
@@ -203,4 +213,77 @@ refused "$invalid" api repos/owner/repo
 printf '%s\n' 'invalid token' > "$credential"
 refused "$invalid" api repos/owner/repo
 (( failed == 0 )) || exit 1
+
+if [[ -n $launcher ]]; then
+  # Drive the installed entry point without a credential on the refusal path.
+  status=0
+  env SHELLOPTS=xtrace "$launcher" auth token > "$work/stdout" 2> "$work/stderr" || status=$?
+  if [[ $status != 2 || -s $work/stdout ]] ||
+    ! printf 'soc-page: %s\n' "$policy" | cmp -s - "$work/stderr"; then
+    echo 'FAIL: gh launcher did not refuse quietly with ambient shell tracing' >&2
+    failed=1
+  else
+    echo 'ok   gh launcher refused quietly with ambient shell tracing'
+  fi
+
+  # Rebind the three fixture inputs in the rendered launcher. Keep its
+  # interpreter, environment and wrapper invocation intact.
+  launcher_text=$(<"$launcher")
+  launch_inputs=" $real_gh /run/credentials/sancta-soc-page.service/github-token "
+  if [[ $launcher_text != *"$launch_inputs"*'-sancta-soc-page-gh-config '* ]]; then
+    echo 'FAIL: gh launcher is missing its production input paths' >&2
+    exit 1
+  fi
+  gh_config=${launcher_text#*"$launch_inputs"}
+  gh_config=${gh_config%% *}
+  printf -v fixture_inputs ' %q %q %q ' "$work/gh" "$credential" "$EXPECT_CONFIG"
+  printf '%s\n' "${launcher_text/"$launch_inputs$gh_config "/"$fixture_inputs"}" > "$work/launcher"
+  chmod +x "$work/launcher"
+
+  printf '%s\n' 'soc_fixture_token' > "$credential"
+  printf 'touch %q\n' "$work/startup-marker" > "$work/startup"
+  : > "$CALL_LOG.check-environment"
+  rm -f -- "$CALL_LOG"
+  endpoint='repos/owner/repo/code-scanning/alerts?state=open'
+  if env BASHOPTS=nullglob BASH_ENV="$work/startup" ENV="$work/startup" \
+    'BASH_FUNC_grep%%=() { :; }' GH_FORCE_TTY=1 SSL_CERT_FILE="$work/ambient-ca" \
+    SSL_CERT_DIR="$work/ambient-certs" \
+    "$work/launcher" api --paginate --slurp "$endpoint" > "$work/stdout" 2> "$work/stderr" &&
+    [[ ! -s $work/stdout && ! -s $work/stderr ]] &&
+    printf '%s\0' api --method GET --paginate --slurp "$endpoint" | cmp -s - "$CALL_LOG"; then
+    echo 'ok   gh launcher isolated its environment and passed expected argv'
+  else
+    echo 'FAIL: gh launcher environment isolation or argv check failed' >&2
+    failed=1
+  fi
+  if [[ -e $work/startup-marker ]]; then
+    echo 'FAIL: gh launcher ran the ambient shell startup file' >&2
+    failed=1
+  else
+    echo 'ok   gh launcher skipped the ambient shell startup file'
+  fi
+
+  # Verify tracing on an allowed call that reaches the synthetic credential.
+  rm -f -- "$CALL_LOG" "$CALL_LOG.check-environment"
+  trace_marker='soc_fixture_ps4>'
+  if ! env SHELLOPTS=xtrace BASHOPTS=nullglob PS4="$trace_marker " \
+    "$work/launcher" api "$endpoint" > "$work/stdout" 2> "$work/stderr" ||
+    ! printf '%s\0' api --method GET "$endpoint" | cmp -s - "$CALL_LOG"; then
+    echo 'FAIL: gh launcher did not complete the allowed call with ambient shell tracing' >&2
+    failed=1
+  fi
+  if grep -Fq -- 'soc_fixture_token' "$work/stdout" "$work/stderr"; then
+    echo 'FAIL: gh launcher exposed the fixture token with ambient shell tracing' >&2
+    failed=1
+  else
+    echo 'ok   gh launcher kept the fixture token out of stdout and stderr'
+  fi
+  if grep -Fq -- "$trace_marker" "$work/stdout" "$work/stderr"; then
+    echo 'FAIL: gh launcher emitted the ambient PS4 marker' >&2
+    failed=1
+  else
+    echo 'ok   gh launcher kept the ambient PS4 marker out of stdout and stderr'
+  fi
+  (( failed == 0 )) || exit 1
+fi
 echo 'sancta-soc-page gh: all arms passed'
