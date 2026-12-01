@@ -81,12 +81,14 @@ let
     fi
 
     # The persistent timer can fire at boot before tailscaled can reach choir.
+    # Accept a relayed reply and avoid opening a connection to sshd. The outer
+    # timeout bounds a tailscaled that accepts the request and then stalls.
     for ((attempt = 1; ; attempt++)); do
-      if ${cu}/timeout 5s ${pkgs.netcat}/bin/nc -z "$REMOTE_HOST" ${toString cfg.remotePort} >/dev/null 2>&1; then
+      if ${cu}/timeout -k 1s 8s ${config.services.tailscale.package}/bin/tailscale ping --c 1 --timeout 5s --until-direct=false "$REMOTE_HOST" >/dev/null 2>&1; then
         break
       fi
       if (( attempt == 30 )); then
-        echo "soul-mirror-pull: tailnet endpoint $REMOTE_HOST:${toString cfg.remotePort} is unreachable after $attempt attempts" >&2
+        echo "soul-mirror-pull: tailnet endpoint $REMOTE_HOST is unreachable after $attempt attempts" >&2
         exit 1
       fi
       ${cu}/sleep 2
