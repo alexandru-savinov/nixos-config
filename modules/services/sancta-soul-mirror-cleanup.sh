@@ -24,6 +24,11 @@ for tmp in "$vault"/sancta-soul-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].tar.g
   read -r mtime size <<< "$metadata"
   # Require a strictly older second because stat rounds down to whole seconds.
   (( mtime < cutoff )) || continue
+  # Keep this file pending the owner's decision after a restore test.
+  if [ "${tmp##*/}" = "sancta-soul-2026-11-08.tar.gz.age.tmp" ]; then
+    printf 'Kept soul-mirror tmp pending owner decision: %s\n' "${tmp##*/}"
+    continue
+  fi
   rm -- "$tmp"
   printf 'Removed stale soul-mirror tmp: %s (%s bytes)\n' "${tmp##*/}" "$size"
 done
