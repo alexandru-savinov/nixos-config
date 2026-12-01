@@ -2995,6 +2995,7 @@ let
             sancta-choir.adminKeys.sanctaPoll = nixpkgs.lib.mkForce [ pollKey ];
             sancta-choir.adminKeys.sanctaSession = nixpkgs.lib.mkForce [ sessKey ];
             sancta-choir.adminKeys.macAddresses = nixpkgs.lib.mkForce [ "100.64.0.9" "fd7a:115c:a1e0::9" ];
+            services.sancta-soul-mirror.pullPubKey = nixpkgs.lib.mkForce "SOUL_MIRROR_PULL_PUBKEY_PLACEHOLDER";
           }];
         }).config;
         e = cfg.environment.etc."ssh/authorized_keys.sancta-2222";
@@ -3080,13 +3081,16 @@ let
       ];
     };
 
-    # As shipped: the real addresses, poll command and the two public keys; the
-    # 2222 key file holds exactly those two lines, and the global sancta key
-    # file is still only the rrsync key.
+    # As shipped: the real workstation keys and the rpi5 pull key on 2222.
+    # Remote forwarding in the Match block still requires the key-level
+    # port-forwarding opt-in after restrict. Only the session key has it.
     sancta-choir-ssh-sancta-shipped-keyfile =
       let
-        cfg = self.nixosConfigurations.sancta-choir.config;
+        choir = self.nixosConfigurations.sancta-choir;
+        cfg = choir.config;
         k = cfg.sancta-choir.adminKeys;
+        mirror = cfg.services.sancta-soul-mirror;
+        pullCommand = mirror.pullCommand;
         e = cfg.environment.etc."ssh/authorized_keys.sancta-2222";
         from = "from=\"100.77.178.43,fd7a:115c:a1e0::a73a:b22b\"";
         lines = nixpkgs.lib.splitString "\n" (nixpkgs.lib.removeSuffix "\n" e.text);
@@ -3097,14 +3101,61 @@ let
         && lines == [
         "restrict,command=\"/var/lib/sancta/.claude/index/bin/sancta-status-line\",${from} ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICZpuLu/RYwbo22wqFFEHzUdySSgGSo6e8dBNXoJzAzx sancta-status-poll@mac"
         "restrict,pty,port-forwarding,permitlisten=\"127.0.0.1:*\",${from} ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEqOcF4Euea78mZnq3Yb7hQpfmiQpeOHRxONojQvHaPT sancta-attach@mac"
+        ''restrict,from="100.106.93.87,fd7a:115c:a1e0::3c37:5d57",command="${pullCommand}" ${mirror.pullPubKey}''
       ]
         && e.mode == "0444" && e.user == "root"
-        && builtins.length global == 1
-        && nixpkgs.lib.hasInfix "rpi5 -> sancta-choir soul-mirror pull" (builtins.head global)
-        && !(nixpkgs.lib.hasInfix "sancta-attach@mac" (builtins.head global))
-        && !(nixpkgs.lib.hasInfix "sancta-status-poll@mac" (builtins.head global))
+        && global == [ ''restrict,command="${pullCommand}" ${mirror.pullPubKey}'' ]
       then true
       else builtins.throw "FAIL: shipped sancta 2222 key file: ${builtins.toJSON lines}";
+
+    sancta-choir-soul-mirror-rrsync-version =
+      let
+        command = self.nixosConfigurations.sancta-choir.config.services.sancta-soul-mirror.pullCommand;
+        version = builtins.match "/nix/store/[^/]+-rrsync-([^/]+)/bin/rrsync -ro .+" command;
+      in
+      if version != null && nixpkgs.lib.versionAtLeast (builtins.head version) "3.5.2"
+      then true
+      else builtins.throw "FAIL: soul-mirror pull command must use rrsync >= 3.5.2, got ${command}";
+
+    rpi5-soul-mirror-tailnet-pull =
+      let
+        rpi5 = self.nixosConfigurations.rpi5-full;
+        cfg = rpi5.config;
+        script = cfg.systemd.services.soul-mirror-pull.serviceConfig.ExecStart.drvAttrs.text;
+        pin = cfg.environment.etc."soul-mirror-pull/known_hosts".text or "";
+      in
+      if nixpkgs.lib.hasInfix ''REMOTE_HOST=100.94.191.54'' script
+        && nixpkgs.lib.hasInfix ''REMOTE=sancta@$REMOTE_HOST'' script
+        && nixpkgs.lib.hasInfix "/bin/ssh -p 2222 -i " script
+        && nixpkgs.lib.hasInfix "-o StrictHostKeyChecking=yes -o UserKnownHostsFile=/etc/soul-mirror-pull/known_hosts" script
+        && nixpkgs.lib.hasPrefix "[100.94.191.54]:2222 ssh-ed25519 " pin
+        && rpi5.options.services.soul-mirror-pull.remotePort.default == 22
+      then true
+      else builtins.throw "FAIL: rpi5 soul-mirror pull must use pinned OpenSSH at 100.94.191.54:2222 and keep the default remote port 22";
+
+    rpi5-soul-mirror-exclusive-pin =
+      let
+        svc = self.nixosConfigurations.rpi5-full.config.systemd.services.soul-mirror-pull;
+        script = svc.serviceConfig.ExecStart.drvAttrs.text;
+      in
+      if nixpkgs.lib.hasInfix " -F /dev/null " script
+        && nixpkgs.lib.hasInfix " -o GlobalKnownHostsFile=/dev/null " script
+      then true
+      else builtins.throw "FAIL: rpi5 soul-mirror pull must ignore implicit SSH config and global known hosts";
+
+    rpi5-soul-mirror-tailnet-readiness =
+      let
+        rpi5 = self.nixosConfigurations.rpi5-full;
+        svc = rpi5.config.systemd.services.soul-mirror-pull;
+        script = svc.serviceConfig.ExecStart.drvAttrs.text;
+        probe = builtins.unsafeDiscardStringContext ''${rpi5.pkgs.netcat}/bin/nc -z "$REMOTE_HOST" 2222'';
+      in
+      if builtins.elem "tailscaled.service" svc.after
+        && builtins.elem "tailscaled.service" svc.wants
+        && nixpkgs.lib.hasInfix probe script
+        && nixpkgs.lib.hasInfix "tailnet endpoint $REMOTE_HOST:2222 is unreachable" script
+      then true
+      else builtins.throw "FAIL: rpi5 soul-mirror pull must order after tailscaled and check TCP 2222 before transferring";
 
 
     # ── diag: read-only forced-command account on 2222 ──

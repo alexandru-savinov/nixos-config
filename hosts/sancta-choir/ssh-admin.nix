@@ -1,9 +1,9 @@
 # sancta-choir: named admin and agent accounts over OpenSSH on the tailnet.
 #
-# Named accounts (alexandru, agent, diag) plus sancta's workstation keys on a
-# second sshd listener (port 2222) reachable only through tailscale0. Port 22
-# (public) serves only the soul-mirror pull (sancta, forced command); root has
-# no OpenSSH keys and PermitRootLogin is no (configuration.nix/networking.nix).
+# Named accounts (alexandru, agent, diag), sancta's workstation keys and the
+# soul-mirror pull use port 2222 over tailscale0. During the transition the
+# pull can also authenticate on port 22. Root has no OpenSSH keys and
+# PermitRootLogin is no (configuration.nix/networking.nix).
 #
 # Keys come from the options below; every key is rendered with a `from=`
 # source restriction to the tailnet ranges; callers pass plain public keys
@@ -16,6 +16,7 @@
 
 let
   cfg = config.sancta-choir.adminKeys;
+  mirror = config.services.sancta-soul-mirror or { enable = false; };
   inbox = config.services.sancta-inbox or { enable = false; };
   inboxKey = if inbox.enable then inbox.publicKey else null;
   inboxKeyFile = "/etc/ssh/authorized_keys.sancta-inbox-2222";
@@ -30,13 +31,19 @@ let
 
   listenerPort = 2222;
 
-  # Stage 3a: keys for the `sancta` account used from one workstation. They
-  # live in a SEPARATE file that sshd reads only for `sancta` on the second
-  # listener, so they authenticate nowhere else (fail closed on port 22).
+  # sshd reads this file only for `sancta` on the second listener. The
+  # workstation keys live here alone. The pull also has a port-22 key entry
+  # during the transition.
   sanctaKeyFile = "/etc/ssh/authorized_keys.sancta-2222";
   macFrom = lib.concatStringsSep "," cfg.macAddresses;
   pollLine = key: "restrict,command=\"${cfg.sanctaPollCommand}\",from=\"${macFrom}\" ${key}";
   sessionLine = key: "restrict,pty,port-forwarding,permitlisten=\"127.0.0.1:*\",from=\"${macFrom}\" ${key}";
+
+  # The pull key stays subject to `restrict` even though the Match block
+  # permits remote forwarding for the workstation session key.
+  pullKey = if mirror.enable && mirror.user == "sancta" && lib.hasPrefix "ssh-" mirror.pullPubKey then mirror.pullPubKey else null;
+  pullFrom = "100.106.93.87,fd7a:115c:a1e0::3c37:5d57";
+  pullLines = lib.optional (pullKey != null) ''restrict,from="${pullFrom}",command="${mirror.pullCommand}" ${pullKey}'';
 
   # Read-only diagnostics account. Its keys live in a SEPARATE file read only
   # for `diag` on the second listener; every key is forced into the dispatcher.
@@ -52,7 +59,7 @@ let
   };
   diagLine = key: "restrict,command=\"${lib.getExe choirDiag}\",from=\"${macFrom}\" ${key}";
   diagLines = map diagLine cfg.diag;
-  sanctaLines = map pollLine cfg.sanctaPoll ++ map sessionLine cfg.sanctaSession;
+  sanctaLines = map pollLine cfg.sanctaPoll ++ map sessionLine cfg.sanctaSession ++ pullLines;
 in
 {
   options.sancta-choir.adminKeys = {
@@ -103,6 +110,10 @@ in
       {
         assertion = lib.all isPlainKey (cfg.owner ++ cfg.agent ++ cfg.sanctaPoll ++ cfg.sanctaSession ++ cfg.diag);
         message = "sancta-choir.adminKeys: every key must be a plain public key (key type first, no options); the module prepends the from= restriction itself.";
+      }
+      {
+        assertion = pullKey == null || isPlainKey pullKey;
+        message = "The Sancta soul-mirror pull on port 2222 requires one plain public key.";
       }
       {
         assertion = (cfg.sanctaPoll ++ cfg.sanctaSession ++ cfg.diag) == [ ] || cfg.macAddresses != [ ];
