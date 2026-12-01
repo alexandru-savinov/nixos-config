@@ -153,7 +153,8 @@ let
       exit 1
     }
     # Vigil watches this marker's age. It carries the newest archive's mtime,
-    # or the epoch when the vault has none, so a wiped vault reads as stale.
+    # or one second past the epoch when the vault has none (Vigil treats 0 as
+    # unreadable), so a wiped vault reads as stale.
     MARKER="$STATE_DIRECTORY/newest-archive"
     publish_marker() {
       TMP_MARKER=$(${cu}/mktemp -- "$MARKER.XXXXXX") || exit 1
@@ -164,7 +165,7 @@ let
       trap - EXIT
     }
     if [ -z "$NEWEST" ]; then
-      publish_marker -d @0
+      publish_marker -d @1
       fail_loud "soul-mirror STALE: NO archive in $DIR — never landed or wiped"; fi
     publish_marker -r "$NEWEST"
 
@@ -284,7 +285,8 @@ in
         ProtectSystem = "strict";
         StateDirectory = "soul-mirror-staleness";
         StateDirectoryMode = "0755";
-        ReadWritePaths = [ cfg.vaultDir ];
+        # "-" keeps the check running if the vault directory itself is gone.
+        ReadWritePaths = [ "-${cfg.vaultDir}" ];
         PrivateTmp = true;
         RestrictAddressFamilies = [ "AF_INET" "AF_INET6" "AF_UNIX" ];
         SystemCallFilter = [ "@system-service" ];

@@ -100,7 +100,8 @@ let
       && lib.hasInfix ''/bin/chmod 0644 "$TMP_MARKER"'' script
       && lib.hasInfix ''/bin/touch "$@" "$TMP_MARKER"'' script
       && lib.hasInfix ''publish_marker -r "$NEWEST"'' script
-      && lib.hasInfix "publish_marker -d @0" script
+      && lib.hasInfix "publish_marker -d @1" script
+      && staleness.ReadWritePaths == [ "-/var/lib/soul-mirror" ]
       && lib.hasInfix ''/bin/mv -fT -- "$TMP_MARKER" "$MARKER"'' script
       && rpi5.systemd.services.soul-mirror-pull.onSuccess == [ "soul-mirror-staleness.service" ]
       && builtins.elem "soul-mirror-pull.service" rpi5.systemd.services.soul-mirror-staleness.after;
