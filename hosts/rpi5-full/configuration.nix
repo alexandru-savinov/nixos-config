@@ -258,7 +258,7 @@ in
   services.vigil = {
     enable = true;
     contractsDirs = [ ./vigil-contracts "/run/vigil-contracts" ];
-    expectedContracts = 9;
+    expectedContracts = 10;
     expectedRuntimeContracts = 2;
     telegramEnvFile = secret "backup-telegram-env";
     hassTokenFile = secret "ha-vigil-token";

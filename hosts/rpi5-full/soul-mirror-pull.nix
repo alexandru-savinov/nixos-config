@@ -81,12 +81,14 @@ let
     fi
 
     # The persistent timer can fire at boot before tailscaled can reach choir.
+    # Accept a relayed reply and avoid opening a connection to sshd. The outer
+    # timeout bounds a tailscaled that accepts the request and then stalls.
     for ((attempt = 1; ; attempt++)); do
-      if ${cu}/timeout 5s ${pkgs.netcat}/bin/nc -z "$REMOTE_HOST" ${toString cfg.remotePort} >/dev/null 2>&1; then
+      if ${cu}/timeout -k 1s 8s ${config.services.tailscale.package}/bin/tailscale ping --c 1 --timeout 5s --until-direct=false "$REMOTE_HOST" >/dev/null 2>&1; then
         break
       fi
       if (( attempt == 30 )); then
-        echo "soul-mirror-pull: tailnet endpoint $REMOTE_HOST:${toString cfg.remotePort} is unreachable after $attempt attempts" >&2
+        echo "soul-mirror-pull: tailnet endpoint $REMOTE_HOST is unreachable after $attempt attempts" >&2
         exit 1
       fi
       ${cu}/sleep 2
@@ -152,8 +154,34 @@ let
       fi
       exit 1
     }
+    # Vigil watches this marker's age. It carries the newest archive's mtime,
+    # or one second past the epoch when the vault has none (Vigil treats 0 as
+    # unreadable), so a wiped vault reads as stale.
+    MARKER="$STATE_DIRECTORY/newest-archive"
+    # Both units publish under one lock, and the seed writes only while the
+    # marker is still absent, so it can never replace a newer check result.
+    publish_marker() {
+      exec 8< "$STATE_DIRECTORY" && ${pkgs.util-linux}/bin/flock 8 || exit 1
+      if [ "''${MARKER_ONLY:-0}" = 1 ] && [ -e "$MARKER" ]; then
+        exec 8<&-
+        return 0
+      fi
+      TMP_MARKER=$(${cu}/mktemp -- "$MARKER.XXXXXX") || exit 1
+      trap '${cu}/rm -f -- "$TMP_MARKER"' EXIT
+      ${cu}/chmod 0644 "$TMP_MARKER" \
+        && ${cu}/touch "$@" "$TMP_MARKER" \
+        && ${cu}/mv -fT -- "$TMP_MARKER" "$MARKER" || exit 1
+      trap - EXIT
+      exec 8<&-
+    }
+    # The seed unit only publishes the first marker; alerts stay with the check.
     if [ -z "$NEWEST" ]; then
+      publish_marker -d @1
+      [ "''${MARKER_ONLY:-0}" = 1 ] && exit 0
       fail_loud "soul-mirror STALE: NO archive in $DIR — never landed or wiped"; fi
+    publish_marker -r "$NEWEST"
+    [ "''${MARKER_ONLY:-0}" = 1 ] && exit 0
+
     NOW=$(${cu}/date +%s); MTIME=$(${cu}/stat -c %Y "$NEWEST")
     AGE_DAYS=$(( (NOW - MTIME) / 86400 ))
     echo "newest: $(${cu}/basename "$NEWEST") — age ''${AGE_DAYS}d (threshold ''${THRESHOLD_DAYS}d)"
@@ -225,6 +253,9 @@ in
       description = "Sancta soul-mirror puller (rpi5 → choir read-only rrsync endpoint)";
       after = [ "network-online.target" "tailscaled.service" ];
       wants = [ "network-online.target" "tailscaled.service" ];
+      # Refresh the archive-age marker as soon as a pull lands a new archive,
+      # rather than waiting for the next daily staleness run.
+      onSuccess = [ "soul-mirror-staleness.service" ];
       serviceConfig = {
         Type = "oneshot";
         User = "root";
@@ -257,14 +288,46 @@ in
 
     systemd.services.soul-mirror-staleness = {
       description = "Staleness dead-man's-switch for the choir↔rpi5 soul-mirror (receiver-owned)";
+      # A timer-started check queued during a pull waits for it, so it scans the
+      # vault after any new archive lands instead of merging with OnSuccess.
+      after = [ "soul-mirror-pull.service" ];
+      # A switch must not restart an in-flight check: a stale vault would
+      # then fail the switch. The timer and the pull's OnSuccess start it.
+      restartIfChanged = false;
       serviceConfig = {
         Type = "oneshot";
         ExecStart = stalenessScript;
         NoNewPrivileges = true;
         ProtectSystem = "strict";
-        ReadWritePaths = [ cfg.vaultDir ];
+        StateDirectory = "soul-mirror-staleness";
+        StateDirectoryMode = "0755";
+        # "-" keeps the check running if the vault directory itself is gone.
+        ReadWritePaths = [ "-${cfg.vaultDir}" ];
         PrivateTmp = true;
         RestrictAddressFamilies = [ "AF_INET" "AF_INET6" "AF_UNIX" ];
+        SystemCallFilter = [ "@system-service" ];
+      };
+    };
+
+    # Publish the first marker at activation so Vigil never sees it missing
+    # after a first deploy or fresh install. It only writes the marker and
+    # never fails for a stale archive; the daily check keeps the alerting.
+    systemd.services.soul-mirror-staleness-seed = {
+      description = "Publish the soul-mirror archive-age marker if it is missing";
+      wantedBy = [ "multi-user.target" ];
+      after = [ "soul-mirror-pull.service" ];
+      unitConfig.ConditionPathExists = "!/var/lib/soul-mirror-staleness/newest-archive";
+      environment.MARKER_ONLY = "1";
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = stalenessScript;
+        NoNewPrivileges = true;
+        ProtectSystem = "strict";
+        StateDirectory = "soul-mirror-staleness";
+        StateDirectoryMode = "0755";
+        ReadWritePaths = [ "-${cfg.vaultDir}" ];
+        PrivateTmp = true;
+        RestrictAddressFamilies = [ "AF_UNIX" ];
         SystemCallFilter = [ "@system-service" ];
       };
     };
