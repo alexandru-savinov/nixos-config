@@ -58,7 +58,8 @@ class UniFiSyslogTests(unittest.TestCase):
         self.assertEqual(collector.parse("<134>" + LINES[7])["raw"], "<134>" + LINES[7])
 
     def test_rfc3164_without_priority_requires_unifi_cef(self):
-        for raw, timestamp in ((LINES[10], "Dec  1 19:02:32"), (LINES[11], "Dec 12 19:04:15")):
+        for raw, timestamp in ((LINES[10], "Dec  1 19:02:32"), (LINES[11], "Dec 12 19:04:15"),
+                               (LINES[12], "Dec 01 19:02:32")):
             with self.subTest(timestamp=timestamp):
                 self.assertEqual(collector.parse(raw), {
                     "class": "unknown", "raw": raw,
@@ -75,7 +76,8 @@ class UniFiSyslogTests(unittest.TestCase):
 
     def test_rfc3164_without_priority_rejects_nonconforming_headers(self):
         cef = LINES[10][LINES[10].index("CEF:"):]
-        for header in ("Dec  1 1:002:03 h", "Dec 01 19:02:32 h",
+        for header in ("Dec  1 1:002:03 h", "Dec 00 19:02:32 h",
+                       "Dec 1 19:02:32 h", "Dec 001 19:02:32 h",
                        "Dec  1 19:02:32 h\x1b", "\ufeffDec  1 19:02:32 h",
                        "Dec 32 19:02:32 h", "Dec  1 24:00:00 h"):
             with self.subTest(header=header):

@@ -35,7 +35,7 @@ RFC3164 = re.compile(
 )
 RFC3164_WITHOUT_PRI = re.compile(
     r"^(?P<timestamp>(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) "
-    r"(?: [1-9]|[12][0-9]|3[01]) (?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]) "
+    r"(?:0[1-9]| [1-9]|[12][0-9]|3[01]) (?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]) "
     r"(?P<host>[!-~]{1,255}) (?=CEF:)",
 )
 CEF_FIELD = re.compile(r"(?:\\.|[^\\|])*\|")
