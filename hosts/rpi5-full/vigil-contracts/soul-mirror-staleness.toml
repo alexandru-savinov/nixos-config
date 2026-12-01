@@ -1,0 +1,14 @@
+[contract]
+nume = "soul-mirror-staleness"
+ce = "Soul mirror archive freshness"
+dimension = "timeliness"
+driver = "operational"
+verifica = "age"
+tinta = "unit:soul-mirror-staleness.service"
+picat_dupa = 2
+# The daily check has up to 30 minutes of jitter. A missed run ages out after 36 hours.
+prag = "36h"
+astept = { succes = true }
+
+[spune]
+nivel = "incident"

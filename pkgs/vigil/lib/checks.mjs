@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import net from 'node:net';
 import http from 'node:http';
 import https from 'node:https';
+import { uptime } from 'node:os';
 import { execFile } from 'node:child_process';
 import { Worker } from 'node:worker_threads';
 import { duration, validTime } from './common.mjs';
@@ -180,8 +181,18 @@ export async function check(c, options = {}) {
           if (!['active', 'inactive', 'failed', 'activating', 'deactivating', 'reloading', 'refreshing'].includes(properties.ActiveState)) return unreadable('unit-unreadable');
           return properties.ActiveState === 'active' ? green() : failed('unit-inactive');
         }
-        if (properties.Result !== 'success') return unreadable('unit-result');
-        return age(Date.parse(properties.ExecMainExitTimestamp), duration(c.prag), clock());
+        const requireSuccess = c.astept?.succes === true;
+        if (properties.Result !== 'success') {
+          return requireSuccess && properties.ActiveState === 'failed'
+            ? failed('unit-result') : unreadable('unit-result');
+        }
+        const limit = duration(c.prag);
+        // systemd can lose the last exit timestamp on reboot. Give the timer
+        // one freshness window to record a run before treating silence as failure.
+        if (requireSuccess && properties.ExecMainExitTimestamp === '' && (options.uptime || uptime)() * 1000 >= limit) {
+          return failed('age-unreadable');
+        }
+        return age(Date.parse(properties.ExecMainExitTimestamp), limit, clock());
       }
       case 'disk': {
         const stat = await read(() => io.statfs(c.tinta));

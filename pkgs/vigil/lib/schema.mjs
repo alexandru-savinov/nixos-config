@@ -76,6 +76,9 @@ export function validate(document) {
     if (hasValoare === hasDisponibil) fail();
     if (hasValoare && !text(c.astept.valoare)) fail();
     if (hasDisponibil && c.astept.disponibil !== true) fail();
+  } else if (c.verifica === 'age' && c.tinta.startsWith('unit:') && c.astept !== undefined) {
+    keys(c.astept, ['succes'], ['succes']);
+    if (c.astept.succes !== true) fail();
   } else if (c.astept !== undefined) fail();
   if ((tailnetAddress(host) || host.toLowerCase().startsWith('fd7a:115c:a1e0:')) && c.peer !== true) fail();
   if (c.verifica === 'age') {

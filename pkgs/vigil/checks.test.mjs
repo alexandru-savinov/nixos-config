@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import { check, command, matches, mounted, request } from './lib/checks.mjs';
+import { advance } from './lib/incident.mjs';
 
 const now = Date.parse('2026-09-20T12:00:00Z');
 const verdict = async (c, options) => (await check(c, options)).verdict;
@@ -142,6 +143,34 @@ test('systemd unknown unit and unsuccessful last run are unreadable', async () =
   assert.equal(await verdict(c, { now, command: run('LoadState=loaded\nResult=exit-code\nExecMainExitTimestamp=Sun 2026-09-20 11:00:00 UTC') }), 'NECITIT');
   assert.equal(await verdict(c, { now, command: run('LoadState=loaded\nResult=success\nExecMainExitTimestamp=Sun 2026-09-20 11:00:00 UTC') }), 'verde');
   assert.equal(await verdict(c, { now, command: run('LoadState=loaded\nResult=success\nExecMainExitTimestamp=') }), 'NECITIT');
+});
+
+test('required unit success opens incidents for failure or a missed run', async () => {
+  const c = { nume: 'fixture', verifica: 'age', tinta: 'unit:fixture.service', prag: '36h',
+    astept: { succes: true }, picat_dupa: 2, nivel: 'incident' };
+  const limitSeconds = 36 * 60 * 60;
+  const fresh = new Date(now - 24 * 60 * 60 * 1000).toUTCString();
+  const stale = new Date(now - limitSeconds * 1000).toUTCString();
+  const sample = (state, result, timestamp, uptime = limitSeconds) => check(c, {
+    now, uptime: () => uptime,
+    command: async () => ({ verdict: 'verde',
+      output: `LoadState=loaded\nActiveState=${state}\nResult=${result}\nExecMainExitTimestamp=${timestamp}\n` }),
+  });
+
+  assert.equal((await sample('inactive', 'success', fresh)).verdict, 'verde');
+  assert.equal((await sample('inactive', 'success', '', limitSeconds - 1)).verdict, 'NECITIT');
+  assert.equal((await sample('inactive', 'success', 'malformed')).verdict, 'NECITIT');
+  for (const [evidence, motiv] of [
+    [await sample('failed', 'exit-code', fresh), 'unit-result'],
+    [await sample('inactive', 'success', stale), 'age-stale'],
+    [await sample('inactive', 'success', ''), 'age-unreadable'],
+  ]) {
+    assert.deepEqual(evidence, { verdict: 'picat', motiv });
+    const first = advance(null, c, evidence.verdict, { now, gazda: 'fixture' });
+    assert.equal(first.events.length, 0);
+    const second = advance(first.state, c, evidence.verdict, { now: now + 300000, gazda: 'fixture' });
+    assert.deepEqual(second.events.map(event => [event.tranzitie, event.nivel]), [['open', 'incident']]);
+  }
 });
 
 test('mount matching uses a complete decoded mountpoint, never a substring', () => {

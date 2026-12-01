@@ -6,7 +6,7 @@ let
     services.vigil = {
       enable = true;
       contractsDirs = [ ../hosts/rpi5-full/vigil-contracts "/run/vigil-contracts" ];
-      expectedContracts = 9;
+      expectedContracts = 10;
       expectedRuntimeContracts = 3;
       listenAddress = "100.106.93.87";
       telegramEnvFile = "/run/agenix/telegram";
@@ -43,7 +43,7 @@ let
     user = config.users.users.vigil.isSystemUser && config.users.users.vigil.group == "vigil";
     no-journal-grant = config.users.users.vigil.extraGroups == [ ];
     package-installed = lib.any (package: (package.pname or "") == "vigil") config.environment.systemPackages;
-    public-runtime-count = lib.hasSuffix "--expect 12" service.serviceConfig.ExecStart;
+    public-runtime-count = lib.hasSuffix "--expect 13" service.serviceConfig.ExecStart;
     mandatory-public-build-gate = lib.hasInfix
       (builtins.unsafeDiscardStringContext "${config.system.build.vigilContracts}/1")
       service.serviceConfig.ExecStart;
@@ -72,8 +72,23 @@ let
     state-parent = builtins.elem "d /var/lib/vigil 0755 vigil vigil -" config.systemd.tmpfiles.rules;
     ack-permissions = builtins.elem "d /var/lib/vigil/ack 0775 vigil users -" config.systemd.tmpfiles.rules;
     public-dashboard-allowlist = builtins.fromJSON service.environment.VIGIL_PUBLIC_NAMES ==
-      [ "aspirator-robot" "aspirator-scripts" "channel" "choir-host" "choir-tick" "ha-alive" "ha-served" "soul-mirror-pull" "tailscaled" ]
+      [ "aspirator-robot" "aspirator-scripts" "channel" "choir-host" "choir-tick" "ha-alive" "ha-served" "soul-mirror-pull" "soul-mirror-staleness" "tailscaled" ]
       && tick.environment.VIGIL_PUBLIC_NAMES == service.environment.VIGIL_PUBLIC_NAMES;
+    rpi5-soul-mirror-staleness =
+      let
+        rpi5 = self.nixosConfigurations.rpi5-full.config;
+        contract = schema.parse ../hosts/rpi5-full/vigil-contracts/soul-mirror-staleness.toml;
+        vigil = rpi5.systemd.services.vigil;
+        endpoint = rpi5.services.gatus-tailscale.endpoints.rpi5-vigil-soul-mirror-staleness;
+      in
+      contract.nume == "soul-mirror-staleness"
+      && contract.tinta == "unit:soul-mirror-staleness.service"
+      && contract.verifica == "age" && contract.prag == "36h" && contract.picat_dupa == 2
+      && contract.nivel == "incident" && contract.astept.succes
+      && rpi5.systemd.services ? soul-mirror-staleness
+      && builtins.elem contract.nume (builtins.fromJSON vigil.environment.VIGIL_PUBLIC_NAMES)
+      && lib.hasSuffix "--expect 12" vigil.serviceConfig.ExecStart
+      && lib.hasSuffix "/checks/soul-mirror-staleness" endpoint.url;
     dashboard-endpoints =
       let
         endpoints = (import ../modules/services/vigil-gatus-endpoints.nix { inherit lib; }) {
