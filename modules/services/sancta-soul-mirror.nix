@@ -121,7 +121,7 @@ let
           )"
         '';
         # Excluded only where the Nix build sandbox refuses what the test
-        # needs, each recorded in CI:
+        # needs, each recorded in a failing build:
         # - chmod-option, chmod-setid, variety: the sandbox refuses set-id
         #   mode bits with EPERM (run 46514459607: chmod-option's
         #   os.chmod(..., 0o4700), variety's setuid fixture via os.chmod, and
@@ -131,6 +131,12 @@ let
         #   tests rsync's and Python's support, not the build filesystem
         #   (run 46507032148: chown-fake raises OSError 95 in xattr_set; the
         #   fifo test's fake-super upload exits 23 on the same error).
+        # - protected-regular: chowns a file to uid 5001 without a root
+        #   check. A sandbox whose user namespace leaves that uid unmapped
+        #   returns EINVAL, and the test only skips on PermissionError (the
+        #   sancta-choir host build of 426414c failed this way). Every other
+        #   test that chowns to a foreign uid skips unless root, or treats any
+        #   OSError as a skip (chown), so a non-root sandbox skips them.
         # variety-symlink-traversal compares this rsync against an older peer
         # (RSYNC_PEER). With no peer it compares the build with itself, and it
         # builds the same variety tree before reaching its own no-peer skip,
@@ -139,7 +145,7 @@ let
         # and the in-band pivot tests (each may still self-skip when its own
         # prerequisites are missing).
         preCheck = lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
-          export RSYNC_EXCLUDE=chmod-option,chmod-setid,chown-fake,fake-super-backup-fifo-regression,variety,variety-symlink-traversal
+          export RSYNC_EXCLUDE=chmod-option,chmod-setid,chown-fake,fake-super-backup-fifo-regression,protected-regular,variety,variety-symlink-traversal
         '' + lib.optionalString pkgs.stdenv.hostPlatform.isDarwin ''
           export RSYNC_EXCLUDE=chmod-setid,daemon-groupmap-wild
         '';
