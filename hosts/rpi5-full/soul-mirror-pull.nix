@@ -158,13 +158,21 @@ let
     # or one second past the epoch when the vault has none (Vigil treats 0 as
     # unreadable), so a wiped vault reads as stale.
     MARKER="$STATE_DIRECTORY/newest-archive"
+    # Both units publish under one lock, and the seed writes only while the
+    # marker is still absent, so it can never replace a newer check result.
     publish_marker() {
+      exec 8< "$STATE_DIRECTORY" && ${pkgs.util-linux}/bin/flock 8 || exit 1
+      if [ "''${MARKER_ONLY:-0}" = 1 ] && [ -e "$MARKER" ]; then
+        exec 8<&-
+        return 0
+      fi
       TMP_MARKER=$(${cu}/mktemp -- "$MARKER.XXXXXX") || exit 1
       trap '${cu}/rm -f -- "$TMP_MARKER"' EXIT
       ${cu}/chmod 0644 "$TMP_MARKER" \
         && ${cu}/touch "$@" "$TMP_MARKER" \
         && ${cu}/mv -fT -- "$TMP_MARKER" "$MARKER" || exit 1
       trap - EXIT
+      exec 8<&-
     }
     # The seed unit only publishes the first marker; alerts stay with the check.
     if [ -z "$NEWEST" ]; then
