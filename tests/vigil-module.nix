@@ -104,7 +104,14 @@ let
       && staleness.ReadWritePaths == [ "-/var/lib/soul-mirror" ]
       && lib.hasInfix ''/bin/mv -fT -- "$TMP_MARKER" "$MARKER"'' script
       && rpi5.systemd.services.soul-mirror-pull.onSuccess == [ "soul-mirror-staleness.service" ]
-      && builtins.elem "soul-mirror-pull.service" rpi5.systemd.services.soul-mirror-staleness.after;
+      && builtins.elem "soul-mirror-pull.service" rpi5.systemd.services.soul-mirror-staleness.after
+      && lib.hasInfix ''[ "''${MARKER_ONLY:-0}" = 1 ] && exit 0'' script
+      && (let seed = rpi5.systemd.services.soul-mirror-staleness-seed; in
+        seed.wantedBy == [ "multi-user.target" ]
+        && seed.unitConfig.ConditionPathExists == "!/var/lib/soul-mirror-staleness/newest-archive"
+        && seed.environment.MARKER_ONLY == "1"
+        && seed.serviceConfig.ExecStart == staleness.ExecStart
+        && seed.serviceConfig.StateDirectory == "soul-mirror-staleness");
     dashboard-endpoints =
       let
         endpoints = (import ../modules/services/vigil-gatus-endpoints.nix { inherit lib; }) {

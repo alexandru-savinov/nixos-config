@@ -166,10 +166,13 @@ let
         && ${cu}/mv -fT -- "$TMP_MARKER" "$MARKER" || exit 1
       trap - EXIT
     }
+    # The seed unit only publishes the first marker; alerts stay with the check.
     if [ -z "$NEWEST" ]; then
       publish_marker -d @1
+      [ "''${MARKER_ONLY:-0}" = 1 ] && exit 0
       fail_loud "soul-mirror STALE: NO archive in $DIR — never landed or wiped"; fi
     publish_marker -r "$NEWEST"
+    [ "''${MARKER_ONLY:-0}" = 1 ] && exit 0
 
     NOW=$(${cu}/date +%s); MTIME=$(${cu}/stat -c %Y "$NEWEST")
     AGE_DAYS=$(( (NOW - MTIME) / 86400 ))
@@ -291,6 +294,29 @@ in
         ReadWritePaths = [ "-${cfg.vaultDir}" ];
         PrivateTmp = true;
         RestrictAddressFamilies = [ "AF_INET" "AF_INET6" "AF_UNIX" ];
+        SystemCallFilter = [ "@system-service" ];
+      };
+    };
+
+    # Publish the first marker at activation so Vigil never sees it missing
+    # after a first deploy or fresh install. It only writes the marker and
+    # never fails for a stale archive; the daily check keeps the alerting.
+    systemd.services.soul-mirror-staleness-seed = {
+      description = "Publish the soul-mirror archive-age marker if it is missing";
+      wantedBy = [ "multi-user.target" ];
+      after = [ "soul-mirror-pull.service" ];
+      unitConfig.ConditionPathExists = "!/var/lib/soul-mirror-staleness/newest-archive";
+      environment.MARKER_ONLY = "1";
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = stalenessScript;
+        NoNewPrivileges = true;
+        ProtectSystem = "strict";
+        StateDirectory = "soul-mirror-staleness";
+        StateDirectoryMode = "0755";
+        ReadWritePaths = [ "-${cfg.vaultDir}" ];
+        PrivateTmp = true;
+        RestrictAddressFamilies = [ "AF_UNIX" ];
         SystemCallFilter = [ "@system-service" ];
       };
     };
