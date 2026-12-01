@@ -291,6 +291,9 @@ in
       # A timer-started check queued during a pull waits for it, so it scans the
       # vault after any new archive lands instead of merging with OnSuccess.
       after = [ "soul-mirror-pull.service" ];
+      # A switch must not restart an in-flight check: a stale vault would
+      # then fail the switch. The timer and the pull's OnSuccess start it.
+      restartIfChanged = false;
       serviceConfig = {
         Type = "oneshot";
         ExecStart = stalenessScript;

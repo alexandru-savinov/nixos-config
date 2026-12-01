@@ -107,6 +107,7 @@ let
       && builtins.elem "soul-mirror-pull.service" rpi5.systemd.services.soul-mirror-staleness.after
       && lib.hasInfix ''[ "''${MARKER_ONLY:-0}" = 1 ] && exit 0'' script
       && lib.hasInfix "/bin/flock 8" script
+      && rpi5.systemd.services.soul-mirror-staleness.restartIfChanged == false
       && lib.hasInfix ''if [ "''${MARKER_ONLY:-0}" = 1 ] && [ -e "$MARKER" ]; then'' script
       && (
         let seed = rpi5.systemd.services.soul-mirror-staleness-seed; in
