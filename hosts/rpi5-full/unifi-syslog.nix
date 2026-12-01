@@ -16,8 +16,9 @@ let
     (rule: "iptables -w -t mangle -C INPUT ${rule} 2>/dev/null || iptables -w -t mangle -I INPUT ${rule}")
     drops;
   firewall = config.networking.firewall;
-  deletesPortDrop = line: lib.hasInfix "-t mangle -D INPUT " line
-    && lib.hasInfix " --dport ${toString port} " "${line} ";
+  deletesPortDrop = line: builtins.match
+    ".*-t[[:blank:]]+mangle[[:blank:]]+(-D[[:blank:]]*|--delete[[:blank:]]+)INPUT([[:blank:]]+.*)?[[:blank:]]+--dport[[:blank:]]+${toString port}[[:blank:]].*"
+    "${line} " != null;
   opensPort = scope:
     let
       covers = range: range.from <= port && port <= range.to;
@@ -92,6 +93,8 @@ in
     bindsTo = [ "firewall.service" ];
     after = [ "firewall.service" ];
     socketConfig = {
+      # A failed firewall reload can leave the service active without both rules.
+      ExecStartPre = map (rule: "${firewall.package}/bin/iptables -w -t mangle -C INPUT ${rule}") drops;
       ListenDatagram = listen;
       # The address bind needs neither end0 nor the LAN address at socket start.
       # The firewall rules enforce ingress on end0.

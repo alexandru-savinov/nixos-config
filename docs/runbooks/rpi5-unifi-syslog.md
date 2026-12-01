@@ -6,9 +6,17 @@ listener before the filter table can accept a trusted interface. systemd
 passes the socket to a Python worker running as `unifi-syslog` in a private
 network namespace.
 
-The two `mangle INPUT` DROP rules stay installed through firewall reloads
-and stops, so the listener fails closed even if a reload fails. After removing
-the module, manually delete the rules with `iptables -t mangle -D` on rpi5.
+The socket refuses to start unless both `mangle INPUT` DROP rules are present.
+Once installed, the rules stay in place through firewall reloads and stops,
+so the listener fails closed even if a reload fails.
+
+When removing the module, stop the socket and receiver on rpi5.
+
+```sh
+sudo systemctl stop unifi-syslog.socket unifi-syslog.service
+```
+
+After confirming both units are stopped, manually delete the rules.
 
 ```sh
 sudo iptables -w -t mangle -D INPUT -p udp -d 192.168.1.37/32 --dport 5514 ! -i end0 -j DROP
@@ -43,8 +51,8 @@ relevant summaries in `soc/FINDINGS`.
 
 ## Owner step
 
-After deployment, in **UniFi Network → Settings**, use the console's
-**SIEM Server** or **Remote Syslog** settings. Enter `192.168.1.37` and port
+After deployment, go to **Integration → System Logging / SIEM → SIEM Server**
+in the UniFi Network console. Enter `192.168.1.37` and port
 `5514`, and use UDP if the interface offers a transport selector. Enable the
 available Security/Threats, Admin/System, Clients and Firewall categories.
 [UniFi System Logs and SIEM Integration](https://help.ui.com/hc/en-us/articles/33349041044119-UniFi-System-Logs-SIEM-Integration)

@@ -15,8 +15,9 @@ let
   withFirewall = overrides: (host.extendModules {
     modules = [{ networking.firewall = overrides; }];
   }).config;
-  deletesSyslogDrop = line: lib.hasInfix "mangle -D INPUT " line
-    && lib.hasInfix " --dport 5514 " "${line} ";
+  deletesSyslogDrop = line: builtins.match
+    ".*-t[[:blank:]]+mangle[[:blank:]]+(-D[[:blank:]]*|--delete[[:blank:]]+)INPUT([[:blank:]]+.*)?[[:blank:]]+--dport[[:blank:]]+5514[[:blank:]].*"
+    "${line} " != null;
   checks = {
     bind = socket.socketConfig.ListenDatagram == "192.168.1.37:5514"
       && !(socket.socketConfig ? ListenStream)
@@ -28,6 +29,10 @@ let
       && socket.bindsTo == [ "firewall.service" ]
       && socket.after == [ "firewall.service" ]
       && socket.wantedBy == [ "sockets.target" ];
+    checks-drops-before-bind = (socket.socketConfig.ExecStartPre or [ ]) == [
+      "${firewall.package}/bin/iptables -w -t mangle -C INPUT -p udp -d 192.168.1.37/32 --dport 5514 ! -i end0 -j DROP"
+      "${firewall.package}/bin/iptables -w -t mangle -C INPUT -p udp -d 192.168.1.37/32 --dport 5514 ! -s 192.168.1.1/32 -j DROP"
+    ];
     firewall = firewall.enable && firewall.backend == "iptables" && !guard cfg
       && lib.hasInfix "iptables -w -I nixos-fw -p udp -d 192.168.1.37/32 --dport 5514 -i end0 -s 192.168.1.1/32 -j nixos-fw-accept" firewall.extraCommands
       && lib.hasInfix "iptables -w -t mangle -I INPUT -p udp -d 192.168.1.37/32 --dport 5514 ! -i end0 -j DROP" firewall.extraCommands
@@ -40,6 +45,12 @@ let
     rejects-missing-rules = guard (withFirewall { extraCommands = lib.mkForce ""; });
     rejects-drop-removal = guard (withFirewall {
       extraStopCommands = "iptables -w -t mangle -D INPUT -p udp -d 192.168.1.37/32 --dport 5514 ! -i end0 -j DROP";
+    });
+    rejects-drop-removal-with-spacing = guard (withFirewall {
+      extraStopCommands = "iptables -w -t  mangle\t-D\t INPUT -p udp -d 192.168.1.37/32  --dport\t5514 ! -s 192.168.1.1/32 -j DROP";
+    });
+    rejects-long-form-drop-removal = guard (withFirewall {
+      extraStopCommands = "iptables -w -t mangle --delete INPUT -p udp -d 192.168.1.37/32 --dport 5514 ! -i end0 -j DROP";
     });
     rejects-inactive-firewall = guard (withFirewall { enable = false; });
     hardening = cfg.users.users.unifi-syslog.isSystemUser
