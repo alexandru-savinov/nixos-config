@@ -6,6 +6,15 @@ listener before the filter table can accept a trusted interface. systemd
 passes the socket to a Python worker running as `unifi-syslog` in a private
 network namespace.
 
+The two `mangle INPUT` DROP rules stay installed through firewall reloads
+and stops, so the listener fails closed even if a reload fails. After removing
+the module, manually delete the rules with `iptables -t mangle -D` on rpi5.
+
+```sh
+sudo iptables -w -t mangle -D INPUT -p udp -d 192.168.1.37/32 --dport 5514 ! -i end0 -j DROP
+sudo iptables -w -t mangle -D INPUT -p udp -d 192.168.1.37/32 --dport 5514 ! -s 192.168.1.1/32 -j DROP
+```
+
 UDP syslog is unauthenticated. A LAN host can forge well-formed lines with
 the gateway's source address, and those lines can count as traffic. A flood
 can crowd out legitimate messages. Corroborate significant reports in the

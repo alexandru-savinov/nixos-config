@@ -15,8 +15,9 @@ let
   rejectOtherSenders = map
     (rule: "iptables -w -t mangle -C INPUT ${rule} 2>/dev/null || iptables -w -t mangle -I INPUT ${rule}")
     drops;
-  removeDrops = map (rule: "iptables -w -t mangle -D INPUT ${rule} 2>/dev/null || true") drops;
   firewall = config.networking.firewall;
+  deletesPortDrop = line: lib.hasInfix "-t mangle -D INPUT " line
+    && lib.hasInfix " --dport ${toString port} " "${line} ";
   opensPort = scope:
     let
       covers = range: range.from <= port && port <= range.to;
@@ -69,13 +70,13 @@ in
     {
       assertion = !opensPort firewall && !lib.any opensPort (builtins.attrValues firewall.interfaces)
         && lib.all (rule: lib.hasInfix rule firewall.extraCommands) ([ accept ] ++ rejectOtherSenders)
-        && lib.all (rule: lib.hasInfix rule firewall.extraStopCommands) removeDrops;
-      message = "unifi-syslog requires its source/interface firewall rules and forbids generic openings of port 5514.";
+        && !lib.any deletesPortDrop (lib.splitString "\n" firewall.extraStopCommands);
+      message = "unifi-syslog requires its source/interface firewall rules, forbids deleting its DROP rules on firewall stop, and forbids generic openings of port 5514.";
     }
   ];
 
   networking.firewall.extraCommands = lib.concatLines (rejectOtherSenders ++ [ accept ]);
-  networking.firewall.extraStopCommands = lib.concatLines removeDrops;
+  # Keep the DROP rules installed so firewall reloads and stops fail closed.
   # mangle INPUT runs before filter INPUT, including Tailscale's trusted
   # interface and input rules. It leaves forwarded traffic alone.
 

@@ -15,6 +15,8 @@ let
   withFirewall = overrides: (host.extendModules {
     modules = [{ networking.firewall = overrides; }];
   }).config;
+  deletesSyslogDrop = line: lib.hasInfix "mangle -D INPUT " line
+    && lib.hasInfix " --dport 5514 " "${line} ";
   checks = {
     bind = socket.socketConfig.ListenDatagram == "192.168.1.37:5514"
       && !(socket.socketConfig ? ListenStream)
@@ -29,12 +31,16 @@ let
     firewall = firewall.enable && firewall.backend == "iptables" && !guard cfg
       && lib.hasInfix "iptables -w -I nixos-fw -p udp -d 192.168.1.37/32 --dport 5514 -i end0 -s 192.168.1.1/32 -j nixos-fw-accept" firewall.extraCommands
       && lib.hasInfix "iptables -w -t mangle -I INPUT -p udp -d 192.168.1.37/32 --dport 5514 ! -i end0 -j DROP" firewall.extraCommands
-      && lib.hasInfix "iptables -w -t mangle -I INPUT -p udp -d 192.168.1.37/32 --dport 5514 ! -s 192.168.1.1/32 -j DROP" firewall.extraCommands;
+      && lib.hasInfix "iptables -w -t mangle -I INPUT -p udp -d 192.168.1.37/32 --dport 5514 ! -s 192.168.1.1/32 -j DROP" firewall.extraCommands
+      && !lib.any deletesSyslogDrop (lib.splitString "\n" firewall.extraStopCommands);
     rejects-public-port = guard (withFirewall { allowedUDPPorts = [ 5514 ]; });
     rejects-interface-range = guard (withFirewall {
       interfaces.tailscale0.allowedUDPPortRanges = [{ from = 5513; to = 5515; }];
     });
     rejects-missing-rules = guard (withFirewall { extraCommands = lib.mkForce ""; });
+    rejects-drop-removal = guard (withFirewall {
+      extraStopCommands = "iptables -w -t mangle -D INPUT -p udp -d 192.168.1.37/32 --dport 5514 ! -i end0 -j DROP";
+    });
     rejects-inactive-firewall = guard (withFirewall { enable = false; });
     hardening = cfg.users.users.unifi-syslog.isSystemUser
       && cfg.users.users.unifi-syslog.extraGroups == [ ]
