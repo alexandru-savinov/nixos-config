@@ -99,7 +99,8 @@ let
       && lib.hasInfix ''MARKER="$STATE_DIRECTORY/newest-archive"'' script
       && lib.hasInfix ''/bin/chmod 0644 "$TMP_MARKER"'' script
       && lib.hasInfix ''/bin/touch -r "$NEWEST" "$TMP_MARKER"'' script
-      && lib.hasInfix ''/bin/mv -fT -- "$TMP_MARKER" "$MARKER"'' script;
+      && lib.hasInfix ''/bin/mv -fT -- "$TMP_MARKER" "$MARKER"'' script
+      && rpi5.systemd.services.soul-mirror-pull.onSuccess == [ "soul-mirror-staleness.service" ];
     dashboard-endpoints =
       let
         endpoints = (import ../modules/services/vigil-gatus-endpoints.nix { inherit lib; }) {

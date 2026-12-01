@@ -235,6 +235,9 @@ in
       description = "Sancta soul-mirror puller (rpi5 → choir read-only rrsync endpoint)";
       after = [ "network-online.target" "tailscaled.service" ];
       wants = [ "network-online.target" "tailscaled.service" ];
+      # Refresh the archive-age marker as soon as a pull lands a new archive,
+      # rather than waiting for the next daily staleness run.
+      onSuccess = [ "soul-mirror-staleness.service" ];
       serviceConfig = {
         Type = "oneshot";
         User = "root";
