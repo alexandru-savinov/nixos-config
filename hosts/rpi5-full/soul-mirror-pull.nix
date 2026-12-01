@@ -270,6 +270,9 @@ in
 
     systemd.services.soul-mirror-staleness = {
       description = "Staleness dead-man's-switch for the choir↔rpi5 soul-mirror (receiver-owned)";
+      # A timer-started check queued during a pull waits for it, so it scans the
+      # vault after any new archive lands instead of merging with OnSuccess.
+      after = [ "soul-mirror-pull.service" ];
       serviceConfig = {
         Type = "oneshot";
         ExecStart = stalenessScript;
