@@ -10,6 +10,7 @@ fi
 vault=$(mktemp -d)
 trap 'rm -rf -- "$vault"' EXIT
 stale=sancta-soul-2026-11-08.tar.gz.age.tmp
+fresh=sancta-soul-2026-11-09.tar.gz.age.tmp
 first=sancta-soul-2026-11-15.tar.gz.age
 second=sancta-soul-2026-11-22.tar.gz.age
 other=sancta-soul-2026-11-15.tar.gz.age.bak
@@ -18,6 +19,7 @@ link=sancta-soul-2026-11-29.tar.gz.age.tmp
 subdir=sancta-soul-2026-11-01.tar.gz.age.tmp
 
 printf partial > "$vault/$stale"
+printf in-progress > "$vault/$fresh"
 printf first > "$vault/$first"
 printf second > "$vault/$second"
 printf other > "$vault/$other"
@@ -25,6 +27,9 @@ printf wrong_date > "$vault/$wrong_date"
 ln -s "$first" "$vault/$link"
 mkdir "$vault/$subdir"
 printf nested > "$vault/$subdir/$stale"
+touch -h -d '2 days ago' -- "$vault/$stale" "$vault/$first" "$vault/$second" \
+  "$vault/$other" "$vault/$wrong_date" "$vault/$link" "$vault/$subdir" \
+  "$vault/$subdir/$stale"
 
 fail() {
   printf 'FAIL: %s\n' "$*" >&2
@@ -39,6 +44,7 @@ assert_content() {
 log=$("$@" "$vault")
 [[ ! -e "$vault/$stale" && ! -L "$vault/$stale" ]] ||
   fail "stale regular tmp survived: $stale"
+assert_content "$fresh" in-progress
 assert_content "$first" first
 assert_content "$second" second
 assert_content "$other" other

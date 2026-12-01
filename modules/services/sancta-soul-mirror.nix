@@ -220,9 +220,9 @@ let
       --dereference --ignore-failed-read \
       ${excludeArgs} \
       -C ${escapeShellArg cfg.soulRoot} \
-      -cf - ${includeArgs} \
-      | ${gzip}/bin/gzip \
-      | ${age}/bin/age ${recipientFlags} -o "$TMP"
+      -cf - ${includeArgs} 9<&- \
+      | ${gzip}/bin/gzip 9<&- \
+      | ${age}/bin/age ${recipientFlags} -o "$TMP" 9<&-
 
     ${cu}/chmod 600 "$TMP"
     [ -s "$TMP" ] || { echo "ERROR: empty archive — aborting (leaving prior good $OUT untouched)" >&2; exit 1; }

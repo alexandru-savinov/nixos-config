@@ -13,10 +13,17 @@ if [[ -L "$vault" || ! -d "$vault" ]]; then
   exit 1
 fi
 
-# A direct-child glob limits the sweep to the vault's top level.
+# Only sancta and root can change entries in the mode-0700 vault. They can
+# already overwrite or delete archives directly. If a symlink is swapped in,
+# rm unlinks the symlink itself and leaves its target untouched.
+# Keep matching files with an mtime less than 24 hours old for active copies.
+cutoff=$(date -d '24 hours ago' +%s)
 for tmp in "$vault"/sancta-soul-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].tar.gz.age.tmp; do
   [[ ! -L "$tmp" && -f "$tmp" ]] || continue
-  size=$(stat -c %s -- "$tmp")
+  metadata=$(stat -c '%Y %s' -- "$tmp")
+  read -r mtime size <<< "$metadata"
+  # Require a strictly older second because stat rounds down to whole seconds.
+  (( mtime < cutoff )) || continue
   rm -- "$tmp"
   printf 'Removed stale soul-mirror tmp: %s (%s bytes)\n' "${tmp##*/}" "$size"
 done
