@@ -1,10 +1,10 @@
 # UniFi syslog on rpi5-full
 
-The receiver accepts UDP syslog at `192.168.1.37:5514` from `192.168.1.1` on
-`end0`. The host's iptables rules drop other traffic to that listener before
-the filter table can accept a trusted interface. systemd owns the socket and
-passes it to a Python worker running as `unifi-syslog` in a private network
-namespace.
+The systemd socket binds UDP `192.168.1.37:5514`. The host's iptables rules
+allow syslog only from `192.168.1.1` on `end0` and drop other traffic to the
+listener before the filter table can accept a trusted interface. systemd
+passes the socket to a Python worker running as `unifi-syslog` in a private
+network namespace.
 
 UDP syslog is unauthenticated. A LAN host can forge well-formed lines with
 the gateway's source address, and those lines can count as traffic. A flood

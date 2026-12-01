@@ -18,9 +18,11 @@ let
   checks = {
     bind = socket.socketConfig.ListenDatagram == "192.168.1.37:5514"
       && !(socket.socketConfig ? ListenStream)
-      && socket.socketConfig.BindToDevice == "end0"
+      && !(socket.socketConfig ? BindToDevice)
+      && socket.socketConfig.FreeBind == true
       && socket.socketConfig.IPAddressDeny == "any"
       && socket.socketConfig.IPAddressAllow == "192.168.1.1/32"
+      && !lib.any (lib.hasPrefix "sys-subsystem-net-devices-") (socket.bindsTo ++ socket.after)
       && socket.bindsTo == [ "firewall.service" ]
       && socket.after == [ "firewall.service" ]
       && socket.wantedBy == [ "sockets.target" ];

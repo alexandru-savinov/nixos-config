@@ -92,8 +92,9 @@ in
     after = [ "firewall.service" ];
     socketConfig = {
       ListenDatagram = listen;
-      BindToDevice = device;
-      FreeBind = true; # end0 can exist before DHCP assigns the LAN address.
+      # The address bind needs neither end0 nor the LAN address at socket start.
+      # The firewall rules enforce ingress on end0.
+      FreeBind = true;
       Accept = false;
       IPAddressDeny = "any";
       IPAddressAllow = "${sender}/32";
