@@ -3152,7 +3152,7 @@ let
         rpi5 = self.nixosConfigurations.rpi5-full;
         svc = rpi5.config.systemd.services.soul-mirror-pull;
         script = svc.serviceConfig.ExecStart.drvAttrs.text;
-        probe = builtins.unsafeDiscardStringContext ''${rpi5.config.services.tailscale.package}/bin/tailscale ping --c 1 --timeout 5s --until-direct=false "$REMOTE_HOST"'';
+        probe = builtins.unsafeDiscardStringContext ''${rpi5.pkgs.coreutils}/bin/timeout -k 1s 8s ${rpi5.config.services.tailscale.package}/bin/tailscale ping --c 1 --timeout 5s --until-direct=false "$REMOTE_HOST"'';
       in
       if builtins.elem "tailscaled.service" svc.after
         && builtins.elem "tailscaled.service" svc.wants

@@ -81,9 +81,10 @@ let
     fi
 
     # The persistent timer can fire at boot before tailscaled can reach choir.
-    # Accept a relayed reply and avoid opening a connection to sshd.
+    # Accept a relayed reply and avoid opening a connection to sshd. The outer
+    # timeout bounds a tailscaled that accepts the request and then stalls.
     for ((attempt = 1; ; attempt++)); do
-      if ${config.services.tailscale.package}/bin/tailscale ping --c 1 --timeout 5s --until-direct=false "$REMOTE_HOST" >/dev/null 2>&1; then
+      if ${cu}/timeout -k 1s 8s ${config.services.tailscale.package}/bin/tailscale ping --c 1 --timeout 5s --until-direct=false "$REMOTE_HOST" >/dev/null 2>&1; then
         break
       fi
       if (( attempt == 30 )); then
