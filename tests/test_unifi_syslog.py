@@ -57,6 +57,22 @@ class UniFiSyslogTests(unittest.TestCase):
         self.assertEqual(events[8]["syslog"]["app"], "ips")
         self.assertEqual(collector.parse("<134>" + LINES[7])["raw"], "<134>" + LINES[7])
 
+    def test_rfc3164_without_priority_requires_unifi_cef(self):
+        for raw, timestamp in ((LINES[10], "Dec  1 19:02:32"), (LINES[11], "Dec 12 19:04:15")):
+            with self.subTest(timestamp=timestamp):
+                self.assertEqual(collector.parse(raw), {
+                    "class": "unknown", "raw": raw,
+                    "syslog": {"format": "rfc3164", "timestamp": timestamp, "host": "unifi-example-gw1"},
+                })
+
+        cef = LINES[10][LINES[10].index("CEF:"):]
+        for raw in ("Dec  1 19:02:32 gw-example-01 sshd[1]: hello",
+                    "Dec  1 19:02:32 gw-example-01 " + cef.replace("|Ubiquiti|", "|Example Vendor|", 1),
+                    "Feb 30 19:02:32 gw-example-01 " + cef,
+                    "Dec  1 19:02:32 gw-example-01 CEF:0|Ubiquiti|UniFi Network|"):
+            with self.subTest(raw=raw):
+                self.assertIsNone(collector.parse(raw))
+
     def test_rfc5424_accepts_omitted_message(self):
         header = "<134>1 2026-01-01T00:00:00Z gateway.example unifi - - "
         for data in ("-", "[fixture@32473]",
@@ -259,6 +275,12 @@ class UniFiSyslogTests(unittest.TestCase):
                     self.assertEqual([e["raw"] for e in events], [LINES[1], LINES[5], LINES[7]])
                     for file in (root / "events.jsonl", root / "stats.json"):
                         self.assertEqual(file.stat().st_mode & 0o777, 0o600)
+
+                    allowed.sendto((LINES[10] + "\n").encode(), address)
+                    wait_for_stats(root, process, lambda stats: stats["lines"] == 4)
+                    event = json.loads((root / "events.jsonl").read_text().splitlines()[-1])
+                    self.assertEqual(event["raw"], LINES[10])
+                    self.assertEqual(event["syslog"]["format"], "rfc3164")
                 finally:
                     if process.poll() is None:
                         process.terminate()

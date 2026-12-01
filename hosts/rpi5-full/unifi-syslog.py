@@ -60,29 +60,32 @@ def rfc5424_message(tail):
 def syslog(raw):
     body = raw.removeprefix("\ufeff")
     pri = PRI.match(body)
-    if pri is None:
-        return {}, body
-    priority = int(pri[1])
-    if priority > 191:
-        return {}, raw
-    body = body[pri.end():]
+    fields = {}
+    if pri is not None:
+        priority = int(pri[1])
+        if priority > 191:
+            return {}, raw
+        body = body[pri.end():]
+        fields["priority"] = priority
     if body.startswith("CEF:"):
-        return {"priority": priority}, body
+        return fields, body
     try:
-        if header := RFC5424.match(body):
+        if pri is not None and (header := RFC5424.match(body)):
             timestamp = header["timestamp"]
             if timestamp != "-":
                 if not ISO_TIME.fullmatch(timestamp):
                     return {}, raw
                 datetime.fromisoformat(timestamp)
             message = rfc5424_message(body[header.end():])
-            return {"priority": priority, "format": "rfc5424", **header.groupdict()}, message
+            return {**fields, "format": "rfc5424", **header.groupdict()}, message
         if header := RFC3164.fullmatch(body):
+            if pri is None and not header[3].startswith("CEF:"):
+                return {}, body
             month, day, time_of_day = header["timestamp"].split()
             hour, minute, second = map(int, time_of_day.split(":"))
             datetime(2000, MONTHS.index(month) + 1, int(day), hour, minute, second)
             body = header[3]
-            fields = {"priority": priority, "format": "rfc3164", **header.groupdict()}
+            fields.update(format="rfc3164", **header.groupdict())
             tag = None if body.startswith("CEF:") else re.match(r"^([\w./-]+)(?:\[[0-9]+\])?:(?:\s+|$)", body)
             if tag:
                 fields["app"] = tag[1]
@@ -90,7 +93,7 @@ def syslog(raw):
             return fields, body.removeprefix("\ufeff")
     except ValueError:
         pass
-    return {}, raw
+    return {}, body if pri is None else raw
 
 
 def cef_duplicate_fields(body):
