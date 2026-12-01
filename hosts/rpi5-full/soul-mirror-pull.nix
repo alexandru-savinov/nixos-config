@@ -152,17 +152,21 @@ let
       fi
       exit 1
     }
-    if [ -z "$NEWEST" ]; then
-      fail_loud "soul-mirror STALE: NO archive in $DIR — never landed or wiped"; fi
-
-    # Publish only after the marker carries the archive's mtime.
+    # Vigil watches this marker's age. It carries the newest archive's mtime,
+    # or the epoch when the vault has none, so a wiped vault reads as stale.
     MARKER="$STATE_DIRECTORY/newest-archive"
-    TMP_MARKER=$(${cu}/mktemp -- "$MARKER.XXXXXX") || exit 1
-    trap '${cu}/rm -f -- "$TMP_MARKER"' EXIT
-    ${cu}/chmod 0644 "$TMP_MARKER" \
-      && ${cu}/touch -r "$NEWEST" "$TMP_MARKER" \
-      && ${cu}/mv -fT -- "$TMP_MARKER" "$MARKER" || exit 1
-    trap - EXIT
+    publish_marker() {
+      TMP_MARKER=$(${cu}/mktemp -- "$MARKER.XXXXXX") || exit 1
+      trap '${cu}/rm -f -- "$TMP_MARKER"' EXIT
+      ${cu}/chmod 0644 "$TMP_MARKER" \
+        && ${cu}/touch "$@" "$TMP_MARKER" \
+        && ${cu}/mv -fT -- "$TMP_MARKER" "$MARKER" || exit 1
+      trap - EXIT
+    }
+    if [ -z "$NEWEST" ]; then
+      publish_marker -d @0
+      fail_loud "soul-mirror STALE: NO archive in $DIR — never landed or wiped"; fi
+    publish_marker -r "$NEWEST"
 
     NOW=$(${cu}/date +%s); MTIME=$(${cu}/stat -c %Y "$NEWEST")
     AGE_DAYS=$(( (NOW - MTIME) / 86400 ))
