@@ -229,6 +229,10 @@ let
   # ── Test definitions ──────────────────────────────────────────────
 
   tests = {
+    unifi-syslog = import ./unifi-syslog-module.nix {
+      inherit self;
+      lib = nixpkgs.lib;
+    };
     vigil-module = import ./vigil-module.nix {
       inherit evalConfig shouldFail self;
       lib = nixpkgs.lib;

@@ -1,0 +1,10 @@
+<134>Nov 29 12:00:00 gateway.example CEF:0|Ubiquiti|UniFi Network|0.0.0|9001|Threat Detected \| Blocked|4|UNIFIcategory=Security src=203.0.113.3 msg=synthetic x\=y detail
+<134>1 2026-01-01T00:00:00Z gateway.example unifi - - [fixture@32473 note="literal \] bracket"] CEF:0|Ubiquiti|UniFi Network|0.0.0|544|Admin Accessed UniFi Network|1|UNIFIcategory=System UNIFIsubCategory=Admin UNIFIadmin=Sample Operator src=203.0.113.4 msg=Synthetic sign-in
+CEF:0|Ubiquiti|UniFi Network|0.0.0|9002|Admin Login Failed|3|UNIFIcategory=System UNIFIsubCategory=Admin src=192.0.2.4 msg=Synthetic failed sign-in
+CEF:0|Ubiquiti|UniFi Network|0.0.0|9003|Admin Made Config Changes|2|UNIFIcategory=System UNIFIsubCategory=Admin msg=Synthetic settings update
+CEF:0|Ubiquiti|UniFi Network|0.0.0|9004|New Client Connected|2|UNIFIcategory=Monitoring UNIFIclientHostname=fixture-only.example
+CEF:0|Ubiquiti|UniFi Network|0.0.0|9005|Blocked by Firewall|3|UNIFIcategory=Security UNIFIsubCategory=Firewall src=198.51.100.5
+synthetic garbage
+CEF:0|Ubiquiti|UniFi Network|0.0.0|9006|WiFi Client Connected|2|UNIFIcategory=Monitoring msg=This is not a new client
+<131>Nov  9 12:00:00 gateway.example ips[1]: IPS alert severity=high
+<134>1 2026-01-01T00:00:00Z gateway.example unifi - - - admin logged in from 2001:db8::4
