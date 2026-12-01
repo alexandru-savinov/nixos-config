@@ -73,6 +73,16 @@ class UniFiSyslogTests(unittest.TestCase):
             with self.subTest(raw=raw):
                 self.assertIsNone(collector.parse(raw))
 
+    def test_rfc3164_without_priority_rejects_nonconforming_headers(self):
+        cef = LINES[10][LINES[10].index("CEF:"):]
+        for header in ("Dec  1 1:002:03 h", "Dec 01 19:02:32 h",
+                       "Dec  1 19:02:32 h\x1b", "\ufeffDec  1 19:02:32 h",
+                       "Dec 32 19:02:32 h", "Dec  1 24:00:00 h"):
+            with self.subTest(header=header):
+                raw = f"{header} {cef}"
+                self.assertEqual(collector.syslog(raw), ({}, raw.removeprefix("\ufeff")))
+                self.assertIsNone(collector.parse(raw))
+
     def test_rfc5424_accepts_omitted_message(self):
         header = "<134>1 2026-01-01T00:00:00Z gateway.example unifi - - "
         for data in ("-", "[fixture@32473]",
