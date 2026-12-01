@@ -126,8 +126,6 @@ let
     && ((expectation ? valoare) != (expectation ? disponibil))
     && (!(expectation ? valoare) || text expectation.valoare)
     && (!(expectation ? disponibil) || expectation.disponibil == true)
-    else if kind == "age" && c ? astept then matches "unit:[a-zA-Z0-9@_.:-]+\\.service" target
-    && keys expectation [ "succes" ] [ "succes" ] && expectation.succes == true
     else !(c ? astept))
     && (if kind == "age" then (absolute target || matches "unit:[a-zA-Z0-9@_.:-]+\\.service" target) && duration (c.prag or null)
     else if kind == "disk" then absolute target && integer (c.prag or null) 1 100 else !(c ? prag))

@@ -155,21 +155,6 @@
     "accept": true
   },
   {
-    "name": "unit-age-require-success",
-    "source": "[contract]\nnume=\"fixture\"\nce=\"Fixture\"\nverifica=\"age\"\ntinta=\"unit:fixture.service\"\npicat_dupa=2\nprag=\"36h\"\nastept = { succes = true }\n[spune]\nnivel=\"incident\"\n",
-    "accept": true
-  },
-  {
-    "name": "unit-age-require-success-false",
-    "source": "[contract]\nnume=\"fixture\"\nce=\"Fixture\"\nverifica=\"age\"\ntinta=\"unit:fixture.service\"\npicat_dupa=2\nprag=\"36h\"\nastept = { succes = false }\n[spune]\nnivel=\"incident\"\n",
-    "accept": false
-  },
-  {
-    "name": "file-age-require-success",
-    "source": "[contract]\nnume=\"fixture\"\nce=\"Fixture\"\nverifica=\"age\"\ntinta=\"/fixture\"\npicat_dupa=2\nprag=\"36h\"\nastept = { succes = true }\n[spune]\nnivel=\"incident\"\n",
-    "accept": false
-  },
-  {
     "name": "file-age",
     "source": "[contract]\nnume=\"fixture\"\nce=\"Fixture\"\nverifica=\"age\"\ntinta=\"/fixture\"\npicat_dupa=2\nprag=\"15m\"\n[spune]\nnivel=\"nota\"\n",
     "accept": true

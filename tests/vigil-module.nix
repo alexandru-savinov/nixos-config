@@ -82,13 +82,24 @@ let
         endpoint = rpi5.services.gatus-tailscale.endpoints.rpi5-vigil-soul-mirror-staleness;
       in
       contract.nume == "soul-mirror-staleness"
-      && contract.tinta == "unit:soul-mirror-staleness.service"
-      && contract.verifica == "age" && contract.prag == "36h" && contract.picat_dupa == 2
-      && contract.nivel == "incident" && contract.astept.succes
-      && rpi5.systemd.services ? soul-mirror-staleness
+      && contract.tinta == "/var/lib/soul-mirror-staleness/newest-archive"
+      && contract.verifica == "age" && contract.prag == "8d" && contract.picat_dupa == 2
+      && contract.nivel == "incident"
       && builtins.elem contract.nume (builtins.fromJSON vigil.environment.VIGIL_PUBLIC_NAMES)
       && lib.hasSuffix "--expect 12" vigil.serviceConfig.ExecStart
       && lib.hasSuffix "/checks/soul-mirror-staleness" endpoint.url;
+    rpi5-soul-mirror-staleness-marker =
+      let
+        rpi5 = self.nixosConfigurations.rpi5-full.config;
+        staleness = rpi5.systemd.services.soul-mirror-staleness.serviceConfig;
+        script = staleness.ExecStart.drvAttrs.text;
+      in
+      staleness.StateDirectory == "soul-mirror-staleness"
+      && staleness.StateDirectoryMode == "0755"
+      && lib.hasInfix ''MARKER="$STATE_DIRECTORY/newest-archive"'' script
+      && lib.hasInfix ''/bin/chmod 0644 "$TMP_MARKER"'' script
+      && lib.hasInfix ''/bin/touch -r "$NEWEST" "$TMP_MARKER"'' script
+      && lib.hasInfix ''/bin/mv -fT -- "$TMP_MARKER" "$MARKER"'' script;
     dashboard-endpoints =
       let
         endpoints = (import ../modules/services/vigil-gatus-endpoints.nix { inherit lib; }) {
