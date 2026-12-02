@@ -5,8 +5,16 @@
 # eth0 address in both (rendered twice), the same default gateway twice,
 # nameserver lists that merged with duplicates, and a localCommands
 # `ip route add` that repeated what ipv4.routes already declares.
-{ lib, ... }:
+{ config, lib, ... }:
 
+let
+  fw = config.networking.firewall;
+  privateInterfaces = [ "lo" "tailscale0" ];
+  publicRules = [ fw ] ++ builtins.attrValues (builtins.removeAttrs fw.interfaces privateInterfaces);
+  allowsTcpPort = port: rules:
+    builtins.elem port rules.allowedTCPPorts
+    || lib.any (range: range.from <= port && port <= range.to) rules.allowedTCPPortRanges;
+in
 {
   # Allow unfree packages
   nixpkgs.config.allowUnfree = true;
@@ -56,8 +64,16 @@
     ];
 
     firewall.enable = true;
-    firewall.allowedTCPPorts = [ 22 ];
   };
+
+  assertions = map
+    (port: {
+      assertion = fw.enable
+        && lib.all (iface: builtins.elem iface privateInterfaces) fw.trustedInterfaces
+        && !(lib.any (allowsTcpPort port) publicRules);
+      message = "sancta-choir firewall must be enabled, trust only lo and tailscale0, and exclude TCP ${toString port} from the global and other interfaces' TCP allowlists. This assertion covers structured firewall options only.";
+    })
+    [ 22 2222 ];
 
   # MAC address binding
   services.udev.extraRules = ''
@@ -67,6 +83,7 @@
   # SSH
   services.openssh = {
     enable = true;
+    openFirewall = false; # The OpenSSH module otherwise adds TCP 22 to the public allowlist.
     settings = {
       # Root never logs in over OpenSSH (any port); see ssh-admin.nix.
       PermitRootLogin = "no";
