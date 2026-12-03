@@ -2,11 +2,22 @@
 
 The relay ships disabled. Before enabling it with a key, verify that the effective Tailscale SSH policy excludes `errorflow-alert` on choir, including group and wildcard rules. Record the check with `services.errorflow-alert.tailscaleSshAclChecked = true`.
 
-Use tailnet TCP **2223** for the relay account. The dedicated `errorflow-alert-sshd.service` admits only the relay account and its key is restricted to the configured Mac tailnet addresses. Its cgroup allows 32 tasks and 128 MiB. The owner continues to use TCP **2222**. Keep 2223 out of public firewall rules.
+Use tailnet TCP **2223** for the relay account. The dedicated `errorflow-alert-sshd.service` admits only the relay account and its key is restricted to the configured Mac tailnet addresses. Its cgroup allows 32 tasks and 128 MiB with no swap. The owner continues to use TCP **2222**. Keep 2223 out of public firewall rules.
+
+## Owner activation
+
+1. Restrict access to choir's TCP 2223 in the effective tailnet ACL to the Mac. Check broader grants for overlapping access. Any peer that can reach the port can occupy pre-authentication slots before the key's `from=` restriction applies.
+2. On choir, check `ip -br address show dev tailscale0` for both a tailnet IPv4 address (`100.64.0.0/10`) and a tailnet IPv6 address (`fd7a:115c:a1e0::/48`). The listener needs both to start.
+3. After the first switch, run `systemctl show errorflow-alert-sshd.service -p TasksMax -p MemoryMax` on choir. Expect `TasksMax=32` and `MemoryMax=134217728` (128 MiB). Run `ss -Hltn 'sport = :2223'` and confirm exactly four listeners on `127.0.0.1`, `::1`, and the two choir tailnet addresses.
+4. From a non-tailnet host, verify that a TCP connection to choir on 2223 fails. From the Mac, offer only the relay key to `errorflow-alert` on 2222 with `IdentitiesOnly=yes` and the pinned host key for 2222. Confirm that SSH reaches authentication and returns `Permission denied (publickey)`.
+
+Local processes can still occupy pre-authentication slots through the two loopback listeners used by the VM tests. The sender and overflow units' `After=time-sync.target` ordering waits for a synchronized clock only when `systemd-time-wait-sync.service` is enabled.
 
 ## Mac client before activation
 
 Update the Mac client to use port 2223, pin the verified choir Ed25519 host key under `[<choir-tailnet-address>]:2223`, and set a hard timeout of **18 seconds per SSH attempt**. Choir's submitter keeps its **12-second socket deadline**, so the client needs time for SSH connection setup and authentication as well. The Mac client change is outside this repository.
+
+Before activation, verify that persistent SSH exit `255` appears as a relay failure in the Mac digest. Stopping the firewall stops the relay listener. After starting the firewall again, run `sudo systemctl start errorflow-alert-sshd.service` on choir and verify the relay probe from the Mac.
 
 `I-relay-probe tool relay:probe` checks local readiness without consuming quota or calling Telegram. Exit `75` defers the request before admission. Exit `4` means an attempt may have been reserved or delivered. Retry that outcome at most once using the same ID. An unconfirmed overflow summary is eligible for one retry after one hour, subject to both quota windows. Every attempt spends quota. After the retry, the next summary is eligible 24 hours after that retry's reservation.
 

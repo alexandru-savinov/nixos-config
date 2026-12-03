@@ -10,7 +10,8 @@ let
   sshdExec = "${sshd} -D -e -f /etc/${sshdConfigFile}";
   sshdUnit = config.systemd.services.errorflow-alert-sshd;
   sshdTasksMax = 32;
-  sshdMemoryMax = "128M";
+  sshdMemoryMiB = 128;
+  sshdMemoryMax = "${toString sshdMemoryMiB}M";
   sshdText = config.systemd.units."errorflow-alert-sshd.service".text;
   limits = [ "MemoryMax=${sshdMemoryMax}" "TasksMax=${toString sshdTasksMax}" ];
   renderedLimits = lib.sort builtins.lessThan (lib.filter
@@ -26,6 +27,22 @@ let
   listenFile = "/run/errorflow-alert-sshd/tailnet.conf";
   prepareListenAddresses = pkgs.writeShellScript "errorflow-alert-listen-addresses" ''
     set -eu
+
+    if ! IFS= read -r cgroup_entry < /proc/self/cgroup || [[ "$cgroup_entry" != 0::/* ]]; then
+      echo "errorflow-alert-sshd: cannot identify the service's cgroup v2 path" >&2
+      exit 1
+    fi
+    cgroup_dir="/sys/fs/cgroup''${cgroup_entry#0::}"
+    check_limit() {
+      local actual
+      if ! IFS= read -r actual < "$cgroup_dir/$1" || [[ "$actual" != "$2" ]]; then
+        echo "errorflow-alert-sshd: expected $1=$2 in $cgroup_dir, got ''${actual:-unavailable}" >&2
+        exit 1
+      fi
+    }
+    check_limit pids.max ${toString sshdTasksMax}
+    check_limit memory.max ${toString (sshdMemoryMiB * 1024 * 1024)}
+
     listen_addresses() {
       family="$1"
       shift
@@ -250,6 +267,7 @@ in
         KillMode = "control-group";
         TasksMax = sshdTasksMax;
         MemoryMax = sshdMemoryMax;
+        MemorySwapMax = 0;
       };
     };
 

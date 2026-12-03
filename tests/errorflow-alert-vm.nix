@@ -241,6 +241,27 @@ pkgs.testers.runNixOSTest {
         choir.succeed("systemctl is-active --quiet firewall.service")
         choir.wait_until_succeeds(tcp_connect("relay-peer", "100.64.0.1"), timeout=15)
 
+    with subtest("the relay pre-start checks effective limits in its own cgroup"):
+        unit = "errorflow-alert-sshd.service"
+        group = choir.succeed(f"systemctl show -p ControlGroup --value {unit}").strip()
+        assert group == f"/system.slice/{unit}", group
+        cgroup = f"/sys/fs/cgroup{group}"
+        assert choir.succeed(f"cat {cgroup}/memory.swap.max").strip() == "0"
+        for prop, configured, limit, expected in (
+            ("TasksMax", "32", "pids.max", "32"),
+            ("MemoryMax", "128M", "memory.max", "134217728"),
+        ):
+            choir.succeed(f"systemctl set-property --runtime {unit} {prop}=infinity")
+            choir.fail(f"systemctl restart {unit}")
+            assert not choir.succeed(relay_listener).strip()
+            choir.succeed(f"systemctl stop {unit}")
+            diagnostic = shlex.quote(f"expected {limit}={expected} in {cgroup}, got max")
+            choir.wait_until_succeeds(f"journalctl -b -u {unit} -o cat --no-pager | grep -F {diagnostic}", timeout=15)
+            choir.succeed(f"systemctl reset-failed {unit}")
+            choir.succeed(f"systemctl set-property --runtime {unit} {prop}={configured}")
+            choir.succeed(f"systemctl start {unit}")
+            choir.wait_until_succeeds(tcp_connect("relay-peer", "100.64.0.1"), timeout=15)
+
     with subtest("a capped relay cgroup leaves owner logins available during reconnects"):
         choir.succeed("${fixturePython}/bin/python3 ${./fixtures/errorflow-alert-ssh.py}", timeout=105)
 

@@ -3653,6 +3653,7 @@ let
         genericMatch = "Match LocalPort 2222";
         sshdUnit = cfg.systemd.services.errorflow-alert-sshd;
         sshdText = cfg.systemd.units."errorflow-alert-sshd.service".text;
+        sshdPreStart = sshdUnit.serviceConfig.ExecStartPre or "";
         rejectsRenderedUnit = text:
           let
             overridden = extend true key addresses {
@@ -3714,6 +3715,11 @@ let
             (lib.replaceStrings [ "TasksMax=32\n" ] [ "" ] sshdText)
             (lib.replaceStrings [ "MemoryMax=128M\n" ] [ "" ] sshdText)
             (lib.replaceStrings [ "TasksMax=32\n" ] [ "TasksMax=32\nTasksMax = infinity\n" ] sshdText)
+          ];
+          runtimeLimits = lib.hasSuffix "-errorflow-alert-listen-addresses" sshdPreStart
+            && lib.all (line: lib.elem line (lib.splitString "\n" sshdText)) [
+            "ExecStartPre=${sshdPreStart}"
+            "MemorySwapMax=0"
           ];
           invalidKeys = lib.all (bad: rejects (extend true bad addresses { })) [
             "restrict ${key}"
