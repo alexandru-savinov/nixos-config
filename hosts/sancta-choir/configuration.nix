@@ -504,6 +504,7 @@
   sancta-choir.adminKeys.diag = [ "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG8d4J9izfwux3wlYMohSatSbH+jEuOSa3EJhpS44LWz choir-diag@mac" ];
   sancta-choir.adminKeys.macAddresses = [ "100.77.178.43" "fd7a:115c:a1e0::a73a:b22b" ];
   sancta-choir.adminKeys.sanctaPollCommand = "/var/lib/sancta/.claude/index/bin/sancta-status-line";
+  services.errorflow-alert.enable = false;
 
   # Rebuild the private SOC page (gallery/soc.html + soc-decide.html) every
   # morning and promote it only through the PII gate. Until now it was rebuilt

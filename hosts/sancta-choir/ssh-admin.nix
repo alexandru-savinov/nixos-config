@@ -7,11 +7,12 @@
 #
 # Keys come from the options below; every key is rendered with a `from=`
 # source restriction to the tailnet ranges; callers pass plain public keys
-# only. These keys gate OpenSSH only. While Tailscale SSH is on, the accounts
-# are reachable through it from the moment they exist, governed solely by the
-# tailnet policy's `ssh` rules (outside this repo), which must admit only
-# principals that already have root on this host. Stage 4 of the cutover
-# removes Tailscale SSH and those rules.
+# only. OpenSSH Match rules and key restrictions apply only to its own
+# listeners. Tailscale SSH on tailnet TCP 22 uses the tailnet policy's `ssh`
+# rules, which must admit only principals that already have root on this host.
+# Before provisioning errorflow-alert, the owner must confirm that the effective
+# Tailscale SSH policy excludes that account, including group and wildcard rules.
+# Stage 4 of the cutover removes Tailscale SSH and those rules.
 { config, lib, pkgs, ... }:
 
 let
@@ -20,6 +21,9 @@ let
   inbox = config.services.sancta-inbox or { enable = false; };
   inboxKey = if inbox.enable then inbox.publicKey else null;
   inboxKeyFile = "/etc/ssh/authorized_keys.sancta-inbox-2222";
+  relay = config.services.errorflow-alert;
+  relayEnabled = relay.enable && relay.publicKey != null;
+  relayUser = lib.optionalString relayEnabled " errorflow-alert";
 
   tailnetFrom = "100.64.0.0/10,fd7a:115c:a1e0::/48";
   restrict = key: "from=\"${tailnetFrom}\" ${key}";
@@ -61,6 +65,8 @@ let
   sanctaLines = map pollLine cfg.sanctaPoll ++ map sessionLine cfg.sanctaSession ++ pullLines;
 in
 {
+  imports = [ ./errorflow-alert.nix ];
+
   options.sancta-choir.adminKeys = {
     owner = lib.mkOption {
       type = lib.types.listOf lib.types.str;
@@ -204,7 +210,7 @@ in
           AuthorizedKeysFile /etc/ssh/authorized_keys.d/%u
 
         Match LocalPort 22
-          DenyUsers alexandru agent diag sancta${lib.optionalString inbox.enable " sancta-inbox"}
+          DenyUsers alexandru agent diag sancta${lib.optionalString inbox.enable " sancta-inbox"}${relayUser}
 
         # Must precede the generic 2222 block: the first match wins per keyword.
         Match User sancta LocalPort ${toString listenerPort}
@@ -231,9 +237,19 @@ in
             PermitTTY no
             PermitUserRC no
             SetEnv SANCTA_INBOX_OPENSSH=1
+        ''}${lib.optionalString relayEnabled ''
+          Match User errorflow-alert LocalPort ${toString listenerPort}
+            AuthorizedKeysFile /etc/ssh/authorized_keys.errorflow-alert-2222
+            AuthorizedKeysCommand none
+            TrustedUserCAKeys none
+            AuthenticationMethods publickey
+            DisableForwarding yes
+            PermitTTY no
+            PermitUserRC no
+            MaxSessions 1
         ''}
         Match LocalPort ${toString listenerPort}
-          AllowUsers alexandru agent sancta diag${lib.optionalString inbox.enable " sancta-inbox"}
+          AllowUsers alexandru agent sancta diag${lib.optionalString inbox.enable " sancta-inbox"}${relayUser}
           PermitRootLogin no
       '';
     };

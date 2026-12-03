@@ -405,6 +405,7 @@
 
           # Read-only diag account dispatcher: fixed verbs, validated args, no eval.
           choir-diag = import ./tests/choir-diag.nix { inherit pkgs; };
+          errorflow-alert-vm = import ./tests/errorflow-alert-vm.nix { inherit pkgs; };
           sancta-inbox = import ./tests/sancta-inbox.nix { inherit pkgs; };
 
           # Stage-4 dead-man: restores Tailscale SSH, restarting tailscaled if it is down.
