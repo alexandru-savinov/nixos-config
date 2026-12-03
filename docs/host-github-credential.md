@@ -23,7 +23,8 @@ The managed entry point supports ordinary commands such as `pr`, `issue`,
 It refuses `auth` except masked `auth status` and the Git credential protocol,
 `extension` (including `extensions` and `ext`), `alias`, `config set`,
 `codespace` (including `cs`), `gpg-key`, `ssh-key`, `secret`, `variable`, and
-`browse`. Dynamic shell completion is disabled for the managed entry point.
+`browse`. The managed entry point refuses shell completion script generation
+and dynamic completion requests.
 Config reads run without loading the PAT. The validator refuses
 `config get oauth_token` with any host selection and rejects token keys in
 config listings.
@@ -43,12 +44,13 @@ and filter output separately.
 The module patches `gh` to add a validation mode that the launcher invokes
 before handing the PAT to `gh`. Building the validator into the CLI lets it use
 the same parser and command flag definitions as the binary that receives the
-PAT. The Git client patch removes `GH_TOKEN`, `GITHUB_TOKEN`,
-`GH_ENTERPRISE_TOKEN`, and `GITHUB_ENTERPRISE_TOKEN` from Git's environment.
-It registers the launcher by absolute path as the credential helper for
-authenticated Git operations. Each host that enables the module builds
-`gh` from source because the patched derivation has no hit in the stock
-Nixpkgs binary cache.
+PAT. Git children receive none of `GH_TOKEN`, `GITHUB_TOKEN`,
+`GH_ENTERPRISE_TOKEN`, or `GITHUB_ENTERPRISE_TOKEN`. Other pinned children,
+including the editor and browser stubs and `stty` if invoked, still inherit
+`GH_TOKEN`. The Git client patch registers the launcher by absolute path as
+the credential helper for authenticated Git operations. Each host that
+enables the module builds `gh` from source because the patched derivation
+has no hit in the stock Nixpkgs binary cache.
 
 If either patch stops applying after a Nixpkgs `gh` version bump, the host
 build fails until the patch is rebased. If the validator requires a non-trivial

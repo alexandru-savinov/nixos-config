@@ -135,24 +135,46 @@ let
     buildPhase = ''
       runHook preBuild
       cp ${./host-github-credential-git_test.go} internal/ghcmd/host_github_credential_git_test.go
+      cp ${./host-github-credential-validate_test.go} internal/ghcmd/host_github_credential_validate_test.go
       export FIXTURE_LAUNCHER=${lib.getExe realLauncher}
       export FIXTURE_PINNED_GH=${lib.getExe realLauncher.managedGh}
       export FIXTURE_GIT_PROBE=${gitProbe}
       export FIXTURE_GIT=${lib.getExe pkgs.git}
       export FIXTURE_SHELL=${lib.getExe pkgs.bash}
-      go test -v ./internal/ghcmd -run '^TestManagedGitCredential$'
+      # go-gh caches config for the process. Use the launcher's alias-free
+      # config and extension directory from the start.
+      export GH_CONFIG_DIR=${realLauncher.configDir}
+      export XDG_DATA_HOME="$GH_CONFIG_DIR"
+      export GH_HOST=github.com
+      go test -v ./internal/ghcmd -run '^TestManaged(GitCredential|RootCommands|Selectors)$'
       runHook postBuild
     '';
     installPhase = ''touch "$out"'';
   });
 in
-pkgs.runCommand "host-github-credential-tests"
+pkgs.runCommandCC "host-github-credential-tests"
 {
   nativeBuildInputs = with pkgs; [ bash coreutils diffutils git gnugrep shellcheck ];
   passthru = { inherit mockLauncher realLauncher gitTests; };
 } ''
   test -e ${gitTests}
+  # Call main directly because the kernel may normalize an empty argv.
+  cat > zero-argc.c <<'EOF'
+  #define main launcher_main
+  #include "${../modules/services/host-github-credential-launcher.c}"
+  #undef main
+
+  int main(void)
+  {
+      char *argv[] = { NULL };
+      return launcher_main(0, argv);
+  }
+  EOF
+  "$CC" -std=c11 -Wall -Wextra -Werror -DBASH='"/dev/null"' \
+    -DLAUNCHER_SCRIPT='""' -DGH='""' -DVALIDATOR='""' -DID='""' -DACCOUNT='""' \
+    -DCREDENTIAL='""' -DPINNED_PATH='""' -DLAUNCHER_PATH='""' -DCONFIG_DIR='""' \
+    -DREFUSE_COMMAND='""' zero-argc.c -o zero-argc
   shellcheck ${./host-github-credential.sh} ${./host-github-credential-git.sh} ${../modules/services/host-github-credential.sh}
-  bash ${./host-github-credential.sh} ${lib.getExe mockLauncher} ${lib.getExe realLauncher}
+  bash ${./host-github-credential.sh} ${lib.getExe mockLauncher} ${lib.getExe realLauncher} "$PWD/zero-argc"
   touch "$out"
 ''
