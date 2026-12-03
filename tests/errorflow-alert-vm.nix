@@ -36,6 +36,7 @@ pkgs.testers.runNixOSTest {
           settings = {
             UsePAM = true;
             PasswordAuthentication = false;
+            LogVerbose = "session.c:session_pty_req():*";
           };
         };
         services.errorflow-alert = {
@@ -93,6 +94,20 @@ pkgs.testers.runNixOSTest {
     def ssh(port=2222, source="100.64.0.9", pin="/tmp/pins"):
         return f"ssh -n {options} -oUserKnownHostsFile={pin} -b {source} -p {port}"
 
+    def sshd_cursor():
+        cursor = choir.succeed(
+            "journalctl -u sshd.service -n 1 -o cat --show-cursor | sed -n 's/^-- cursor: //p'"
+        ).strip()
+        assert cursor
+        return cursor
+
+    def wait_for_sshd_log(cursor, message):
+        choir.wait_until_succeeds(
+            f"journalctl -u sshd.service --after-cursor={shlex.quote(cursor)} -o cat"
+            f" | grep -F -- {shlex.quote(message)}",
+            timeout=15,
+        )
+
     probe = shlex.quote("I-relay-probe tool relay:probe")
     valid = shlex.quote("C-Fixture-1 ci item:c-fixture-1")
     messages = "/var/lib/errorflow-alert/messages"
@@ -109,8 +124,11 @@ pkgs.testers.runNixOSTest {
         for command in ("", shlex.quote("printf fixture")):
             code, output = choir.execute(f"{ssh()} -T {target} {command} 2>&1")
             assert code == 2 and "errorflow alert rejected" in output, output
-        code, output = choir.execute(f"{ssh()} -tt {target} {probe} 2>&1")
-        assert code != 0 and "PTY allocation request failed" in output, output
+        cursor = sshd_cursor()
+        # -n redirects channel input, but -tt can still set raw mode on stdin.
+        code, output = choir.execute(f"{ssh()} -tt {target} {probe} </dev/null 2>&1", timeout=15)
+        assert code == 255, (code, output)
+        wait_for_sshd_log(cursor, "Allocating a pty not permitted for this connection.")
         code, output = choir.execute(
             f"timeout 5 {ssh()} -oExitOnForwardFailure=yes -R 0:127.0.0.1:22 -N {target} 2>&1"
         )
@@ -126,17 +144,11 @@ pkgs.testers.runNixOSTest {
             assert code == 255, command
 
     with subtest("OpenSSH DenyUsers rejects the relay on port 22"):
-        cursor = choir.succeed(
-            "journalctl -u sshd.service -n 1 -o cat --show-cursor | sed -n 's/^-- cursor: //p'"
-        ).strip()
-        assert cursor
+        cursor = sshd_cursor()
         code, output = choir.execute(f"{ssh(port=22)} -T {target} {probe} 2>&1")
         assert code == 255, output
         denial = "User errorflow-alert from 100.64.0.9 not allowed because listed in DenyUsers"
-        choir.wait_until_succeeds(
-            f"journalctl -u sshd.service --after-cursor={shlex.quote(cursor)} -o cat"
-            f" | grep -F -- {shlex.quote(denial)}"
-        )
+        wait_for_sshd_log(cursor, denial)
         choir.succeed(f"test $(wc -l < {messages}) -eq 1")
 
     with subtest("the timer checks persisted overflow without another client"):
