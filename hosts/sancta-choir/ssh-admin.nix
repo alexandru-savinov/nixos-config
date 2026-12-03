@@ -1,8 +1,8 @@
 # sancta-choir: named admin and agent accounts over OpenSSH on the tailnet.
 #
 # Named accounts (alexandru, agent, diag), sancta's workstation keys and the
-# soul-mirror pull use port 2222 over tailscale0. During the transition the
-# pull can also authenticate on port 22. Root has no OpenSSH keys and
+# soul-mirror pull use port 2222 over tailscale0. The host firewall blocks
+# public TCP 22 and 2222. Root has no OpenSSH keys and
 # PermitRootLogin is no (configuration.nix/networking.nix).
 #
 # Keys come from the options below; every key is rendered with a `from=`
@@ -32,8 +32,7 @@ let
   listenerPort = 2222;
 
   # sshd reads this file only for `sancta` on the second listener. The
-  # workstation keys live here alone. The pull also has a port-22 key entry
-  # during the transition.
+  # workstation and pull keys live here alone.
   sanctaKeyFile = "/etc/ssh/authorized_keys.sancta-2222";
   macFrom = lib.concatStringsSep "," cfg.macAddresses;
   pollLine = key: "restrict,command=\"${cfg.sanctaPollCommand}\",from=\"${macFrom}\" ${key}";
@@ -193,21 +192,19 @@ in
         LogLevel = "VERBOSE";
         KbdInteractiveAuthentication = false;
       };
-      # Second listener. `ports` stays [ 22 ] (it also drives the firewall
-      # opening), so 2222 is not opened publicly; it is reachable via
-      # tailscale0, which the firewall trusts. Port 22 is untouched.
+      # OpenSSH still listens on both ports. networking.nix keeps them
+      # private, and the firewall trusts tailscale0.
       # Match blocks must come last in sshd_config, hence mkAfter.
       extraConfig = lib.mkAfter ''
         Port ${toString listenerPort}
 
         # These two accounts: only the declarative, from=-restricted key file
-        # (never a self-added ~/.ssh/authorized_keys), and never the public
-        # port-22 listener.
+        # (never a self-added ~/.ssh/authorized_keys), and only port 2222.
         Match User alexandru,agent
           AuthorizedKeysFile /etc/ssh/authorized_keys.d/%u
 
         Match LocalPort 22
-          DenyUsers alexandru agent diag${lib.optionalString inbox.enable " sancta-inbox"}
+          DenyUsers alexandru agent diag sancta${lib.optionalString inbox.enable " sancta-inbox"}
 
         # Must precede the generic 2222 block: the first match wins per keyword.
         Match User sancta LocalPort ${toString listenerPort}
