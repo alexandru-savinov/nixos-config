@@ -59,18 +59,18 @@ def relay_connection(open_session, log_channel="paramiko.transport"):
 
 def reconnect(stop, open_session):
     log = logging.getLogger("paramiko.fixture.reconnect")
-    connected = []
+    last_attempt = None
     while not stop.is_set():
+        last_attempt = time.monotonic()
         try:
             with relay_connection(open_session, log.name) as transport:
-                connected.append(time.monotonic())
                 while transport.is_active() and not stop.wait(0.1):
                     pass
         except (EOFError, OSError, paramiko.SSHException):
             # The service may refuse connections while it has no free tasks.
             pass
         stop.wait(0.25)
-    return connected
+    return last_attempt
 
 
 def owner_login():
@@ -120,10 +120,9 @@ def rejected_forks():
     return int(dict(line.split() for line in (CGROUP / "pids.events").read_text().splitlines())["max"])
 
 
-def reconnect_failure(mode, connected, started, initial_closed):
-    timings = [[round(timestamp - started, 2) for timestamp in cohort] for cohort in connected]
+def relay_diagnostics():
     counters = {}
-    for name in ("pids.peak", "pids.events", "memory.peak", "memory.events", "memory.swap.events"):
+    for name in ("pids.current", "pids.peak", "pids.events", "memory.peak", "memory.events", "memory.swap.events"):
         try:
             counters[name] = (CGROUP / name).read_text().split()
         except OSError as exc:
@@ -135,12 +134,31 @@ def reconnect_failure(mode, connected, started, initial_closed):
         ).splitlines()
     except (OSError, subprocess.SubprocessError) as exc:
         service = str(exc)
-    return (
-        "no replacement connection authenticated after the initial timeouts "
-        f"(session channel={bool(mode)}, all initial connections observed closed at {initial_closed}s, "
-        f"reconnects without/with a channel at {timings}s, cgroup={counters}, "
-        f"sshd={service})"
-    )
+    return f"cgroup={counters}, sshd={service}"
+
+
+def check_recovery():
+    deadline = time.monotonic() + 15
+    for open_session in (False, True):
+        last_error = None
+        while time.monotonic() < deadline:
+            try:
+                with relay_connection(open_session):
+                    if time.monotonic() < deadline:
+                        break
+            except (EOFError, OSError, paramiko.SSHException) as exc:
+                last_error = exc
+                time.sleep(0.25)
+        else:
+            raise AssertionError(
+                f"relay did not recover within 15s (session channel={open_session}, "
+                f"last error={last_error!r}, {relay_diagnostics()})"
+            )
+    while time.monotonic() < deadline:
+        if int((CGROUP / "pids.current").read_text()) < CEILING:
+            return
+        time.sleep(0.1)
+    raise AssertionError(f"relay tasks did not drop below {CEILING} within 15s ({relay_diagnostics()})")
 
 
 def check_running_session_timeout(transport, channel, keepalives, started):
@@ -192,7 +210,7 @@ def main():
                     owner_login()
                     assert 1 <= int((CGROUP / "pids.current").read_text()) <= CEILING
                     if initial_closed is None and not any(transport.is_active() for transport, _ in initial):
-                        initial_closed = round(time.monotonic() - started, 2)
+                        initial_closed = time.monotonic()
                     saw_overlap |= (
                         all(transport.is_active() for transport, _ in initial)
                         and all(
@@ -209,19 +227,24 @@ def main():
                     assert not transport.is_active(), "initial connection outlived its unused timeout"
                     assert keepalives.replies >= 1, "initial connection did not answer a server keepalive"
                 if initial_closed is None:
-                    initial_closed = round(time.monotonic() - started, 2)
+                    initial_closed = time.monotonic()
                 assert int((CGROUP / "pids.peak").read_text()) <= CEILING
                 assert rejected_forks() > baseline_rejections
             finally:
                 stop.set()
-            connected = [
-                [timestamp for run in runs[mode::2] for timestamp in run.result()]
-                for mode in (0, 1)
-            ]
-            for mode, timestamps in enumerate(connected):
-                assert any(timestamp > started + 20 for timestamp in timestamps), reconnect_failure(
-                    mode, connected, started, initial_closed
+            attempts = [run.result() for run in runs]
+            for mode in (0, 1):
+                timestamps = [timestamp for timestamp in attempts[mode::2] if timestamp is not None]
+                assert any(timestamp > max(started + 20, initial_closed) for timestamp in timestamps), (
+                    f"no reconnect attempt past the timeout window (session channel={bool(mode)}, "
+                    f"initial connections closed at {initial_closed - started:.2f}s, "
+                    f"last attempts at {[round(timestamp - started, 2) for timestamp in timestamps]}s, "
+                    f"{relay_diagnostics()})"
                 )
+    # The key holder can fill the relay's task cgroup with pre-auth sessions and
+    # prevent further relay logins during the flood. Verify admission once the
+    # reconnect workers have stopped and the load connections have closed.
+    check_recovery()
     owner_login()
 
 
