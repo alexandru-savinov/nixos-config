@@ -120,6 +120,29 @@ def rejected_forks():
     return int(dict(line.split() for line in (CGROUP / "pids.events").read_text().splitlines())["max"])
 
 
+def reconnect_failure(mode, connected, started, initial_closed):
+    timings = [[round(timestamp - started, 2) for timestamp in cohort] for cohort in connected]
+    counters = {}
+    for name in ("pids.peak", "pids.events", "memory.peak", "memory.events", "memory.swap.events"):
+        try:
+            counters[name] = (CGROUP / name).read_text().split()
+        except OSError as exc:
+            counters[name] = str(exc)
+    try:
+        service = subprocess.check_output(
+            ["systemctl", "show", "-p", "MainPID,NRestarts,Result", "errorflow-alert-sshd.service"],
+            text=True, timeout=5,
+        ).splitlines()
+    except (OSError, subprocess.SubprocessError) as exc:
+        service = str(exc)
+    return (
+        "no replacement connection authenticated after the initial timeouts "
+        f"(session channel={bool(mode)}, all initial connections observed closed at {initial_closed}s, "
+        f"reconnects without/with a channel at {timings}s, cgroup={counters}, "
+        f"sshd={service})"
+    )
+
+
 def check_running_session_timeout(transport, channel, keepalives, started):
     while not channel.closed and time.monotonic() < started + 27:
         time.sleep(0.1)
@@ -159,6 +182,7 @@ def main():
         baseline_rejections = rejected_forks()
         started = time.monotonic()
         saw_overlap = False
+        initial_closed = None
         with ThreadPoolExecutor(max_workers=20 + len(active)) as workers:
             stop = threading.Event()
             timeouts = [workers.submit(check_running_session_timeout, *session) for session in active]
@@ -167,6 +191,8 @@ def main():
                 while time.monotonic() < started + 38:
                     owner_login()
                     assert 1 <= int((CGROUP / "pids.current").read_text()) <= CEILING
+                    if initial_closed is None and not any(transport.is_active() for transport, _ in initial):
+                        initial_closed = round(time.monotonic() - started, 2)
                     saw_overlap |= (
                         all(transport.is_active() for transport, _ in initial)
                         and all(
@@ -182,14 +208,20 @@ def main():
                 for transport, keepalives in initial:
                     assert not transport.is_active(), "initial connection outlived its unused timeout"
                     assert keepalives.replies >= 1, "initial connection did not answer a server keepalive"
+                if initial_closed is None:
+                    initial_closed = round(time.monotonic() - started, 2)
                 assert int((CGROUP / "pids.peak").read_text()) <= CEILING
                 assert rejected_forks() > baseline_rejections
             finally:
                 stop.set()
-            for mode in (0, 1):
-                assert any(
-                    timestamp > started + 20 for run in runs[mode::2] for timestamp in run.result()
-                ), "no replacement connection authenticated after the initial timeouts"
+            connected = [
+                [timestamp for run in runs[mode::2] for timestamp in run.result()]
+                for mode in (0, 1)
+            ]
+            for mode, timestamps in enumerate(connected):
+                assert any(timestamp > started + 20 for timestamp in timestamps), reconnect_failure(
+                    mode, connected, started, initial_closed
+                )
     owner_login()
 
 
