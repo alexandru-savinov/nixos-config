@@ -237,19 +237,9 @@ in
             PermitTTY no
             PermitUserRC no
             SetEnv SANCTA_INBOX_OPENSSH=1
-        ''}${lib.optionalString relayEnabled ''
-          Match User errorflow-alert LocalPort ${toString listenerPort}
-            AuthorizedKeysFile /etc/ssh/authorized_keys.errorflow-alert-2222
-            AuthorizedKeysCommand none
-            TrustedUserCAKeys none
-            AuthenticationMethods publickey
-            DisableForwarding yes
-            PermitTTY no
-            PermitUserRC no
-            MaxSessions 1
         ''}
         Match LocalPort ${toString listenerPort}
-          AllowUsers alexandru agent sancta diag${lib.optionalString inbox.enable " sancta-inbox"}${relayUser}
+          AllowUsers alexandru agent sancta diag${lib.optionalString inbox.enable " sancta-inbox"}
           PermitRootLogin no
       '';
     };

@@ -173,13 +173,71 @@ class LedgerTest(unittest.TestCase):
             self.assertEqual(self.deliver(index, first_attempt), relay.OK)
         self.assertEqual(self.deliver(10, first_attempt), relay.LIMITED)
         self.assertEqual(self.deliver(5, first_attempt), relay.LIMITED)
-        self.assertEqual(self.deliver(when=first_attempt + relay.DAY - 1), relay.OK)
+        self.assertEqual(self.deliver(when=first_attempt + relay.HOUR - 1), relay.OK)
         self.assertEqual(len(self.messages), 10)
 
-        self.assertEqual(self.deliver(when=first_attempt + relay.DAY), relay.OK)
+        retry = first_attempt + relay.HOUR
+        self.ledger = relay.Ledger(self.directory)
+        self.assertEqual(self.deliver(when=retry), relay.OK)
         self.assertEqual(self.messages[-1], "errorflow URGENT: 2 more items rate-limited")
-        self.assertEqual(self.deliver(when=first_attempt + 2 * relay.DAY), relay.OK)
-        self.assertEqual(len(self.messages), 11)
+        for index in range(11, 15):
+            self.assertEqual(self.deliver(index, retry), relay.OK)
+        self.assertEqual(self.deliver(15, retry), relay.LIMITED)
+        self.assertEqual(self.deliver(when=retry + relay.HOUR), relay.OK)
+        self.assertEqual(len(self.messages), 15)
+        self.assertEqual(self.deliver(when=retry + relay.DAY), relay.OK)
+        self.assertEqual(self.messages[-1], "errorflow URGENT: 1 more items rate-limited")
+        self.assertEqual(len(self.messages), 16)
+
+    def test_overflow_spends_both_reservations_and_waits_a_day_after_retry_fails(self):
+        with self.ledger.open() as db, db:
+            db.execute("UPDATE overflow SET pending = 2")
+        self.confirm = False
+        self.assertEqual(self.deliver(), relay.UNCONFIRMED)
+        retry = self.now + relay.HOUR
+        self.assertEqual(self.deliver(when=retry), relay.UNCONFIRMED)
+        with self.ledger.open() as db:
+            self.assertEqual(db.execute("SELECT reserved_at FROM reservations ORDER BY reserved_at").fetchall(), [
+                (self.now,), (retry,),
+            ])
+            self.assertEqual(db.execute("SELECT pending FROM overflow").fetchone(), (2,))
+        self.assertEqual(self.deliver(when=retry + relay.DAY - 1), relay.OK)
+        self.assertEqual(len(self.messages), 2)
+        self.confirm = True
+        self.assertEqual(self.deliver(when=retry + relay.DAY), relay.OK)
+        self.assertEqual(len(self.messages), 3)
+
+    def test_overflow_retry_waits_for_daily_quota(self):
+        first_attempt = self.now + 4 * relay.HOUR
+        with self.ledger.open() as db, db:
+            db.execute("UPDATE overflow SET pending = 1")
+            db.executemany("INSERT INTO reservations VALUES (?)", [
+                (self.now + index // 5 * relay.HOUR,) for index in range(19)
+            ])
+        self.confirm = False
+        self.assertEqual(self.deliver(when=first_attempt), relay.UNCONFIRMED)
+        self.confirm = True
+        self.assertEqual(self.deliver(when=first_attempt + relay.HOUR), relay.OK)
+        self.assertEqual(len(self.messages), 1)
+        self.assertEqual(self.deliver(when=self.now + relay.DAY), relay.OK)
+        self.assertEqual(len(self.messages), 2)
+
+    def test_v1_ledger_migrates_without_resetting_history_or_cooldown(self):
+        self.assertEqual(self.deliver(0), relay.OK)
+        with self.ledger.open() as db, db:
+            db.execute("ALTER TABLE overflow DROP COLUMN summary_retry")
+            db.execute("UPDATE overflow SET pending = 2, last_summary = ?", (self.now,))
+            db.execute("PRAGMA user_version = 1")
+        self.ledger = relay.Ledger(self.directory)
+        self.assertEqual(self.deliver(0, self.now + relay.HOUR), relay.OK)
+        self.assertEqual(self.deliver(when=self.now + relay.HOUR), relay.OK)
+        self.assertEqual(len(self.messages), 1)
+        with self.ledger.open() as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (2,))
+            self.assertEqual(db.execute("SELECT pending, last_summary FROM overflow").fetchone(), (2, self.now))
+            self.assertEqual(db.execute("SELECT reserved_at FROM reservations").fetchall(), [(self.now,)])
+        self.assertEqual(self.deliver(when=self.now + relay.DAY), relay.OK)
+        self.assertEqual(self.messages[-1], "errorflow URGENT: 2 more items rate-limited")
 
     def test_overflow_interruption_preserves_pending_and_reservation(self):
         for index in range(5):
@@ -203,9 +261,9 @@ with relay["Ledger"](Path(sys.argv[2])).open() as db:
         with self.ledger.open() as db:
             self.assertEqual(db.execute("SELECT pending, last_summary FROM overflow").fetchone(), (1, first_attempt))
             self.assertEqual(db.execute("SELECT max(reserved_at) FROM reservations").fetchone(), (first_attempt,))
-        self.assertEqual(self.deliver(when=first_attempt + relay.DAY - 1), relay.OK)
+        self.assertEqual(self.deliver(when=first_attempt + relay.HOUR - 1), relay.OK)
         self.assertEqual(len(self.messages), 5)
-        self.assertEqual(self.deliver(when=first_attempt + relay.DAY), relay.OK)
+        self.assertEqual(self.deliver(when=first_attempt + relay.HOUR), relay.OK)
         self.assertEqual(self.messages[5:], ["errorflow URGENT: 1 more items rate-limited"])
 
     def test_probe_and_alert_wait_for_overflow_to_release_ledger(self):
@@ -279,6 +337,17 @@ with relay["Ledger"](Path(sys.argv[2])).open() as db:
         self.ledger.path.unlink()
         self.assertEqual(relay.operate(self.ledger, self.send, probe), 75)
         self.assertFalse(self.ledger.path.exists())
+
+    def test_unavailable_credential_defers_probe_alert_and_overflow(self):
+        probe = relay.validate(relay.PROBE)
+        with self.ledger.open() as db, db:
+            db.execute("UPDATE overflow SET pending = 2")
+        for request in (probe, self.item(0), None):
+            self.assertEqual(relay.operate(self.ledger, None, request), relay.TEMPORARY)
+        with self.ledger.open() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM reservations").fetchone(), (0,))
+            self.assertEqual(db.execute("SELECT count(*) FROM items").fetchone(), (0,))
+            self.assertEqual(db.execute("SELECT pending FROM overflow").fetchone(), (2,))
 
     def test_startup_initializes_without_credentials_and_reports_missing_ledger(self):
         with (

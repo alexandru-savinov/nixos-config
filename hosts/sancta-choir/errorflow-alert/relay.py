@@ -178,10 +178,11 @@ CREATE TABLE reservations (reserved_at REAL NOT NULL);
 CREATE TABLE overflow (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     pending INTEGER NOT NULL CHECK (pending >= 0),
-    last_summary REAL
+    last_summary REAL,
+    summary_retry INTEGER NOT NULL DEFAULT 0 CHECK (summary_retry IN (0, 1))
 );
-INSERT INTO overflow VALUES (1, 0, NULL);
-PRAGMA user_version = 1;
+INSERT INTO overflow (singleton, pending) VALUES (1, 0);
+PRAGMA user_version = 2;
 COMMIT;
 """
 
@@ -241,10 +242,20 @@ class Ledger:
                     tables = {row[0] for row in db.execute(
                         "SELECT name FROM sqlite_schema WHERE type = 'table'"
                     )}
-                    if (version != (1,) or tables != {"items", "reservations", "overflow"}
+                    if (version not in ((1,), (2,)) or tables != {"items", "reservations", "overflow"}
                             or db.execute("PRAGMA quick_check(1)").fetchone() != ("ok",)
                             or db.execute("SELECT singleton FROM overflow").fetchall() != [(1,)]):
                         raise CorruptLedger
+                    if version == (1,):
+                        # V1 cannot distinguish a failed summary from a confirmed
+                        # one followed by new overflow. Keep its existing cooldown.
+                        with db:
+                            db.execute("BEGIN IMMEDIATE")
+                            db.execute("""
+                                ALTER TABLE overflow ADD COLUMN summary_retry
+                                INTEGER NOT NULL DEFAULT 0 CHECK (summary_retry IN (0, 1))
+                            """)
+                            db.execute("PRAGMA user_version = 2")
                     yield db
             except (CorruptLedger, sqlite3.DatabaseError) as error:
                 if not isinstance(error, CorruptLedger) and (
@@ -283,13 +294,13 @@ def reserve(db, request, now):
             (now - HOUR,),
         ).fetchone()
         full = hourly >= 5 or daily >= 20
-        pending, last_summary = db.execute(
-            "SELECT pending, last_summary FROM overflow"
+        pending, last_summary, summary_retry = db.execute(
+            "SELECT pending, last_summary, summary_retry FROM overflow"
         ).fetchone()
-        if not full and pending and (last_summary is None or last_summary <= now - DAY):
-            # Every attempt spends quota and starts the rolling-day limit.
-            # Keep the count durable until the send is confirmed and settled.
-            db.execute("UPDATE overflow SET last_summary = ?", (now,))
+        summary_interval = HOUR if summary_retry else DAY
+        if not full and pending and (last_summary is None or last_summary <= now - summary_interval):
+            # Reserve the retry state with the quota, so interruption also counts.
+            db.execute("UPDATE overflow SET last_summary = ?, summary_retry = ?", (now, 1 - summary_retry))
             db.execute("INSERT INTO reservations VALUES (?)", (now,))
             log(f"event=overflow-reserved count={pending}")
             status = OK if request is None else TEMPORARY
@@ -331,7 +342,7 @@ def deliver(db, request, send, now):
                 db.execute("UPDATE items SET status = ? WHERE id = ?", (OK, request.id))
             else:
                 # The ledger lock prevents new overflow entries during the send.
-                db.execute("UPDATE overflow SET pending = 0")
+                db.execute("UPDATE overflow SET pending = 0, summary_retry = 0")
     except sqlite3.Error:
         log("reason=ledger-settlement-failed")
         return on_failure
@@ -407,6 +418,8 @@ def telegram_sender(token, chat):
 
 
 def operate(ledger, send, request=None):
+    if send is None:
+        return TEMPORARY
     try:
         with ledger.open() as db:
             if request is not None and request.key == "relay:probe":
@@ -459,7 +472,7 @@ def sender():
         send = telegram_sender(*read_credential())
     except (OSError, KeyError, ValueError, Unavailable, ImportError):
         log("reason=credential-or-client-unavailable")
-        return TEMPORARY
+        send = None
     if sys.argv[1:] == ["--overflow"]:
         return operate(ledger, send)
     if sys.argv[1:] or (
