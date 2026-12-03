@@ -3,7 +3,102 @@
 let
   cfg = config.services.errorflow-alert;
   relay = pkgs.callPackage ./errorflow-alert/package.nix { };
-  keyFile = "ssh/authorized_keys.errorflow-alert-2222";
+  port = 2223;
+  keyFile = "ssh/authorized_keys.errorflow-alert-${toString port}";
+  sshdConfigFile = "ssh/errorflow-alert-sshd_config";
+  sshd = lib.getExe' config.services.openssh.package "sshd";
+  sshdExec = "${sshd} -D -e -f /etc/${sshdConfigFile}";
+  sshdUnit = config.systemd.services.errorflow-alert-sshd;
+  sshdTasksMax = 32;
+  sshdMemoryMiB = 128;
+  sshdMemoryMax = "${toString sshdMemoryMiB}M";
+  sshdText = config.systemd.units."errorflow-alert-sshd.service".text;
+  limits = [ "MemoryMax=${sshdMemoryMax}" "TasksMax=${toString sshdTasksMax}" ];
+  renderedLimits = lib.sort builtins.lessThan (lib.filter
+    (line: builtins.match "[[:space:]]*(MemoryMax|TasksMax)[[:space:]]*=.*" line != null)
+    (lib.splitString "\n" sshdText));
+  sections = lib.splitString "\n[Service]\n" ("\n" + sshdText);
+  # Check the [Service] section and reject later assignments to either limit.
+  serviceLines = lib.optionals (builtins.length sections == 2)
+    (lib.splitString "\n" (builtins.head
+      (builtins.split "\n[ \t]*\\[" ("\n" + builtins.elemAt sections 1))));
+  firewallUnit = "firewall.service";
+  tailnetInterface = "tailscale0";
+  listenFile = "/run/errorflow-alert-sshd/tailnet.conf";
+  prepareListenAddresses = pkgs.writeShellScript "errorflow-alert-listen-addresses" ''
+    set -eu
+
+    if ! IFS= read -r cgroup_entry < /proc/self/cgroup || [[ "$cgroup_entry" != 0::/* ]]; then
+      echo "errorflow-alert-sshd: cannot identify the service's cgroup v2 path" >&2
+      exit 1
+    fi
+    cgroup_dir="/sys/fs/cgroup''${cgroup_entry#0::}"
+    check_limit() {
+      local actual
+      if ! IFS= read -r actual < "$cgroup_dir/$1" || [[ "$actual" != "$2" ]]; then
+        echo "errorflow-alert-sshd: expected $1=$2 in $cgroup_dir, got ''${actual:-unavailable}" >&2
+        exit 1
+      fi
+    }
+    check_limit pids.max ${toString sshdTasksMax}
+    check_limit memory.max ${toString (sshdMemoryMiB * 1024 * 1024)}
+
+    listen_addresses() {
+      family="$1"
+      shift
+      ${lib.getExe' pkgs.iproute2 "ip"} -o "$family" address show dev ${tailnetInterface} "$@" 2>/dev/null |
+        ${lib.getExe pkgs.gawk} '{ sub(/\/.*/, "", $4); print "ListenAddress " $4 }'
+    }
+
+    # tailscaled can be active before its addresses are assigned.
+    deadline=$((SECONDS + 60))
+    while (( SECONDS < deadline )); do
+      ipv4="$(listen_addresses -4 to 100.64.0.0/10)"
+      ipv6="$(listen_addresses -6 to fd7a:115c:a1e0::/48 -tentative -dadfailed)"
+      if [[ -n "$ipv4" && -n "$ipv6" ]]; then
+        printf '%s\n' "$ipv4" "$ipv6" > ${listenFile}
+        exit 0
+      fi
+      sleep 1
+    done
+    echo "errorflow-alert-sshd: waiting for tailnet IPv4 and IPv6 addresses on ${tailnetInterface} timed out" >&2
+    exit 1
+  '';
+  sshdConfig = ''
+    Port ${toString port}
+    ListenAddress 127.0.0.1
+    ListenAddress ::1
+    Include ${listenFile}
+    HostKey /etc/ssh/ssh_host_ed25519_key
+    PidFile none
+    AllowUsers errorflow-alert
+    AuthorizedKeysFile /etc/${keyFile}
+    AuthorizedKeysCommand none
+    TrustedUserCAKeys none
+    AuthenticationMethods publickey
+    PasswordAuthentication no
+    KbdInteractiveAuthentication no
+    PermitRootLogin no
+    UsePAM yes
+    PAMServiceName errorflow-alert-sshd
+    DisableForwarding yes
+    PermitTTY no
+    PermitUserRC no
+    MaxSessions 1
+    MaxStartups 8:30:16
+    PerSourcePenalties max:30s
+    LoginGraceTime 10s
+    UnusedConnectionTimeout 15s
+    ChannelTimeout session:*=20s
+    ClientAliveInterval 5s
+    ClientAliveCountMax 2
+    LogLevel VERBOSE
+  '';
+  firewall = config.networking.firewall;
+  privateInterfaces = [ "lo" tailnetInterface ];
+  publicRules = [ firewall ] ++ builtins.attrValues (builtins.removeAttrs firewall.interfaces privateInterfaces);
+  allowsRelayPort = rules: lib.elem port rules.allowedTCPPorts
+    || lib.any (range: range.from <= port && port <= range.to) rules.allowedTCPPortRanges;
   addresses = config.sancta-choir.adminKeys.macAddresses;
   octet = "(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])";
   isIPv4 = address:
@@ -37,7 +132,7 @@ let
   credential = lib.optional (secret != null) "telegram-env:${secret.path}";
   ledgerUnit = "errorflow-alert-ledger.service";
   socketUnit = "errorflow-alert.socket";
-  after = [ "agenix-install-secrets.service" "network-online.target" ledgerUnit ];
+  after = [ "agenix-install-secrets.service" "network-online.target" "time-sync.target" ledgerUnit ];
   wants = [ "network-online.target" ];
   serviceConfig = {
     User = "errorflow-send";
@@ -57,6 +152,11 @@ let
     LogRateLimitIntervalSec = "10s";
     LogRateLimitBurst = 20;
   };
+  telegramCredential = {
+    LoadCredential = credential;
+    # An absent runtime file otherwise fails the unit before Python can reply 75.
+    SetCredential = "telegram-env:unavailable";
+  };
 in
 {
   options.services.errorflow-alert = {
@@ -70,6 +170,14 @@ in
       type = lib.types.str;
       default = "backup-telegram-env";
       description = "Name of the root-owned agenix runtime secret containing the Telegram bot token and chat ID.";
+    };
+    tailscaleSshAclChecked = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        Confirms the effective Tailscale SSH policy on choir excludes errorflow-alert,
+        including group and wildcard rules. Required when provisioning a relay key.
+      '';
     };
   };
 
@@ -89,6 +197,28 @@ in
           && builtins.elem secret.group [ "root" "0" ]
           && secret.mode == "0400";
         message = "errorflow-alert requires a declared root-owned 0400 agenix secret at a runtime path under /run.";
+      }
+      {
+        assertion = cfg.tailscaleSshAclChecked;
+        message = "errorflow-alert requires tailscaleSshAclChecked after verifying the effective Tailscale SSH policy excludes the relay account.";
+      }
+      {
+        assertion = sshdUnit.enable && lib.elem "multi-user.target" sshdUnit.wantedBy
+          && (sshdUnit.serviceConfig.ExecStart or null) == sshdExec
+          && renderedLimits == limits
+          && lib.all (limit: lib.elem limit serviceLines) limits
+          && (sshdUnit.serviceConfig.KillMode or null) == "control-group"
+          && !(sshdUnit.serviceConfig.Delegate or false)
+          && config.environment.etc.${sshdConfigFile}.enable
+          && config.environment.etc.${sshdConfigFile}.text == sshdConfig
+          && !(lib.hasInfix "pam_systemd.so" config.security.pam.services.errorflow-alert-sshd.text);
+        message = "errorflow-alert requires the dedicated sshd with TasksMax=32, MemoryMax=128M, connection timeouts and sessions confined to its cgroup.";
+      }
+      {
+        assertion = firewall.enable
+          && lib.all (iface: lib.elem iface privateInterfaces) firewall.trustedInterfaces
+          && !(lib.any allowsRelayPort publicRules);
+        message = "errorflow-alert requires an enabled firewall with TCP ${toString port} private to the tailnet and loopback.";
       }
     ];
 
@@ -113,6 +243,33 @@ in
       mode = "0444";
       user = "root";
       group = "root";
+    };
+
+    environment.etc.${sshdConfigFile}.text = sshdConfig;
+    security.pam.services.errorflow-alert-sshd = {
+      unixAuth = false;
+      # pam_systemd would move the session out of the relay's service cgroup.
+      startSession = false;
+    };
+    systemd.services.errorflow-alert-sshd = {
+      description = "Tailnet SSH listener for the urgent alert relay";
+      wantedBy = [ "multi-user.target" ];
+      requires = [ "sshd-keygen.service" ];
+      bindsTo = [ firewallUnit ];
+      after = [ "network.target" "sshd-keygen.service" "tailscaled.service" firewallUnit ];
+      restartTriggers = [ config.environment.etc.${sshdConfigFile}.source ];
+      environment.LD_LIBRARY_PATH = config.system.nssModules.path;
+      serviceConfig = {
+        ExecStartPre = prepareListenAddresses;
+        ExecStart = sshdExec;
+        RuntimeDirectory = "errorflow-alert-sshd";
+        Restart = "on-failure";
+        RestartSec = "2s";
+        KillMode = "control-group";
+        TasksMax = sshdTasksMax;
+        MemoryMax = sshdMemoryMax;
+        MemorySwapMax = 0;
+      };
     };
 
     systemd.tmpfiles.rules = [
@@ -156,9 +313,8 @@ in
       after = after ++ [ socketUnit ];
       inherit wants;
       requires = [ ledgerUnit socketUnit ];
-      serviceConfig = serviceConfig // {
+      serviceConfig = serviceConfig // telegramCredential // {
         ExecStart = "${relay}/bin/errorflow-alert-send";
-        LoadCredential = credential;
         Restart = "on-failure";
         RestartSec = "2s";
       };
@@ -167,10 +323,9 @@ in
       description = "Send pending urgent alert overflow summary";
       inherit after wants;
       requires = [ ledgerUnit ];
-      serviceConfig = serviceConfig // {
+      serviceConfig = serviceConfig // telegramCredential // {
         Type = "oneshot";
         ExecStart = "${relay}/bin/errorflow-alert-send --overflow";
-        LoadCredential = credential;
         # Include the ledger wait as well as the HTTPS timeout.
         TimeoutStartSec = "12s";
       };

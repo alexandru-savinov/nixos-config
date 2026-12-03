@@ -3603,6 +3603,7 @@ let
             {
               services.errorflow-alert.enable = lib.mkForce enable;
               services.errorflow-alert.publicKey = publicKey;
+              services.errorflow-alert.tailscaleSshAclChecked = lib.mkDefault true;
               sancta-choir.adminKeys.macAddresses = lib.mkForce macAddresses;
             }
             extra
@@ -3623,11 +3624,14 @@ let
               ssh.extraConfig;
           in
           builtins.hashString "sha256" text == inactiveSshHash;
-        keyFile = "ssh/authorized_keys.errorflow-alert-2222";
+        keyFile = "ssh/authorized_keys.errorflow-alert-2223";
+        sshdConfigFile = "ssh/errorflow-alert-sshd_config";
         absent = c:
           !(c.users.users ? errorflow-alert || c.users.users ? errorflow-send
             || c.users.groups ? errorflow-alert || c.users.groups ? errorflow-send
-            || c.environment.etc ? ${keyFile} || c.systemd.sockets ? errorflow-alert
+            || c.environment.etc ? ${keyFile} || c.environment.etc ? ${sshdConfigFile}
+            || c.systemd.sockets ? errorflow-alert || c.systemd.services ? errorflow-alert-sshd
+            || c.environment.etc ? "pam.d/errorflow-alert-sshd" || c.systemd.services ? errorflow-alert-ledger
             || c.systemd.services ? errorflow-alert-send || c.systemd.services ? errorflow-alert-overflow
             || c.systemd.timers ? errorflow-alert-overflow
             || lib.any (lib.hasInfix "errorflow-alert") c.systemd.tmpfiles.rules
@@ -3646,8 +3650,20 @@ let
           && user.openssh.authorizedKeys.keys == [ ] && user.openssh.authorizedKeys.keyFiles == [ ];
         package = lib.removeSuffix "/bin/errorflow-alert-gate" account.shell;
         ssh = cfg.services.openssh.extraConfig;
-        relayMatch = "Match User errorflow-alert LocalPort 2222";
         genericMatch = "Match LocalPort 2222";
+        sshdUnit = cfg.systemd.services.errorflow-alert-sshd;
+        sshdText = cfg.systemd.units."errorflow-alert-sshd.service".text;
+        sshdPreStart = sshdUnit.serviceConfig.ExecStartPre or "";
+        rejectsRenderedUnit = text:
+          let
+            overridden = extend true key addresses {
+              systemd.units."errorflow-alert-sshd.service".text = lib.mkForce text;
+            };
+          in
+          lib.any (a: !a.assertion && lib.hasPrefix "errorflow-alert requires the dedicated sshd" a.message)
+            overridden.assertions
+          && !(builtins.tryEval (forceEval overridden)).success;
+        relaySsh = cfg.environment.etc.${sshdConfigFile}.text;
         socketUnit = cfg.systemd.sockets.errorflow-alert;
         sendUnit = cfg.systemd.services.errorflow-alert-send;
         overflowUnit = cfg.systemd.services.errorflow-alert-overflow;
@@ -3676,13 +3692,35 @@ let
         cleanUnit = name:
           let unit = cfg.systemd.units."${name}.service".text;
           in lib.hasInfix "LoadCredential=telegram-env:${credentialPath}\n" unit
+            && lib.hasInfix "SetCredential=telegram-env:unavailable\n" unit
             && lib.all (value: !(lib.hasInfix value unit))
             [ "EnvironmentFile=" "TELEGRAM_BOT_TOKEN" "TELEGRAM_CHAT_ID" "backup-telegram-env.age" ];
         checks = {
           disabled = !base.services.errorflow-alert.enable && base.services.errorflow-alert.publicKey == null
+            && !base.services.errorflow-alert.tailscaleSshAclChecked
             && absent base && absent unprovisioned && absent disabledWithKey;
           inactiveSsh = lib.all sameInactiveSsh [ base unprovisioned disabledWithKey ];
           enabled = !rejects cfg;
+          activationGates = lib.all (override: rejects (extend true key addresses override)) [
+            { services.errorflow-alert.tailscaleSshAclChecked = false; }
+            { systemd.services.errorflow-alert-sshd.enable = false; }
+            { systemd.services.errorflow-alert-sshd.serviceConfig.TasksMax = lib.mkForce "infinity"; }
+            { systemd.services.errorflow-alert-sshd.serviceConfig.MemoryMax = lib.mkForce "infinity"; }
+            { environment.etc.${sshdConfigFile}.text = lib.mkForce "Port 2223\n"; }
+            { security.pam.services.errorflow-alert-sshd.startSession = lib.mkForce true; }
+            { networking.firewall.allowedTCPPorts = [ 2223 ]; }
+            { networking.firewall.interfaces.eth0.allowedTCPPortRanges = [{ from = 2200; to = 2300; }]; }
+          ];
+          renderedLimits = lib.all rejectsRenderedUnit [
+            (lib.replaceStrings [ "TasksMax=32\n" ] [ "" ] sshdText)
+            (lib.replaceStrings [ "MemoryMax=128M\n" ] [ "" ] sshdText)
+            (lib.replaceStrings [ "TasksMax=32\n" ] [ "TasksMax=32\nTasksMax = infinity\n" ] sshdText)
+          ];
+          runtimeLimits = lib.hasSuffix "-errorflow-alert-listen-addresses" sshdPreStart
+            && lib.all (line: lib.elem line (lib.splitString "\n" sshdText)) [
+            "ExecStartPre=${sshdPreStart}"
+            "MemorySwapMax=0"
+          ];
           invalidKeys = lib.all (bad: rejects (extend true bad addresses { })) [
             "restrict ${key}"
             "${key}\n${key}"
@@ -3714,21 +3752,33 @@ let
             cfg.security.sudo.extraRules;
           key = keyEntry.text == ''restrict,from="100.64.0.9,fd7a:115c:a1e0::9",command="${package}/bin/errorflow-alert-submit" ${key}'' + "\n"
             && keyEntry.mode == "0444" && keyEntry.user == "root" && keyEntry.group == "root";
-          ssh = lib.hasInfix ''
-            Match User errorflow-alert LocalPort 2222
-              AuthorizedKeysFile /etc/ssh/authorized_keys.errorflow-alert-2222
-              AuthorizedKeysCommand none
-              TrustedUserCAKeys none
-              AuthenticationMethods publickey
-              DisableForwarding yes
-              PermitTTY no
-              PermitUserRC no
-              MaxSessions 1
-          ''
-            ssh
-          && !(lib.hasInfix genericMatch (builtins.head (lib.splitString relayMatch ssh)))
-          && lib.hasInfix "Match LocalPort 22\n  DenyUsers alexandru agent diag sancta sancta-inbox errorflow-alert\n" ssh
-          && lib.hasInfix "${genericMatch}\n  AllowUsers alexandru agent sancta diag sancta-inbox errorflow-alert\n" ssh;
+          ssh = lib.hasInfix "Match LocalPort 22\n  DenyUsers alexandru agent diag sancta sancta-inbox errorflow-alert\n" ssh
+            && lib.hasInfix "${genericMatch}\n  AllowUsers alexandru agent sancta diag sancta-inbox\n" ssh
+            && !(lib.hasInfix keyFile ssh)
+            && lib.all (line: lib.elem line (lib.splitString "\n" relaySsh)) [
+            "Port 2223"
+            "ListenAddress 127.0.0.1"
+            "ListenAddress ::1"
+            "Include /run/errorflow-alert-sshd/tailnet.conf"
+            "AllowUsers errorflow-alert"
+            "AuthorizedKeysFile /etc/${keyFile}"
+            "AuthorizedKeysCommand none"
+            "TrustedUserCAKeys none"
+            "AuthenticationMethods publickey"
+            "DisableForwarding yes"
+            "PermitTTY no"
+            "PermitUserRC no"
+            "PAMServiceName errorflow-alert-sshd"
+            "MaxSessions 1"
+            "PerSourcePenalties max:30s"
+            "UnusedConnectionTimeout 15s"
+            "ChannelTimeout session:*=20s"
+            "ClientAliveInterval 5s"
+            "ClientAliveCountMax 2"
+          ]
+            && sshdUnit.serviceConfig.TasksMax == 32 && sshdUnit.serviceConfig.MemoryMax == "128M"
+            && lib.elem "firewall.service" sshdUnit.bindsTo && lib.elem "firewall.service" sshdUnit.after
+            && !cfg.security.pam.services.errorflow-alert-sshd.startSession;
           transport = !cfg.services.openssh.openFirewall && cfg.networking.firewall.enable
             && builtins.elem "tailscale0" cfg.networking.firewall.trustedInterfaces
             && builtins.elem "--ssh" cfg.services.tailscale.extraUpFlags
