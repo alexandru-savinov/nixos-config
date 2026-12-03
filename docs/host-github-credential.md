@@ -43,6 +43,12 @@ the same parser and command flag definitions as the binary that receives the
 PAT. Each host that enables the module builds `gh` from source because the
 patched derivation has no hit in the stock Nixpkgs binary cache.
 
+If the patch stops applying after a Nixpkgs `gh` version bump, the host build
+fails and blocks the Nixpkgs update until the patch is rebased. If the patch
+requires a non-trivial rebase twice, replace it with a wrapper that accepts
+repository selectors only in the canonical forms `OWNER/REPO` and
+`https://github.com/...`.
+
 ## Credential boundaries
 
 The agenix PAT file is owned by the configured account and has mode `0400`.
@@ -51,6 +57,11 @@ routes the account's `gh` and Git credential operations through one managed
 path that fails closed on invalid host selectors and refuses callers running
 as a different UID. Under the audited configuration, the PAT stays out of
 other credential helpers, the Nix store, unit environments, and logs.
+
+The launcher leaves an agent running as that account with direct access to
+the PAT even when untrusted pull request, issue, or shared content steers the
+agent's actions. The controls for that scenario are the PAT's repository
+scope, its 30-day expiry, and branch protection on `main`.
 
 GitHub CLI holds the PAT in `GH_TOKEN` while it runs. A process with permission
 to inspect that environment can obtain the PAT. Commands under `pr`, `issue`,
