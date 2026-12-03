@@ -132,11 +132,12 @@ let
         #   (run 46507032148: chown-fake raises OSError 95 in xattr_set; the
         #   fifo test's fake-super upload exits 23 on the same error).
         # - protected-regular: chowns a file to uid 5001 without a root
-        #   check. A sandbox whose user namespace leaves that uid unmapped
-        #   returns EINVAL, and the test only skips on PermissionError (the
-        #   sancta-choir host build of 426414c failed this way). Every other
-        #   test that chowns to a foreign uid skips unless root, or treats any
-        #   OSError as a skip (chown), so a non-root sandbox skips them.
+        #   check. Its helper handles only PermissionError (falling back to
+        #   unshare); a sandbox whose user namespace leaves that uid unmapped
+        #   returns EINVAL instead, which fails the test (the sancta-choir
+        #   host build of 426414c failed this way). The other tests that
+        #   chown to a foreign uid do so only as root, or ignore OSError
+        #   (chown, the variety fixture).
         # variety-symlink-traversal compares this rsync against an older peer
         # (RSYNC_PEER). With no peer it compares the build with itself, and it
         # builds the same variety tree before reaching its own no-peer skip,
