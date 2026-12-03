@@ -14,8 +14,10 @@ import time
 import paramiko
 
 
-CGROUP = Path("/sys/fs/cgroup/system.slice/errorflow-alert-sshd.service")
+RELAY_UNIT = "errorflow-alert-sshd.service"
+CGROUP = Path("/sys/fs/cgroup/system.slice") / RELAY_UNIT
 CEILING = 32
+RECOVERY_TIMEOUT = 45  # Allow the relay's 30-second accumulated penalty to expire.
 HOST = "127.0.0.1"
 PORT = 2223
 SOURCE = "100.64.0.9"
@@ -129,16 +131,24 @@ def relay_diagnostics():
             counters[name] = str(exc)
     try:
         service = subprocess.check_output(
-            ["systemctl", "show", "-p", "MainPID,NRestarts,Result", "errorflow-alert-sshd.service"],
+            ["systemctl", "show", "-p", "MainPID,NRestarts,Result", RELAY_UNIT],
             text=True, timeout=5,
         ).splitlines()
     except (OSError, subprocess.SubprocessError) as exc:
         service = str(exc)
-    return f"cgroup={counters}, sshd={service}"
+    try:
+        journal = subprocess.check_output(
+            ["journalctl", "-b", "-u", RELAY_UNIT, "--no-pager", "-o", "short-monotonic"],
+            text=True, timeout=5,
+        )
+        penalties = [line for line in journal.splitlines() if "penalt" in line.lower()][-20:]
+    except (OSError, subprocess.SubprocessError) as exc:
+        penalties = str(exc)
+    return f"cgroup={counters}, sshd={service}, sshd penalty journal={penalties}"
 
 
 def check_recovery():
-    deadline = time.monotonic() + 15
+    deadline = time.monotonic() + RECOVERY_TIMEOUT
     for open_session in (False, True):
         last_error = None
         while time.monotonic() < deadline:
@@ -151,14 +161,16 @@ def check_recovery():
                 time.sleep(0.25)
         else:
             raise AssertionError(
-                f"relay did not recover within 15s (session channel={open_session}, "
+                f"relay did not recover within {RECOVERY_TIMEOUT}s (session channel={open_session}, "
                 f"last error={last_error!r}, {relay_diagnostics()})"
             )
     while time.monotonic() < deadline:
         if int((CGROUP / "pids.current").read_text()) < CEILING:
             return
         time.sleep(0.1)
-    raise AssertionError(f"relay tasks did not drop below {CEILING} within 15s ({relay_diagnostics()})")
+    raise AssertionError(
+        f"relay tasks did not drop below {CEILING} within {RECOVERY_TIMEOUT}s ({relay_diagnostics()})"
+    )
 
 
 def check_running_session_timeout(transport, channel, keepalives, started):

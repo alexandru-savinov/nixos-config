@@ -86,6 +86,7 @@ let
     PermitUserRC no
     MaxSessions 1
     MaxStartups 8:30:16
+    PerSourcePenalties max:30s
     LoginGraceTime 10s
     UnusedConnectionTimeout 15s
     ChannelTimeout session:*=20s

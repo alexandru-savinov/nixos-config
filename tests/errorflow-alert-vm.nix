@@ -243,7 +243,7 @@ pkgs.testers.runNixOSTest {
 
     # Exercise load on the relay before deliberately failing its startup.
     with subtest("a capped relay cgroup leaves owner logins available during reconnects"):
-        choir.succeed("${fixturePython}/bin/python3 ${./fixtures/errorflow-alert-ssh.py}", timeout=105)
+        choir.succeed("${fixturePython}/bin/python3 ${./fixtures/errorflow-alert-ssh.py}", timeout=135)
 
     with subtest("the relay pre-start checks effective limits in its own cgroup"):
         unit = "errorflow-alert-sshd.service"
