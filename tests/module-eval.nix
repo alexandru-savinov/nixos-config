@@ -2227,7 +2227,7 @@ let
             && secret.group == group && secret.mode == "0400";
           launcherPinned = launcher != null && launcherPath == "/etc/${etcPath}"
             && on.environment.etc.${etcPath}.source == lib.getExe launcher
-            && launcher.gh == lib.getExe pkgs.gh
+            && launcher.gh == lib.getExe launcher.managedGh
             && launcher.credential == runtimePath;
           onlyDeclaredHelper = gitConfig == lib.concatStringsSep "\n" [
             (gitINI { user.name = "Test Account"; })

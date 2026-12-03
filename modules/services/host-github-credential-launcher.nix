@@ -59,6 +59,6 @@ stdenv.mkDerivation {
     install -m755 gh "$out/bin/gh"
     runHook postInstall
   '';
-  passthru = { inherit configDir credential; gh = bindings.GH; };
+  passthru = { inherit configDir credential managedGh; gh = bindings.GH; };
   meta.mainProgram = "gh";
 }

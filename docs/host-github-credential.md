@@ -35,13 +35,22 @@ For `api`, use a relative endpoint with `--include`, `--silent`, `--method`,
 `--raw-field`, or `--input -` as needed. Send JSON on stdin for typed values
 and filter output separately.
 
+## Why the module rebuilds GitHub CLI
+
+The module patches `gh` to add a validation mode that the launcher invokes
+before handing the PAT to `gh`. Building the validator into the CLI lets it use
+the same parser and command flag definitions as the binary that receives the
+PAT. Each host that enables the module builds `gh` from source because the
+patched derivation has no hit in the stock Nixpkgs binary cache.
+
+## Credential boundaries
+
 The agenix PAT file is owned by the configured account and has mode `0400`.
 Any process running as that account can read the token directly. The launcher
 routes the account's `gh` and Git credential operations through one managed
-path that fails closed, restricts credential destinations to `github.com`,
-keeps the PAT out of other credential helpers, the Nix store, unit
-environments, and logs under the audited configuration, and refuses callers
-running as a different UID.
+path that fails closed on invalid host selectors and refuses callers running
+as a different UID. Under the audited configuration, the PAT stays out of
+other credential helpers, the Nix store, unit environments, and logs.
 
 GitHub CLI holds the PAT in `GH_TOKEN` while it runs. A process with permission
 to inspect that environment can obtain the PAT. Commands under `pr`, `issue`,
@@ -53,6 +62,15 @@ refuse `auth token` and `auth status -t`. GitHub CLI can spawn Git with the
 token in its environment, and Git can use account and repository
 configuration, including configured helpers and hooks. The managed Git helper
 returns the PAT to Git for a successful HTTPS lookup for GitHub.com.
+
+For some authenticated Git operations, `gh` registers its own executable as a
+credential helper. That helper bypasses the launcher's HTTPS `github.com`
+check. Global or repository-local Git config controlled by the account can
+redirect a request through a `url.*.insteadOf` rewrite or a configured push URL.
+If the internal helper supplies the PAT for the resulting host, Git can send
+it there. The same account can already read the `0400` PAT file. GitHub CLI
+also uses its internal helper for gist clones at `gist.github.com`, a GitHub
+host.
 
 The Home Manager Git include resets earlier GitHub.com credential helpers.
 Later configuration such as `~/.gitconfig` and repository-local config can
