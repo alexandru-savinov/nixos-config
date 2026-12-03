@@ -5,10 +5,11 @@ set -euo pipefail
 LC_ALL=C
 
 gh=$1
-id_bin=$2
-account=$3
-credential=$4
-shift 4
+validator=$2
+id_bin=$3
+account=$4
+credential=$5
+shift 5
 
 operation=
 if [[ ${1-} == auth && ${2-} == git-credential ]]; then
@@ -47,114 +48,6 @@ if [[ ${1-} == auth && ${2-} == git-credential ]]; then
   done
   [[ $protocol == https && $host == github.com ]] || fail 'the Git helper requires https://github.com'
 fi
-
-require_github_host() {
-  local host=${1,,}
-  [[ $host == github.com ]] || fail 'the managed gh requires github.com'
-}
-
-check_repo_host() {
-  # gh also accepts [HOST/]OWNER/REPO with an undotted hostname.
-  local repo=${1-}
-  local hosted_repo='^([^/[:space:]]+)/[^/[:space:]]+/[^/[:space:]]+$'
-  if [[ $repo =~ $hosted_repo ]]; then
-    require_github_host "${BASH_REMATCH[1]}"
-  fi
-}
-
-check_hosts() {
-  local arg value authority
-  local url='[[:alpha:]][[:alnum:]+.-]*://([^/?#[:space:]<>]*)|(^|[[:space:]=(<])//([^/?#[:space:]<>]+)'
-  local scp='(^|[[:space:]=(<])[[:alnum:]_.+-]+@([^/:[:space:]]+):'
-  local bare='(^|[[:space:]=(<])([[:alnum:]][[:alnum:]-]*([.][[:alnum:]-]+)+|localhost)[/:][^[:space:]/]'
-  local short_repo='^-[a-zA-QS-Z]*R=?(.*)$'
-  while (( $# )); do
-    arg=$1
-    value=$arg
-    # Check URLs in flag values and text as well as standalone URL arguments.
-    while [[ $value =~ $url ]]; do
-      authority=${BASH_REMATCH[1]:-${BASH_REMATCH[3]}}
-      authority=${authority##*@}
-      require_github_host "${authority%%:*}"
-      value=x${value#*"${BASH_REMATCH[0]}"}
-    done
-    value=$arg
-    while [[ $value =~ $scp ]]; do
-      require_github_host "${BASH_REMATCH[2]}"
-      value=x${value#*"${BASH_REMATCH[0]}"}
-    done
-    value=$arg
-    while [[ $value =~ $bare ]]; do
-      require_github_host "${BASH_REMATCH[2]}"
-      value=x${value#*"${BASH_REMATCH[0]}"}
-    done
-    case $arg in
-      --hostname|--host) require_github_host "${2-}" ;;
-      --hostname=*|--host=*) require_github_host "${arg#*=}" ;;
-      --repo|-R) check_repo_host "${2-}" ;;
-      --repo=*|-R=*) check_repo_host "${arg#*=}" ;;
-      -*)
-        if [[ $arg =~ $short_repo ]]; then
-          check_repo_host "${BASH_REMATCH[1]:-${2-}}"
-        fi
-        ;;
-    esac
-    shift
-  done
-}
-
-find_command() {
-  # Cobra skips flag values while looking for a command. Only --help and
-  # the root --version have implicit values at the levels checked here.
-  local level=$1
-  shift
-  command_index=1
-  while (( $# )); do
-    case $1 in
-      --)
-        if [[ $level == repo-target ]]; then
-          ((command_index += 1))
-        else
-          command_index=$((command_index + $#))
-        fi
-        return
-        ;;
-      --help|--*=*|'') ;;
-      --*|-?)
-        if [[ $level == root && $1 == --version ||
-              $level == repo-target && ( $1 == --web || $1 == -w || $1 == --no-upstream ) ]]; then
-          :
-        elif (( $# > 1 )); then
-          shift
-          ((command_index += 1))
-        fi
-        ;;
-      -*) ;;
-      *) return ;;
-    esac
-    shift
-    ((command_index += 1))
-  done
-}
-
-check_clone_options() {
-  # gh forwards arguments after -- directly to Git. Keep ordinary clone
-  # options, and reject overrides that select a program, template or config.
-  local option
-  for option; do
-    [[ $option == -- ]] && break
-    shift
-  done
-  if (( $# )); then shift; fi
-  for option; do
-    option=${option%%=*}
-    if [[ $option =~ ^-[vqnls46]*[cu] ||
-          ( $option == --?* && ( --config == "$option"* ||
-             --template == "$option"* || --upload-pack == "$option"* ) ) ]]; then
-      fail 'Git clone program, template and config overrides are disabled'
-    fi
-  done
-}
 
 check_api_args() {
   # Pass only canonical arguments to gh. Absolute URLs, repository
@@ -211,16 +104,10 @@ check_api_args() {
 
 if [[ $operation != get ]]; then
   args=("$@")
-  check_hosts "$@"
-  find_command root "$@"
-  set -- "${@:command_index}"
   case ${1-} in
-    api)
-      [[ ${args[0]} == api ]] || fail 'put API options after gh api'
-      check_api_args "${@:2}"
-      ;;
+    api) check_api_args "${@:2}" ;;
     auth)
-      [[ ${args[0]} == auth && ${2-} == status ]] ||
+      [[ ${2-} == status ]] ||
         fail 'the managed gh allows only masked auth status and the Git credential protocol'
       shift 2
       case $# in
@@ -237,24 +124,7 @@ if [[ $operation != get ]]; then
       esac
       args=(auth status --hostname github.com)
       ;;
-    extension|extensions|ext|alias|codespace|cs|gpg-key|ssh-key|secret|variable|browse)
-      fail 'this gh command is disabled for the managed account'
-      ;;
-    config|repo|gist)
-      group=$1
-      find_command group "${@:2}"
-      set -- "${@:$((command_index + 1))}"
-      case $group:${1-} in
-        config:set) fail 'gh config set is disabled for the managed account' ;;
-        repo:clone|gist:clone) check_clone_options "${@:2}" ;;
-      esac
-      case $group:${1-} in
-        repo:archive|repo:clone|repo:delete|repo:edit|repo:fork|repo:set-default|repo:sync|repo:unarchive|repo:view)
-          find_command repo-target "${@:2}"
-          check_repo_host "${@:$((command_index + 1)):1}"
-          ;;
-      esac
-      ;;
+    *) HOST_GITHUB_CREDENTIAL_VALIDATE=1 "$validator" "$@" ;;
   esac
 fi
 

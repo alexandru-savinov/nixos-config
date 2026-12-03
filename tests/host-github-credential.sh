@@ -30,13 +30,20 @@ launch() {
     VISUAL="$work/ambient/program" EDITOR="$work/ambient/program" \
     GH_BROWSER="$work/ambient/program" BROWSER="$work/ambient/program" \
     XDG_CONFIG_HOME="$work/ambient" XDG_DATA_HOME="$work/ambient" LC_ALL=C \
-    GIT_CONFIG_COUNT=4 HTTPS_PROXY=http://other.example "$launcher" "$@"
+    HOST_GITHUB_CREDENTIAL_VALIDATE=1 GIT_CONFIG_COUNT=4 HTTPS_PROXY=http://other.example "$launcher" "$@"
 }
 
 refuse() {
   local status=0
   launch "$@" > stdout 2> stderr || status=$?
   [[ $status == 1 && ! -s stdout && -s stderr && ! -e calls && ! -e mock-error ]]
+}
+
+pass() {
+  printf '%s\0' "$@" > expected-argv
+  launch "$@" > stdout 2> stderr
+  [[ -e passed-argv && ! -e mock-error ]]
+  rm expected-argv passed-argv
 }
 
 fail_get() {
@@ -109,6 +116,9 @@ refuse repo clone owner/repo -- --config=core.editor=false
 refuse repo clone owner/repo -- -qc core.editor=false
 refuse repo clone owner/repo -- --templ local-template
 refuse gist clone 1234 -- --upload-pack=false
+refuse repo fork --clone owner/repo -- --config=core.editor=false
+refuse repo fork owner/repo --clone=true
+refuse repo fork owner/repo --clone=1 --clone=false
 refuse api user --verbose
 refuse api user --jq .
 refuse api user --template '{{.}}'
@@ -133,18 +143,50 @@ refuse api --repo other.example/owner/repo user
 refuse pr view https://other.example/owner/repo/pull/1
 refuse pr view https://github.com.other.example/owner/repo/pull/1
 refuse pr view //other.example/owner/repo/pull/1
+refuse issue close --comment 'https://other.example/free-text' https://other.example/owner/repo/issues/1
 refuse pr list --repo=other/owner/repo
 refuse issue list --repo other.example/owner/repo
 refuse issue list -Rother.example/owner/repo
 refuse pr view -wRother/owner/repo 1
 refuse repo view other.example/owner/repo
 refuse repo view --json name intranet/owner/repo
-refuse repo clone --no-upstream intranet/owner/repo
+refuse repo clone -u upstream intranet/owner/repo
 refuse repo clone git@other.example:owner/repo.git
 refuse repo clone file:///tmp/repository
 refuse config get git_protocol --host=other.example
-refuse issue create --body 'See https://github.com/owner/repo and https://other.example/issue'
-refuse api user --raw-field 'note=https://other.example/'
+for host in other.example tenant.ghe.com; do
+  refuse config get -h "$host" git_protocol
+  refuse config get git_protocol "-h$host"
+  refuse config list "-h=$host"
+  refuse config list --host "$host"
+  refuse at trusted-root --hostname "$host"
+  refuse at trusted-root "--hostname=$host"
+  refuse issue transfer 1 "$host/owner/repo"
+  refuse repo new "$host/owner/repo"
+  refuse repo sync --source "$host/owner/repo"
+  refuse issue develop 1 --branch-repo "$host/owner/repo"
+  refuse issue edit 1 "https://$host/owner/repo/issues/2"
+done
+for selector in \
+  '' owner owner/ owner//repo github.com/owner/repo/extra \
+  other/owner/repo tenant.ghe.com/owner/repo ghe.com/owner/repo \
+  ' tenant.ghe.com/owner/repo' 'tenant.ghe.com /owner/repo' 'tenant.ghe.com/ow ner/repo' \
+  'tenant.ghe.com/owner/re po' 'owner/repo ' 'github.com/ow ner/repo' \
+  $'github.com/owner/\trepo' $'github.com/ow\nner/repo' $'github.com/owner/repo\xc2\xa0' \
+  https://tenant.ghe.com/owner/repo https://github.com@tenant.ghe.com/owner/repo \
+  https://www.github.com/owner/repo https://github.com/owner/repo/pull/1 \
+  https://github.com/owner/re%20po https://github.com/a%2Fb/repo https:/github.com/owner/repo \
+  git+ssh://git@tenant.ghe.com/owner/repo git@tenant.ghe.com:owner/repo.git; do
+  refuse issue list --repo "$selector"
+  refuse issue list "--repo=$selector"
+  refuse issue list -R "$selector"
+  refuse pr view "-wR=$selector" 1
+done
+refuse issue list -Rtenant.ghe.com/owner/repo
+refuse issue list -Rtenant.ghe.com/owner/repo --repo owner/repo
+refuse repo view -- tenant.ghe.com/owner/repo
+refuse issue close --comment --repo=tenant.ghe.com/ignored/text -Rtenant.ghe.com/owner/repo 1
+refuse search issues --repo owner/repo,tenant.ghe.com/owner/repo fixture
 fail_get $'protocol=https\nhost=other.example\n'
 fail_get $'protocol=http\nhost=github.com\n'
 fail_get "$request"$'url=https://other.example\n'
@@ -191,11 +233,46 @@ cmp calls expected-calls
 echo 'Ordinary gh commands preserve argv and cwd and use the passwd home and pinned environment'
 echo 'Editor and browser commands exit 1 without running caller programs'
 rm calls
+
+for selector in \
+  owner/repo '.'/repo github.com/owner/repo GITHUB.COM/owner/repo \
+  https://github.com/owner/repo.git https://github.com:443/owner/repo \
+  https://user@github.com//owner/repo/ git://github.com/owner/repo \
+  git+https://github.com/owner/repo git@github.com:owner/repo.git \
+  ssh://git@github.com:22/owner/repo git+ssh://git@github.com/owner/repo; do
+  pass issue list --repo "$selector"
+  pass issue list "--repo=$selector"
+  pass issue list -R "$selector"
+  pass pr view "-wR$selector" 1
+done
+pass pr view -wR=github.com/owner/repo 1
+pass pr view HTTPS://github.com/owner/repo/pull/1
+pass issue -R github.com/owner/repo list
+pass repo view -- github.com/owner/repo
+pass repo clone https://github.com/owner/repo/pull/1
+pass repo fork github.com/owner/repo --clone=false
+pass config get -h github.com git_protocol
+pass config list -hgithub.com
+pass config list --host=github.com
+pass at trusted-root --hostname github.com
+pass search issues --repo owner/repo,github.com/other/repo fixture
+pass search repos 'https://other.example/owner/repo'
+pass issue create --body $'See https://github.com/owner/repo and https://other.example/issue\n--repo=tenant.ghe.com/owner/repo'
+pass issue create --body '--repo=tenant.ghe.com/owner/repo' --title 'https://outside.example/title'
+pass pr create -t '--hostname=tenant.ghe.com' -bhttps://other.example/pr
+pass issue close 1 --comment=-htenant.ghe.com
+pass repo create -h https://other.example/homepage owner/repo
+printf '%s\n' 'https://other.example/issue' '--repo=tenant.ghe.com/owner/repo' > body.md
+pass pr create --title 'See https://other.example/title' --body-file body.md
+pass api --raw-field='note=https://other.example/' user
+echo 'Selectors follow the pinned parser and free-text values preserve argv'
+
 git_fill
 [[ $(cat stdout) == "$expected" && $(cat calls) == 'auth git-credential get' && ! -e mock-error ]]
 "$real_launcher" auth git-credential get <<< "$request" > stdout
 [[ $(cat stdout) == "$expected" ]]
 [[ $("$real_launcher" config get git_protocol) == https ]]
+[[ $("$real_launcher" config get -h github.com git_protocol) == https ]]
 echo 'Built launcher passes Git get with mock and pinned gh'
 
 for mode in failed wrong-host missing-password wrong-password nul-byte; do

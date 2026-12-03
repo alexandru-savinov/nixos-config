@@ -1,7 +1,7 @@
 { pkgs
 , account
 , credential
-, gh ? pkgs.lib.getExe pkgs.gh
+, gh ? null
 , id ? pkgs.lib.getExe' pkgs.coreutils "id"
 }:
 
@@ -10,6 +10,19 @@ let
   # Linux starts the entry point without a dynamic loader or its environment.
   isLinux = pkgs.stdenv.hostPlatform.isLinux;
   stdenv = if isLinux then pkgs.pkgsStatic.stdenv else pkgs.stdenv;
+  # Build the validator into the same CLI so its parser and flag definitions
+  # always match the binary that receives the PAT.
+  managedGh = pkgs.gh.overrideAttrs (old: {
+    preBuild = (old.preBuild or "") + ''
+      cp ${./host-github-credential-validate.go} internal/ghcmd/host_github_credential.go
+      substituteInPlace cmd/gh/main.go \
+        --replace-fail 'code := ghcmd.Main()' \
+        'if os.Getenv("HOST_GITHUB_CREDENTIAL_VALIDATE") == "1" {
+          os.Exit(ghcmd.ValidateManagedArgs(os.Args[1:]))
+        }
+        code := ghcmd.Main()'
+    '';
+  });
   configDir = pkgs.writeTextDir "config.yml" ''
     version: "1"
     git_protocol: https
@@ -20,7 +33,8 @@ let
   bindings = {
     BASH = lib.getExe pkgs.bash;
     LAUNCHER_SCRIPT = "${./host-github-credential.sh}";
-    GH = gh;
+    GH = if gh == null then lib.getExe managedGh else gh;
+    VALIDATOR = lib.getExe managedGh;
     ID = id;
     ACCOUNT = account;
     CREDENTIAL = credential;
@@ -45,6 +59,6 @@ stdenv.mkDerivation {
     install -m755 gh "$out/bin/gh"
     runHook postInstall
   '';
-  passthru = { inherit configDir gh credential; };
+  passthru = { inherit configDir credential; gh = bindings.GH; };
   meta.mainProgram = "gh";
 }

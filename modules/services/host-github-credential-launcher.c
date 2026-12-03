@@ -26,7 +26,7 @@ int main(int argc, char *argv[])
         return start_failed(argc, argv);
     snprintf(home, home_len, "HOME=%s", account->pw_dir);
 
-    char *const prefix[] = { BASH, "-p", LAUNCHER_SCRIPT, GH, ID, ACCOUNT, CREDENTIAL };
+    char *const prefix[] = { BASH, "-p", LAUNCHER_SCRIPT, GH, VALIDATOR, ID, ACCOUNT, CREDENTIAL };
     char *const fixed_env[] = {
         "PATH=" PINNED_PATH,
         home,

@@ -47,9 +47,20 @@ let
     check test "''${GH_PAGER-}" = cat
     check test "''${PAGER-}" = cat
     for var in BASH_ENV ENV GH_DEBUG GH_REPO GITHUB_TOKEN GIT_CONFIG_COUNT HTTPS_PROXY \
-      GH_BROWSER VISUAL XDG_CONFIG_HOME LC_ALL; do
+      GH_BROWSER VISUAL XDG_CONFIG_HOME LC_ALL HOST_GITHUB_CREDENTIAL_VALIDATE; do
       check test ! -v "$var"
     done
+
+    if [[ -e expected-argv ]]; then
+      mapfile -d "" -t expected < expected-argv
+      check test "$#" = "''${#expected[@]}"
+      for arg; do
+        check test "$arg" = "''${expected[0]}"
+        expected=("''${expected[@]:1}")
+      done
+      touch passed-argv
+      exit 0
+    fi
 
     case "$*" in
       'api user'|'api -i user'|'api --method=POST --input=- graphql'|\
