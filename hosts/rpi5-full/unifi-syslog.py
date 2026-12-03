@@ -33,6 +33,11 @@ RFC3164 = re.compile(
     r"^(?P<timestamp>[A-Z][a-z]{2} [ 0-9][0-9] [0-9:]{8}) "
     r"(?P<host>\S+) (.*)$", re.DOTALL,
 )
+RFC3164_WITHOUT_PRI = re.compile(
+    r"^(?P<timestamp>(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) "
+    r"(?:0[1-9]| [1-9]|[12][0-9]|3[01]) (?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]) "
+    r"(?P<host>[!-~]{1,255}) (?=CEF:)",
+)
 CEF_FIELD = re.compile(r"(?:\\.|[^\\|])*\|")
 CEF_KEY = re.compile(r"(?<!\S)([A-Za-z][A-Za-z0-9_.-]*)=")
 
@@ -61,7 +66,16 @@ def syslog(raw):
     body = raw.removeprefix("\ufeff")
     pri = PRI.match(body)
     if pri is None:
-        return {}, body
+        header = RFC3164_WITHOUT_PRI.match(raw)
+        if header is None:
+            return {}, body
+        try:
+            month, day, time_of_day = header["timestamp"].split()
+            hour, minute, second = map(int, time_of_day.split(":"))
+            datetime(2000, MONTHS.index(month) + 1, int(day), hour, minute, second)
+        except ValueError:
+            return {}, body
+        return {"format": "rfc3164", **header.groupdict()}, raw[header.end():]
     priority = int(pri[1])
     if priority > 191:
         return {}, raw
