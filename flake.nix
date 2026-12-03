@@ -440,6 +440,7 @@
           # one on a public IP does not; a blind engine is red, never clean.
           soc-vigil-alarms = import ./tests/soc-vigil-alarms.nix { inherit pkgs; };
           unifi-syslog = import ./tests/unifi-syslog.nix { inherit pkgs; };
+          host-github-credential = import ./tests/host-github-credential.nix { inherit pkgs; };
           soc-audit-vm = import ./tests/soc-audit-vm.nix { inherit pkgs; };
 
           # The absence guard's clock, driven in BOTH directions against the

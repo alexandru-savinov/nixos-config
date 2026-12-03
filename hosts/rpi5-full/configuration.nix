@@ -70,6 +70,7 @@ in
     ../../modules/system/cache-trust.nix # trusted-public-keys allow-list (sq099)
 
     ../../modules/services/codex.nix
+    ../../modules/services/host-github-credential.nix
     ../../modules/services/kindle-stub
     ../../modules/services/vigil.nix
     ./rpi5-serve.nix
@@ -172,6 +173,14 @@ in
     # (so checks don't depend on an off-PATH store python + hand-rolled framing)
     pkgs.websocat
   ];
+
+  # Enable at cutover with the ciphertext and its recipient in secrets/secrets.nix.
+  services.host-github-credential = {
+    enable = false;
+    user = "nixos";
+    secretName = "rpi5-github-pat";
+    file = "${self}/secrets/rpi5-github-pat.age";
+  };
 
   # Agenix secrets for additional services
   age.secrets =
