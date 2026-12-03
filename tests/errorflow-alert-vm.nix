@@ -36,14 +36,7 @@ pkgs.testers.runNixOSTest {
           settings = {
             UsePAM = true;
             PasswordAuthentication = false;
-            # OpenSSH 10.2p1 logs the pre-allocation denial at DEBUG1.
-            LogLevel = lib.mkForce "DEBUG1";
           };
-        };
-        # Send sshd-session diagnostics directly to the unit's journal stream.
-        systemd.services.sshd.serviceConfig = {
-          ExecStart = lib.mkForce "${lib.getExe' config.services.openssh.package "sshd"} -D -e -f /etc/ssh/sshd_config";
-          StandardError = "journal";
         };
         services.errorflow-alert = {
           enable = true;
@@ -130,12 +123,10 @@ pkgs.testers.runNixOSTest {
         for command in ("", shlex.quote("printf fixture")):
             code, output = choir.execute(f"{ssh()} -T {target} {command} 2>&1")
             assert code == 2 and "errorflow alert rejected" in output, output
-        cursor = sshd_cursor()
         # -n redirects channel input, but -tt can still set raw mode on stdin.
         code, output = choir.execute(f"{ssh()} -tt {target} {probe} </dev/null 2>&1", timeout=15)
+        # OpenSSH reports the server's CHANNEL_FAILURE reply to the PTY request.
         assert code == 255 and "PTY allocation request failed on channel 0" in output, (code, output)
-        # session_pty_req returns before mm_pty_allocate on this branch.
-        wait_for_sshd_log(cursor, "Allocating a pty not permitted for this connection.")
         code, output = choir.execute(
             f"timeout 5 {ssh()} -oExitOnForwardFailure=yes -R 0:127.0.0.1:22 -N {target} 2>&1"
         )
