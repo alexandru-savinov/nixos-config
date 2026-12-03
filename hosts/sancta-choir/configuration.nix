@@ -73,6 +73,7 @@
     ../../modules/services/soc-vigil-alarms.nix # the two root-only SOC alarms, as vigil stamps
     ../../modules/users/root.nix
     ../../modules/services/codex.nix
+    ../../modules/services/host-github-credential.nix
     ../../modules/services/vigil.nix
     ../../modules/services/claude-shared.nix
     ../../modules/services/tailscale.nix
@@ -281,6 +282,14 @@
 
   # herdr (terminal workspace server + its sudo deploy wrapper) was retired
   # 2026-11-23: unused. Its user's files under /var/lib/herdr are left on disk.
+
+  # Enable at cutover with the ciphertext and its recipient in secrets/secrets.nix.
+  services.host-github-credential = {
+    enable = false;
+    user = "sancta";
+    secretName = "choir-github-pat";
+    file = "${self}/secrets/choir-github-pat.age";
+  };
 
   # Agenix secrets (defaults: owner=root, group=root, mode=0400)
   age.secrets =

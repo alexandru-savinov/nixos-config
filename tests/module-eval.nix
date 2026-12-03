@@ -2167,6 +2167,87 @@ let
       else
         builtins.throw "FAIL: sancta-choir absent-guard wiring — failed checks: ${builtins.toJSON failed}";
 
+    # ── Host GitHub credential ───────────────────────────────────
+    host-github-credential =
+      let
+        inherit (nixpkgs) lib;
+        user = "github-test";
+        group = "github-test-group";
+        secretName = "github-test-pat";
+        file = "/var/lib/github-test/ciphertext.age";
+        runtimePath = "/var/lib/github-test/runtime-pat";
+        fixture = modules: evalConfig {
+          modules = [
+            self.inputs.agenix.nixosModules.default
+            self.inputs.home-manager.nixosModules.home-manager
+            ../modules/services/host-github-credential.nix
+            {
+              users.groups.${group} = { };
+              users.users.${user} = { inherit group; isNormalUser = true; };
+              home-manager.useGlobalPkgs = true;
+              home-manager.users.${user} = {
+                home.stateVersion = "25.11";
+                programs.git = {
+                  enable = true;
+                  settings.user.name = "Test Account";
+                  includes = [{ path = "/etc/existing.gitconfig"; }];
+                };
+              };
+              services.host-github-credential = { inherit user secretName file; };
+            }
+          ] ++ modules;
+        };
+        off = fixture [ ];
+        on = fixture [{
+          services.host-github-credential.enable = true;
+          age.identityPaths = [ "/var/lib/github-test/host-key" ];
+          age.secrets.${secretName}.path = runtimePath;
+        }];
+        secret = on.age.secrets.${secretName};
+        hm = on.home-manager.users.${user};
+        offHome = off.home-manager.users.${user};
+        inherit (on.services.host-github-credential) launcherPath;
+        launcher = lib.findFirst (p: (p.meta.mainProgram or "") == "gh") null hm.home.packages;
+        include = (lib.last hm.programs.git.includes).path;
+        gitConfig = hm.xdg.configFile."git/config".text;
+        checks = {
+          disabledIsInert = !off.services.host-github-credential.enable
+            && off.services.host-github-credential.launcherPath == null
+            && off.age.secrets == { }
+            && builtins.length offHome.programs.git.includes == 1
+            && lib.all (p: (p.meta.mainProgram or "") != "gh") offHome.home.packages;
+          ageFilePermissions = secret.file == file && secret.owner == user
+            && secret.group == group && secret.mode == "0400";
+          launcherPinned = launcher != null && launcherPath == lib.getExe launcher
+            && lib.hasPrefix "${builtins.storeDir}/" launcherPath
+            && lib.hasInfix (builtins.unsafeDiscardStringContext (lib.getExe pkgs.gh)) launcher.text
+            && lib.hasInfix runtimePath launcher.text;
+          orderedHelper = include.text == ''
+            [credential "https://github.com"]
+              helper =
+              helper = ${launcherPath} auth git-credential
+          '';
+          preservesGitConfig = hm.programs.git.settings.user.name == "Test Account"
+            && (builtins.head hm.programs.git.includes).path == "/etc/existing.gitconfig"
+            && lib.hasInfix (builtins.unsafeDiscardStringContext (toString include)) gitConfig;
+          noTokenInGeneratedText = lib.all (s: !lib.hasInfix "GH_TOKEN" s) [
+            launcher.text
+            include.text
+            gitConfig
+          ] && !(on.environment.variables ? GH_TOKEN)
+          && lib.all
+            (unit: !lib.hasInfix "GH_TOKEN" (builtins.toJSON [
+              unit.environment
+              (unit.serviceConfig.Environment or [ ])
+              (unit.serviceConfig.EnvironmentFile or [ ])
+            ]))
+            (builtins.attrValues on.systemd.services);
+        };
+        failed = builtins.attrNames (lib.filterAttrs (_: v: !v) checks);
+      in
+      if failed == [ ] then forceEval on && forceEval off
+      else builtins.throw "FAIL: host GitHub credential — failed checks: ${builtins.toJSON failed}";
+
     # ── sancta-soc-page ───────────────────────────────────────────
     sancta-soc-page-choir-wiring = checkSocPageChoirWiring self.nixosConfigurations.sancta-choir;
 
@@ -3568,7 +3649,7 @@ let
 in
 pkgs.runCommand "module-eval-tests"
 {
-  nativeBuildInputs = [ pkgs.gnugrep ];
+  nativeBuildInputs = [ pkgs.git pkgs.gnugrep ];
   passthru = { inherit tests; };
 }
   # deepSeq ensures all test thunks are forced before the builder runs.
@@ -3576,6 +3657,7 @@ pkgs.runCommand "module-eval-tests"
     builtins.deepSeq allResults ''
       ${nixpkgs.lib.concatMapStringsSep "\n" (line: "grep -Fx -- ${nixpkgs.lib.escapeShellArg line} ${nixpkgs.lib.escapeShellArg sanctaPolicy} >/dev/null") sanctaPolicyLines}
       echo "Sancta generated backend resource policy passed"
+      ${pkgs.bash}/bin/bash ${./host-github-credential.sh} ${../modules/services/host-github-credential.sh}
       echo "All ${toString testCount} module evaluation tests passed:"
       ${builtins.concatStringsSep "\n" (map (name: "echo '  ✓ ${name}'") testNames)}
       echo "${toString testNames}" > $out
