@@ -36,6 +36,8 @@ is deferred. Empty and malformed datagrams increment `rejected` and leave
 `lines` and `last_received` unchanged. `ambiguous` counts valid datagrams with
 duplicate CEF extension fields. Each affected record also lists extra
 occurrences by field in `duplicate_fields`.
+UniFi SIEM forwarding sends RFC 3164 headers without a PRI, and the receiver
+accepts only CEF bodies in that format.
 The receiver processes up to 100 datagrams from the allowed sender per
 monotonic clock second. Excess datagrams increment `rate_limited` before
 parsing and leave no event record. The service runs with a 20% CPU quota,
