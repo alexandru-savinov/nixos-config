@@ -35,6 +35,7 @@ RESPONSES = {
 }
 HOUR = 3600
 DAY = 24 * HOUR
+LEDGER_LOCK_TIMEOUT = 3
 
 
 class Request(NamedTuple):
@@ -112,7 +113,8 @@ def submit():
         print(RESPONSES[REJECTED])
         return REJECTED
 
-    deadline = time.monotonic() + 8
+    # Allow for command parsing, ledger contention, and the 6s HTTPS timeout.
+    deadline = time.monotonic() + 12
     status = TEMPORARY
     # Once sending starts, a lost reply cannot distinguish admission from
     # rejection. Treat it as unknown so a replay uses the same ID.
@@ -196,10 +198,15 @@ class Ledger:
         # The listener and timer share this lock through HTTPS and settlement.
         # A crash drops it, leaving the committed reservation as unknown.
         with (self.directory / "lock").open("ab") as lock:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                raise Unavailable("ledger-busy") from None
+            deadline = time.monotonic() + LEDGER_LOCK_TIMEOUT
+            while (remaining := deadline - time.monotonic()) > 0:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    time.sleep(min(0.05, remaining))
+            else:
+                raise Unavailable("ledger-busy")
 
             if self.blocked.exists():
                 raise Unavailable("ledger-recovery-required")
@@ -437,12 +444,22 @@ def serve(listener, uid, ledger, send):
 
 
 def sender():
+    ledger = Ledger(Path(os.environ["STATE_DIRECTORY"]))
+    if sys.argv[1:] == ["--init-ledger"]:
+        try:
+            with ledger.open():
+                return OK
+        except Unavailable as error:
+            log(f"reason=startup-ledger-unavailable detail={error}")
+        except (sqlite3.Error, OSError):
+            log("reason=startup-ledger-unavailable detail=ledger-io")
+        return TEMPORARY
+
     try:
         send = telegram_sender(*read_credential())
     except (OSError, KeyError, ValueError, Unavailable, ImportError):
         log("reason=credential-or-client-unavailable")
         return TEMPORARY
-    ledger = Ledger(Path(os.environ["STATE_DIRECTORY"]))
     if sys.argv[1:] == ["--overflow"]:
         return operate(ledger, send)
     if sys.argv[1:] or (
@@ -450,12 +467,6 @@ def sender():
     ) != (str(os.getpid()), "1"):
         log("reason=missing-activation-socket")
         return TEMPORARY
-    # Open the ledger on startup even when the first connection stalls.
-    try:
-        with ledger.open():
-            pass
-    except (Unavailable, sqlite3.Error, OSError):
-        log("reason=startup-ledger-unavailable")
     with socket.socket(fileno=3) as listener:
         serve(listener, pwd.getpwnam("errorflow-alert").pw_uid, ledger, send)
 

@@ -35,7 +35,11 @@ let
     && lib.all (part: part != "." && part != "..") (lib.splitString "/" path)
     && !(builtins.hasContext path);
   credential = lib.optional (secret != null) "telegram-env:${secret.path}";
-  after = [ "agenix-install-secrets.service" "network-online.target" ];
+  ledgerUnit = "errorflow-alert-ledger.service";
+  after = [ "agenix-install-secrets.service" "network-online.target" ledgerUnit ];
+  # Order both consumers after the same initialization attempt. If it fails,
+  # the sender can still answer requests with the ledger's fail-closed status.
+  wants = [ "network-online.target" ledgerUnit ];
   serviceConfig = {
     User = "errorflow-send";
     Group = "errorflow-send";
@@ -51,7 +55,6 @@ let
     StateDirectory = "errorflow-alert";
     StateDirectoryMode = "0700";
     LimitCORE = 0;
-    LoadCredential = credential;
     LogRateLimitIntervalSec = "10s";
     LogRateLimitBurst = 20;
   };
@@ -132,25 +135,35 @@ in
         RemoveOnStop = true;
       };
     };
+    systemd.services.errorflow-alert-ledger = {
+      description = "Initialize the urgent alert ledger";
+      serviceConfig = serviceConfig // {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        ExecStart = "${relay}/bin/errorflow-alert-send --init-ledger";
+      };
+    };
     systemd.services.errorflow-alert-send = {
       description = "Urgent alert relay sender";
       after = after ++ [ "errorflow-alert.socket" ];
-      wants = [ "network-online.target" ];
+      inherit wants;
       requires = [ "errorflow-alert.socket" ];
       serviceConfig = serviceConfig // {
         ExecStart = "${relay}/bin/errorflow-alert-send";
+        LoadCredential = credential;
         Restart = "on-failure";
         RestartSec = "2s";
       };
     };
     systemd.services.errorflow-alert-overflow = {
       description = "Send pending urgent alert overflow summary";
-      inherit after;
-      wants = [ "network-online.target" ];
+      inherit after wants;
       serviceConfig = serviceConfig // {
         Type = "oneshot";
         ExecStart = "${relay}/bin/errorflow-alert-send --overflow";
-        TimeoutStartSec = "8s";
+        LoadCredential = credential;
+        # Include the ledger wait as well as the HTTPS timeout.
+        TimeoutStartSec = "12s";
       };
     };
     systemd.timers.errorflow-alert-overflow = {

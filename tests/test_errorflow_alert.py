@@ -1,6 +1,7 @@
 """Local forced-command and delivery fixtures with synthetic IDs."""
 
 import contextlib
+from concurrent.futures import ThreadPoolExecutor
 import importlib.util
 import io
 import json
@@ -8,6 +9,8 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from threading import Event
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -205,13 +208,55 @@ with relay["Ledger"](Path(sys.argv[2])).open() as db:
         self.assertEqual(self.deliver(when=first_attempt + relay.DAY), relay.OK)
         self.assertEqual(self.messages[5:], ["errorflow URGENT: 1 more items rate-limited"])
 
-    def test_two_attempts_including_unknown_reservation_and_no_overlap(self):
+    def test_probe_and_alert_wait_for_overflow_to_release_ledger(self):
+        with self.ledger.open() as db, db:
+            db.execute("UPDATE overflow SET pending = 2")
+
+        sending = Event()
+        release = Event()
+
+        def send_summary(message):
+            sending.set()
+            self.assertTrue(release.wait(timeout=5))
+            return self.send(message)
+
+        probe = relay.validate(relay.PROBE)
+        alert = self.item(0)
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            overflow = pool.submit(relay.operate, relay.Ledger(self.directory), send_summary)
+            try:
+                self.assertTrue(sending.wait(timeout=2))
+                requests = [
+                    pool.submit(relay.operate, relay.Ledger(self.directory), self.send, request)
+                    for request in (probe, alert)
+                ]
+                for result in requests:
+                    with self.assertRaises(TimeoutError):
+                        result.result(timeout=0.05)
+            finally:
+                release.set()
+            self.assertEqual(overflow.result(timeout=2), relay.OK)
+            for result in requests:
+                self.assertEqual(result.result(timeout=2), relay.OK)
+
+        self.assertEqual(self.messages, ["errorflow URGENT: 2 more items rate-limited", alert.message()])
+
+    def test_alert_returns_75_when_ledger_lock_wait_expires(self):
+        request = self.item(0)
+        with self.ledger.open() as db, patch.object(relay, "log") as log:
+            started = time.monotonic()
+            self.assertEqual(relay.operate(relay.Ledger(self.directory), self.send, request), 75)
+            elapsed = time.monotonic() - started
+            log.assert_called_once_with("reason=ledger-busy")
+            self.assertEqual(db.execute("SELECT count(*) FROM reservations").fetchone(), (0,))
+        self.assertGreaterEqual(elapsed, 3)
+        self.assertLess(elapsed, 5)
+        self.assertEqual(self.messages, [])
+
+    def test_two_attempts_including_unknown_reservation(self):
         request = self.item(0)
         with self.ledger.open() as db:
             self.assertEqual(relay.reserve(db, request, self.now)[0], 4)
-            with self.assertRaisesRegex(relay.Unavailable, "ledger-busy"):
-                with relay.Ledger(self.directory).open():
-                    self.fail("a concurrent sender acquired the ledger")
         self.ledger = relay.Ledger(self.directory)
         self.confirm = False
         self.assertEqual(self.deliver(0), 4)
@@ -234,6 +279,19 @@ with relay["Ledger"](Path(sys.argv[2])).open() as db:
         self.ledger.path.unlink()
         self.assertEqual(relay.operate(self.ledger, self.send, probe), 75)
         self.assertFalse(self.ledger.path.exists())
+
+    def test_startup_initializes_without_credentials_and_reports_missing_ledger(self):
+        with (
+            patch.dict(relay.os.environ, {"STATE_DIRECTORY": str(self.directory)}, clear=True),
+            patch.object(relay.sys, "argv", ["errorflow-alert-send", "--init-ledger"]),
+            patch.object(relay, "log") as log,
+        ):
+            self.assertEqual(relay.sender(), relay.OK)
+            self.assertTrue(self.ledger.initialized.is_file())
+            self.ledger.path.unlink()
+            self.assertEqual(relay.sender(), 75)
+            log.assert_called_once_with("reason=startup-ledger-unavailable detail=ledger-missing")
+            self.assertFalse(self.ledger.path.exists())
 
     def test_corruption_moves_all_files_aside_and_stays_closed(self):
         self.assertEqual(self.deliver(0), 0)
