@@ -280,7 +280,9 @@ def reserve(db, request, now):
             "SELECT pending, last_summary FROM overflow"
         ).fetchone()
         if not full and pending and (last_summary is None or last_summary <= now - DAY):
-            db.execute("UPDATE overflow SET pending = 0, last_summary = ?", (now,))
+            # Every attempt spends quota and starts the rolling-day limit.
+            # Keep the count durable until the send is confirmed and settled.
+            db.execute("UPDATE overflow SET last_summary = ?", (now,))
             db.execute("INSERT INTO reservations VALUES (?)", (now,))
             log(f"event=overflow-reserved count={pending}")
             status = OK if request is None else TEMPORARY
@@ -313,17 +315,20 @@ def deliver(db, request, send, now):
         return status
     sent = send(message)
     log("delivery=confirmed" if sent else "delivery=unconfirmed")
-    if status == UNCONFIRMED and sent:
-        try:
-            with db:
+    on_failure = UNCONFIRMED if request is None else status
+    if not sent:
+        return on_failure
+    try:
+        with db:
+            if status == UNCONFIRMED:
                 db.execute("UPDATE items SET status = ? WHERE id = ?", (OK, request.id))
-        except sqlite3.Error:
-            log("reason=ledger-settlement-failed")
-            return UNCONFIRMED
-        return OK
-    if request is None and not sent:
-        return UNCONFIRMED
-    return status
+            else:
+                # The ledger lock prevents new overflow entries during the send.
+                db.execute("UPDATE overflow SET pending = 0")
+    except sqlite3.Error:
+        log("reason=ledger-settlement-failed")
+        return on_failure
+    return OK if status == UNCONFIRMED else status
 
 
 def read_credential():

@@ -155,6 +155,56 @@ class LedgerTest(unittest.TestCase):
         self.assertEqual(self.messages[-1], "errorflow URGENT: 1 more items rate-limited")
         self.assertEqual(self.deliver(21, self.now + relay.DAY), 0)
 
+    def test_overflow_failed_send_retries_on_later_tick(self):
+        for index in range(5):
+            self.assertEqual(self.deliver(index), relay.OK)
+        self.assertEqual(self.deliver(5), relay.LIMITED)
+
+        first_attempt = self.now + relay.HOUR
+        self.confirm = False
+        self.assertEqual(self.deliver(when=first_attempt), relay.UNCONFIRMED)
+        self.assertEqual(self.messages[-1], "errorflow URGENT: 1 more items rate-limited")
+
+        self.confirm = True
+        for index in range(6, 10):
+            self.assertEqual(self.deliver(index, first_attempt), relay.OK)
+        self.assertEqual(self.deliver(10, first_attempt), relay.LIMITED)
+        self.assertEqual(self.deliver(5, first_attempt), relay.LIMITED)
+        self.assertEqual(self.deliver(when=first_attempt + relay.DAY - 1), relay.OK)
+        self.assertEqual(len(self.messages), 10)
+
+        self.assertEqual(self.deliver(when=first_attempt + relay.DAY), relay.OK)
+        self.assertEqual(self.messages[-1], "errorflow URGENT: 2 more items rate-limited")
+        self.assertEqual(self.deliver(when=first_attempt + 2 * relay.DAY), relay.OK)
+        self.assertEqual(len(self.messages), 11)
+
+    def test_overflow_interruption_preserves_pending_and_reservation(self):
+        for index in range(5):
+            self.assertEqual(self.deliver(index), relay.OK)
+        self.assertEqual(self.deliver(5), relay.LIMITED)
+
+        first_attempt = self.now + relay.HOUR
+        result = subprocess.run([
+            sys.executable, "-B", "-c", """
+import os
+from pathlib import Path
+import runpy
+import sys
+
+relay = runpy.run_path(sys.argv[1])
+with relay["Ledger"](Path(sys.argv[2])).open() as db:
+    relay["deliver"](db, None, lambda _: os._exit(42), int(sys.argv[3]))
+""", str(SOURCE / "relay.py"), str(self.directory), str(first_attempt),
+        ], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 42, result.stderr)
+        with self.ledger.open() as db:
+            self.assertEqual(db.execute("SELECT pending, last_summary FROM overflow").fetchone(), (1, first_attempt))
+            self.assertEqual(db.execute("SELECT max(reserved_at) FROM reservations").fetchone(), (first_attempt,))
+        self.assertEqual(self.deliver(when=first_attempt + relay.DAY - 1), relay.OK)
+        self.assertEqual(len(self.messages), 5)
+        self.assertEqual(self.deliver(when=first_attempt + relay.DAY), relay.OK)
+        self.assertEqual(self.messages[5:], ["errorflow URGENT: 1 more items rate-limited"])
+
     def test_two_attempts_including_unknown_reservation_and_no_overlap(self):
         request = self.item(0)
         with self.ledger.open() as db:

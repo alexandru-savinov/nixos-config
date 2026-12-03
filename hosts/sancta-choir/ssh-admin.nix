@@ -7,11 +7,12 @@
 #
 # Keys come from the options below; every key is rendered with a `from=`
 # source restriction to the tailnet ranges; callers pass plain public keys
-# only. These keys gate OpenSSH only. While Tailscale SSH is on, the accounts
-# are reachable through it from the moment they exist, governed solely by the
-# tailnet policy's `ssh` rules (outside this repo), which must admit only
-# principals that already have root on this host. Stage 4 of the cutover
-# removes Tailscale SSH and those rules.
+# only. OpenSSH Match rules and key restrictions apply only to its own
+# listeners. Tailscale SSH on tailnet TCP 22 uses the tailnet policy's `ssh`
+# rules, which must admit only principals that already have root on this host.
+# Before provisioning errorflow-alert, the owner must confirm that the effective
+# Tailscale SSH policy excludes that account, including group and wildcard rules.
+# Stage 4 of the cutover removes Tailscale SSH and those rules.
 { config, lib, pkgs, ... }:
 
 let
@@ -236,8 +237,7 @@ in
             PermitTTY no
             PermitUserRC no
             SetEnv SANCTA_INBOX_OPENSSH=1
-        ''}
-        ${lib.optionalString relayEnabled ''
+        ''}${lib.optionalString relayEnabled ''
           Match User errorflow-alert LocalPort ${toString listenerPort}
             AuthorizedKeysFile /etc/ssh/authorized_keys.errorflow-alert-2222
             AuthorizedKeysCommand none

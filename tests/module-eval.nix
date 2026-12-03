@@ -3510,6 +3510,18 @@ let
         cfg = extend true key addresses { };
         unprovisioned = extend true null addresses { };
         disabledWithKey = extend false key addresses { };
+        # Choir's rendered extraConfig on origin/main at bbcf96a3c, with only the
+        # SFTP server's package path normalized so OpenSSH upgrades can change it.
+        inactiveSshHash = "d1868f36392f90c630025cb09c665f7e4428ab675610045f663069a85320e41a";
+        sameInactiveSsh = c:
+          let
+            ssh = c.services.openssh;
+            text = lib.replaceStrings
+              [ "${ssh.package}/libexec/sftp-server" ]
+              [ "/libexec/sftp-server" ]
+              ssh.extraConfig;
+          in
+          builtins.hashString "sha256" text == inactiveSshHash;
         keyFile = "ssh/authorized_keys.errorflow-alert-2222";
         absent = c:
           !(c.users.users ? errorflow-alert || c.users.users ? errorflow-send
@@ -3563,6 +3575,7 @@ let
         checks = {
           disabled = !base.services.errorflow-alert.enable && base.services.errorflow-alert.publicKey == null
             && absent base && absent unprovisioned && absent disabledWithKey;
+          inactiveSsh = lib.all sameInactiveSsh [ base unprovisioned disabledWithKey ];
           enabled = !rejects cfg;
           invalidKeys = lib.all (bad: rejects (extend true bad addresses { })) [
             "restrict ${key}"

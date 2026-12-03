@@ -120,10 +120,23 @@ pkgs.testers.runNixOSTest {
             f"-oBindAddress=100.64.0.9 {target}"
         )
 
-    with subtest("wrong source, host pin and OpenSSH port 22 are denied"):
-        for command in (ssh(source="100.64.0.10"), ssh(pin="/tmp/wrong-pin"), ssh(port=22)):
+    with subtest("wrong source and host pin are refused"):
+        for command in (ssh(source="100.64.0.10"), ssh(pin="/tmp/wrong-pin")):
             code, _ = choir.execute(f"{command} -T {target} {probe}")
             assert code == 255, command
+
+    with subtest("OpenSSH DenyUsers rejects the relay on port 22"):
+        cursor = choir.succeed(
+            "journalctl -u sshd.service -n 1 -o cat --show-cursor | sed -n 's/^-- cursor: //p'"
+        ).strip()
+        assert cursor
+        code, output = choir.execute(f"{ssh(port=22)} -T {target} {probe} 2>&1")
+        assert code == 255, output
+        denial = "User errorflow-alert from 100.64.0.9 not allowed because listed in DenyUsers"
+        choir.wait_until_succeeds(
+            f"journalctl -u sshd.service --after-cursor={shlex.quote(cursor)} -o cat"
+            f" | grep -F -- {shlex.quote(denial)}"
+        )
         choir.succeed(f"test $(wc -l < {messages}) -eq 1")
 
     with subtest("the timer checks persisted overflow without another client"):
