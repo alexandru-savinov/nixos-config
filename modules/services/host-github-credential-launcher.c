@@ -17,6 +17,9 @@ static int start_failed(int argc, char *argv[])
 
 int main(int argc, char *argv[])
 {
+    if (argc < 1)
+        return start_failed(argc, argv);
+
     const struct passwd *account = getpwuid(geteuid());
     if (account == NULL || account->pw_dir == NULL || account->pw_dir[0] != '/')
         return start_failed(argc, argv);

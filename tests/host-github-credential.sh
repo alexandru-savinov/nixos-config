@@ -3,6 +3,7 @@ set -Eeuo pipefail
 
 launcher=${1:?absolute path of the built launcher with the mock gh}
 real_launcher=${2:?absolute path of the built launcher with the pinned gh}
+zero_argc=${3:?absolute path of the zero-argc launcher fixture}
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 trap 'printf "Host GitHub credential test failed at line %s\n" "$LINENO" >&2; cat stderr mock-error 2>/dev/null || true' ERR
@@ -20,6 +21,14 @@ ln -s program ambient/git
 env -u HOME "$BASH" -p -c 'printf "%s\n" ~' > passwd-home
 pwd -P > expected-cwd
 export TERM=xterm-256color COLORTERM=truecolor NO_COLOR=1 LANG=POSIX
+
+status=0
+"$zero_argc" > stdout 2> stderr || status=$?
+if [[ $status != 1 || -s stdout || $(cat stderr) != 'host-github-credential: could not start the launcher' ]]; then
+  printf 'FAIL launcher with argc=0: expected startup failure, got status %s\n' "$status" >&2
+  exit 1
+fi
+echo 'PASS launcher with argc=0: startup failure'
 
 launch() {
   env BASH_ENV="$work/startup" ENV="$work/startup" PATH="$work/ambient" HOME="$work/ambient" \

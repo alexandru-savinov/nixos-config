@@ -2,6 +2,7 @@
 set -euo pipefail
 
 # Record what the actual Git subprocess receives. Never log token values.
+touch git-token-vars
 for name in GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN; do
   if [[ -v $name ]]; then
     printf '%s\n' "$name" >> git-token-vars

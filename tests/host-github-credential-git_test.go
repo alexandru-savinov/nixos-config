@@ -3,7 +3,6 @@ package ghcmd
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"os"
 	"os/exec"
@@ -43,6 +42,12 @@ func TestManagedGitCredential(t *testing.T) {
 			Stderr:  os.Stderr,
 		}
 	}
+	assertNoGitTokenVars := func(t *testing.T) {
+		t.Helper()
+		names, err := os.ReadFile("git-token-vars")
+		require.NoError(t, err)
+		require.Empty(t, strings.Fields(string(names)), "Git inherited token variables")
+	}
 
 	t.Run("git_child_environment", func(t *testing.T) {
 		client := setup(t)
@@ -50,11 +55,7 @@ func TestManagedGitCredential(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, cmd.Run())
 		require.FileExists(t, "git-args")
-		names, err := os.ReadFile("git-token-vars")
-		if !errors.Is(err, os.ErrNotExist) {
-			require.NoError(t, err)
-			t.Errorf("Git inherited token variables: %s", strings.Join(strings.Fields(string(names)), ", "))
-		}
+		assertNoGitTokenVars(t)
 	})
 
 	t.Run("registered_helper", func(t *testing.T) {
@@ -132,6 +133,7 @@ func TestManagedGitCredential(t *testing.T) {
 			credential, err := os.ReadFile("credential-" + operation)
 			require.NoError(t, err)
 			require.Equal(t, "protocol=https\nhost=github.com\nusername=x-access-token\npassword=fixture-token\n", string(credential))
+			assertNoGitTokenVars(t)
 		})
 	}
 }
