@@ -6,19 +6,14 @@
 
 let
   cfg = config.services.host-github-credential;
-  launcher = pkgs.writeShellApplication {
-    name = "gh";
-    meta.mainProgram = "gh";
-    text = ''
-      exec ${lib.getExe pkgs.bash} -p ${./host-github-credential.sh} ${lib.escapeShellArgs [
-        (lib.getExe pkgs.gh)
-        (lib.getExe' pkgs.coreutils "id")
-        cfg.user
-        config.age.secrets.${cfg.secretName}.path
-      ]} "$@"
-    '';
+  launcher = import ./host-github-credential-launcher.nix {
+    inherit pkgs;
+    account = cfg.user;
+    credential = config.age.secrets.${cfg.secretName}.path;
   };
+  etcPath = "host-github-credential/${cfg.user}/gh";
   gitInclude = pkgs.writeText "host-github-credential.gitconfig" ''
+    # ~/.gitconfig and repository-local config can add helpers after this reset.
     [credential "https://github.com"]
       helper =
       helper = ${cfg.launcherPath} auth git-credential
@@ -46,9 +41,9 @@ in
     launcherPath = lib.mkOption {
       type = lib.types.nullOr (lib.types.strMatching "/.*");
       readOnly = true;
-      default = if cfg.enable then lib.getExe launcher else null;
+      default = if cfg.enable then "/etc/${etcPath}" else null;
       defaultText = lib.literalExpression "null";
-      description = "Absolute path to use for calls outside the account's profile PATH.";
+      description = "Stable absolute path for the I-22 probe, timers, and other noninteractive managed gh calls.";
     };
   };
 
@@ -66,6 +61,8 @@ in
       group = config.users.users.${cfg.user}.group;
       mode = "0400";
     };
+
+    environment.etc.${etcPath}.source = lib.getExe launcher;
 
     home-manager.users.${cfg.user} = {
       home.packages = [ (lib.hiPrio launcher) ];
