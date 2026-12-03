@@ -74,87 +74,123 @@ func validateManagedArgs(args []string) error {
 }
 
 func validateManagedFlag(path string, flag *pflag.Flag, value string) error {
-	switch flag.Name {
-	case "host", "hostname":
-		return validateManagedHost(value)
-	case "repo":
-		if flag.Value.Type() == "stringSlice" {
-			if strings.ContainsFunc(value, unicode.IsSpace) {
-				return errSelectorWhitespace
-			}
-			// pflag uses CSV for repeated or comma-separated search filters.
-			selectors, err := csv.NewReader(strings.NewReader(value)).Read()
-			if err != nil {
-				return errors.New("invalid repository selectors")
-			}
-			for _, selector := range selectors {
-				if err := validateManagedRepo(selector); err != nil {
-					return err
-				}
-			}
-			return nil
-		}
-		return validateManagedRepo(value)
-	case "issue-repo", "branch-repo":
-		return validateManagedRepo(value)
-	}
-	switch path + " " + flag.Name {
-	case "gh repo sync source":
-		return validateManagedRepo(value)
-	case "gh repo create template":
-		return validateManagedRepoOrName(value)
-	case "gh project item-add url":
-		return validateManagedURL(value, url.Parse)
-	case "gh repo fork clone":
+	if path == "gh repo fork" && flag.Name == "clone" {
 		if clone, err := strconv.ParseBool(value); err != nil || clone {
 			return errors.New("gh repo fork --clone is disabled for the managed account")
 		}
 	}
+	validate := managedFlagValidator(path, flag)
+	if validate == nil {
+		return nil
+	}
+	if flag.Value.Type() != "stringSlice" {
+		return validate(value)
+	}
+
+	// pflag uses CSV for repeated or comma-separated selectors.
+	if strings.ContainsFunc(value, unicode.IsSpace) {
+		return errSelectorWhitespace
+	}
+	selectors, err := csv.NewReader(strings.NewReader(value)).Read()
+	if err != nil {
+		return errors.New("invalid GitHub selectors")
+	}
+	for _, selector := range selectors {
+		if err := validate(selector); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+func managedFlagValidator(path string, flag *pflag.Flag) func(string) error {
+	switch path + " " + flag.Name {
+	case "gh repo create homepage", "gh repo edit homepage", "gh attestation verify signer-repo":
+		// Homepage URLs are saved as metadata. Signer repo names are signature predicates.
+		return nil
+	case "gh repo create template":
+		return validateManagedRepoOrName
+	}
+	switch flag.Value.Type() {
+	case "string", "stringArray", "stringSlice":
+	default:
+		return nil
+	}
+
+	// gh declares selectors as string flags. Use their names, help metavariables
+	// and selector descriptions so new commands can reuse the same conventions.
+	metavar, usage := pflag.UnquoteUsage(flag)
+	name := flag.Name[strings.LastIndexByte(flag.Name, '-')+1:]
+	metavar = strings.ToLower(metavar)
+	usage = strings.ToLower(usage)
+	switch {
+	case name == "host", name == "hostname", metavar == "host", metavar == "hostname",
+		strings.HasPrefix(usage, "github host "), strings.HasPrefix(usage, "github hostname "):
+		return validateManagedHost
+	case name == "repo", name == "repos", name == "repository", name == "repositories",
+		metavar == "repo", metavar == "repository", metavar == "repositories",
+		strings.HasPrefix(usage, "source repository"), strings.HasPrefix(usage, "destination repository"):
+		return validateManagedRepo
+	case name == "url", metavar == "url", strings.HasPrefix(usage, "url "):
+		return func(value string) error { return validateManagedURL(value, url.Parse) }
+	default:
+		return nil // Titles, bodies, local paths and other non-selector values.
+	}
 }
 
 func validateManagedPositionals(path string, args []string) error {
 	if len(args) == 0 {
 		return nil
 	}
-	first := args[0]
+	// The shell launcher already validates api, auth status and auth git-credential.
+	// These remaining exemptions are query text, metadata, local paths or help topics.
+	switch path {
+	case "gh search code", "gh search commits", "gh search issues", "gh search prs", "gh search repos",
+		"gh agent-task create", "gh label create", "gh label delete", "gh label edit", "gh repo autolink create",
+		"gh workflow disable", "gh workflow enable", "gh workflow run", "gh workflow view",
+		"gh attestation inspect", "gh gist create", "gh repo deploy-key add",
+		"gh completion", "gh help", "gh version":
+		return nil
+	}
+
+	validateFirst := validateManagedReference
 	switch path {
 	case "gh credits", "gh repo credits", "gh repo edit", "gh repo fork", "gh repo set-default", "gh repo sync", "gh label clone":
-		return validateManagedRepo(first)
+		validateFirst = validateManagedRepo
 	case "gh repo archive", "gh repo create", "gh repo delete", "gh repo garden", "gh repo unarchive", "gh repo view":
-		return validateManagedRepoOrName(first)
-	case "gh issue transfer":
-		if len(args) > 1 {
-			if err := validateManagedRepo(args[1]); err != nil {
-				return err
-			}
-		}
-		return validateManagedReference(first)
-	case "gh issue edit":
-		for _, arg := range args {
-			if err := validateManagedReference(arg); err != nil {
-				return err
-			}
-		}
-		return nil
+		validateFirst = validateManagedRepoOrName
 	case "gh repo clone", "gh gist clone":
+		// Trailing operands are the local checkout path and Git clone options.
 		if err := validateManagedCloneOptions(args[1:]); err != nil {
 			return err
 		}
+		args = args[:1]
 		if path == "gh repo clone" {
 			// gh clone also accepts scp-style URLs and URLs to pages inside the repo.
-			if strings.ContainsRune(first, ':') {
-				return validateManagedURL(first, git.ParseURL)
+			if strings.ContainsRune(args[0], ':') {
+				return validateManagedURL(args[0], git.ParseURL)
 			}
-			return validateManagedRepoOrName(first)
+			validateFirst = validateManagedRepoOrName
 		}
-		return validateManagedReference(first)
-	case "gh agent-task view", "gh gist delete", "gh gist edit", "gh gist rename", "gh gist view",
-		"gh issue close", "gh issue comment", "gh issue delete", "gh issue develop", "gh issue lock", "gh issue pin",
-		"gh issue reopen", "gh issue unlock", "gh issue unpin", "gh issue view",
-		"gh pr checkout", "gh pr checks", "gh pr close", "gh pr comment", "gh pr diff", "gh pr edit",
-		"gh pr merge", "gh pr ready", "gh pr reopen", "gh pr revert", "gh pr review", "gh pr update-branch", "gh pr view":
-		return validateManagedReference(first)
+	case "gh gist edit", "gh gist rename", "gh release create", "gh release upload", "gh release delete-asset":
+		// Trailing operands are filenames, globs or asset names.
+		args = args[:1]
+	case "gh release verify-asset":
+		// The last operand is a local filename. The tag is optional.
+		args = args[:len(args)-1]
+	}
+
+	for i, arg := range args {
+		validate := validateManagedReference
+		switch {
+		case i == 0:
+			validate = validateFirst
+		case i == 1 && path == "gh issue transfer":
+			validate = validateManagedRepo
+		}
+		if err := validate(arg); err != nil {
+			return err
+		}
 	}
 	return nil
 }

@@ -143,6 +143,10 @@ refuse api --repo other.example/owner/repo user
 refuse pr view https://other.example/owner/repo/pull/1
 refuse pr view https://github.com.other.example/owner/repo/pull/1
 refuse pr view //other.example/owner/repo/pull/1
+refuse pr lock https://tenant.ghe.com/o/r/pull/1
+refuse pr unlock https://tenant.ghe.com/o/r/pull/1
+refuse release view https://tenant.ghe.com/o/r/releases/tag/v1
+refuse at trusted-root --tuf-url https://tenant.ghe.com/tuf
 refuse issue close --comment 'https://other.example/free-text' https://other.example/owner/repo/issues/1
 refuse pr list --repo=other/owner/repo
 refuse issue list --repo other.example/owner/repo
@@ -247,6 +251,8 @@ for selector in \
 done
 pass pr view -wR=github.com/owner/repo 1
 pass pr view HTTPS://github.com/owner/repo/pull/1
+pass pr lock 12
+pass pr create --title x --body 'see flake.nix:12 and https://claude.com/claude-code'
 pass issue -R github.com/owner/repo list
 pass repo view -- github.com/owner/repo
 pass repo clone https://github.com/owner/repo/pull/1
@@ -255,8 +261,13 @@ pass config get -h github.com git_protocol
 pass config list -hgithub.com
 pass config list --host=github.com
 pass at trusted-root --hostname github.com
+pass at trusted-root --tuf-url https://github.com/tuf
 pass search issues --repo owner/repo,github.com/other/repo fixture
 pass search repos 'https://other.example/owner/repo'
+pass agent-task create 'Read https://other.example/issue for context'
+pass workflow view 'CI checks'
+pass release upload v1 'build output.tar.gz'
+pass repo autolink create ISSUE- 'https://other.example/issue/<num>'
 pass issue create --body $'See https://github.com/owner/repo and https://other.example/issue\n--repo=tenant.ghe.com/owner/repo'
 pass issue create --body '--repo=tenant.ghe.com/owner/repo' --title 'https://outside.example/title'
 pass pr create -t '--hostname=tenant.ghe.com' -bhttps://other.example/pr
