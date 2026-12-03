@@ -20,6 +20,9 @@ let
   inbox = config.services.sancta-inbox or { enable = false; };
   inboxKey = if inbox.enable then inbox.publicKey else null;
   inboxKeyFile = "/etc/ssh/authorized_keys.sancta-inbox-2222";
+  relay = config.services.errorflow-alert;
+  relayEnabled = relay.enable && relay.publicKey != null;
+  relayUser = lib.optionalString relayEnabled " errorflow-alert";
 
   tailnetFrom = "100.64.0.0/10,fd7a:115c:a1e0::/48";
   restrict = key: "from=\"${tailnetFrom}\" ${key}";
@@ -61,6 +64,8 @@ let
   sanctaLines = map pollLine cfg.sanctaPoll ++ map sessionLine cfg.sanctaSession ++ pullLines;
 in
 {
+  imports = [ ./errorflow-alert.nix ];
+
   options.sancta-choir.adminKeys = {
     owner = lib.mkOption {
       type = lib.types.listOf lib.types.str;
@@ -204,7 +209,7 @@ in
           AuthorizedKeysFile /etc/ssh/authorized_keys.d/%u
 
         Match LocalPort 22
-          DenyUsers alexandru agent diag sancta${lib.optionalString inbox.enable " sancta-inbox"}
+          DenyUsers alexandru agent diag sancta${lib.optionalString inbox.enable " sancta-inbox"}${relayUser}
 
         # Must precede the generic 2222 block: the first match wins per keyword.
         Match User sancta LocalPort ${toString listenerPort}
@@ -232,8 +237,19 @@ in
             PermitUserRC no
             SetEnv SANCTA_INBOX_OPENSSH=1
         ''}
+        ${lib.optionalString relayEnabled ''
+          Match User errorflow-alert LocalPort ${toString listenerPort}
+            AuthorizedKeysFile /etc/ssh/authorized_keys.errorflow-alert-2222
+            AuthorizedKeysCommand none
+            TrustedUserCAKeys none
+            AuthenticationMethods publickey
+            DisableForwarding yes
+            PermitTTY no
+            PermitUserRC no
+            MaxSessions 1
+        ''}
         Match LocalPort ${toString listenerPort}
-          AllowUsers alexandru agent sancta diag${lib.optionalString inbox.enable " sancta-inbox"}
+          AllowUsers alexandru agent sancta diag${lib.optionalString inbox.enable " sancta-inbox"}${relayUser}
           PermitRootLogin no
       '';
     };

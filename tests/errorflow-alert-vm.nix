@@ -1,0 +1,140 @@
+# Real SSH, PAM, the installed command gate, and socket activation. Telegram
+# is replaced by a local capture function. Keys are generated inside the VM.
+{ pkgs }:
+
+pkgs.testers.runNixOSTest {
+  name = "errorflow-alert";
+  nodes.choir = { config, lib, ... }:
+    let
+      package = lib.removeSuffix "/bin/errorflow-alert-gate" config.users.users.errorflow-alert.shell;
+      capture = pkgs.writeText "capture-errorflow-alert.py" ''
+        import os
+        from pathlib import Path
+        import runpy
+
+        module = runpy.run_path("${package}/bin/errorflow-alert-send")
+
+        def send(message):
+            with (Path(os.environ["STATE_DIRECTORY"]) / "messages").open("a") as file:
+                file.write(message + "\n")
+            return True
+
+        sender = module["sender"]
+        sender.__globals__["telegram_sender"] = lambda *_: send
+        raise SystemExit(sender())
+      '';
+      command = "${pkgs.python3}/bin/python3 -I ${capture}";
+    in
+    {
+      imports = [ ../hosts/sancta-choir/ssh-admin.nix ];
+      options.age.secrets = lib.mkOption { type = lib.types.attrs; };
+      config = {
+        system.stateVersion = "25.11";
+        services.openssh = {
+          enable = true;
+          openFirewall = false;
+          settings = {
+            UsePAM = true;
+            PasswordAuthentication = false;
+          };
+        };
+        services.errorflow-alert = {
+          enable = true;
+          # Stand-in public blob. The VM replaces just the key at runtime.
+          publicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI${lib.concatStrings (lib.replicate 43 "A")} fixture";
+        };
+        sancta-choir.adminKeys.macAddresses = [ "100.64.0.9" "fd7a:115c:a1e0::9" ];
+        age.secrets.backup-telegram-env = {
+          path = "/run/relay-test-credential";
+          owner = "root";
+          group = "root";
+          mode = "0400";
+        };
+        systemd.services.errorflow-alert-send.serviceConfig.ExecStart = lib.mkForce command;
+        systemd.services.errorflow-alert-overflow.serviceConfig.ExecStart = lib.mkForce "${command} --overflow";
+      };
+    };
+
+  testScript = ''
+    import shlex
+
+    start_all()
+    choir.wait_for_unit("sshd.service")
+    choir.wait_for_unit("errorflow-alert.socket")
+    choir.wait_for_unit("errorflow-alert-overflow.timer")
+    choir.succeed("ip addr add 100.64.0.9/32 dev lo; ip addr add 100.64.0.10/32 dev lo")
+    choir.succeed("umask 077; ssh-keygen -q -t ed25519 -N \"\" -f /tmp/relay-key")
+    choir.succeed(
+        r"""umask 377; printf 'TELEGRAM_BOT_TOKEN=%s:%s\nTELEGRAM_CHAT_ID=%s\n' """
+        r""" "$$" "$(tr -d - </proc/sys/kernel/random/uuid)" "$$" > /run/relay-test-credential"""
+    )
+    key_file = "/etc/ssh/authorized_keys.errorflow-alert-2222"
+    choir.succeed(
+        f"""sed 's/ ssh-ed25519 .*//' {key_file} > /tmp/options
+        printf '%s %s\\n' "$(cat /tmp/options)" "$(cat /tmp/relay-key.pub)" > /tmp/key
+        install -o root -g root -m 0444 /tmp/key {key_file}
+        test "$(stat -c '%a:%U:%G' /run/errorflow-alert.sock)" = '600:errorflow-alert:errorflow-alert'
+        """
+    )
+    choir.succeed(
+        """pub=$(cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub)
+        printf '[127.0.0.1]:2222 %s\\n127.0.0.1 %s\\n' "$pub" "$pub" > /tmp/pins
+        printf '[127.0.0.1]:2222 %s\\n' "$(cat /tmp/relay-key.pub)" > /tmp/wrong-pin
+        """
+    )
+
+    options = (
+        "-F /dev/null -i /tmp/relay-key -oBatchMode=yes -oIdentitiesOnly=yes "
+        "-oStrictHostKeyChecking=yes -oHostKeyAlgorithms=ssh-ed25519 "
+        "-oGlobalKnownHostsFile=/dev/null -oConnectTimeout=3"
+    )
+    target = "errorflow-alert@127.0.0.1"
+
+    def ssh(port=2222, source="100.64.0.9", pin="/tmp/pins"):
+        return f"ssh -n {options} -oUserKnownHostsFile={pin} -b {source} -p {port}"
+
+    probe = shlex.quote("I-relay-probe tool relay:probe")
+    valid = shlex.quote("C-Fixture-1 ci item:c-fixture-1")
+    messages = "/var/lib/errorflow-alert/messages"
+    with subtest("PAM accepts the gate and allowed exec reaches the sender"):
+        assert choir.succeed(f"{ssh()} -T {target} {probe}").strip() == "errorflow alert ok"
+        choir.succeed(f"test ! -e {messages}")
+        assert choir.succeed(f"{ssh()} -T {target} {valid}").strip() == "errorflow alert ok"
+        assert choir.succeed(f"cat {messages}").strip() == (
+            "errorflow URGENT C-Fixture-1 (ci, item:c-fixture-1). "
+            "Details on the Mac in errorflow/out/URGENT-C-Fixture-1.md."
+        )
+
+    with subtest("shell, arbitrary command, PTY, forwarding and SFTP are refused"):
+        for command in ("", shlex.quote("printf fixture")):
+            code, output = choir.execute(f"{ssh()} -T {target} {command} 2>&1")
+            assert code == 2 and "errorflow alert rejected" in output, output
+        code, output = choir.execute(f"{ssh()} -tt {target} {probe} 2>&1")
+        assert code != 0 and "PTY allocation request failed" in output, output
+        code, output = choir.execute(
+            f"timeout 5 {ssh()} -oExitOnForwardFailure=yes -R 0:127.0.0.1:22 -N {target} 2>&1"
+        )
+        assert code == 255 and "remote port forwarding failed" in output, output
+        choir.fail(
+            f"sftp -b /dev/null -P 2222 {options} -oUserKnownHostsFile=/tmp/pins "
+            f"-oBindAddress=100.64.0.9 {target}"
+        )
+
+    with subtest("wrong source, host pin and OpenSSH port 22 are denied"):
+        for command in (ssh(source="100.64.0.10"), ssh(pin="/tmp/wrong-pin"), ssh(port=22)):
+            code, _ = choir.execute(f"{command} -T {target} {probe}")
+            assert code == 255, command
+        choir.succeed(f"test $(wc -l < {messages}) -eq 1")
+
+    with subtest("the timer checks persisted overflow without another client"):
+        choir.succeed(
+            "${pkgs.python3}/bin/python3 -c "
+            + shlex.quote(
+                "import sqlite3; db = sqlite3.connect('/var/lib/errorflow-alert/relay.sqlite3'); "
+                "db.execute('UPDATE overflow SET pending = 2'); db.commit()"
+            )
+        )
+        choir.wait_until_succeeds(f"grep -Fx 'errorflow URGENT: 2 more items rate-limited' {messages}")
+        choir.succeed(f"test $(wc -l < {messages}) -eq 2")
+  '';
+}
