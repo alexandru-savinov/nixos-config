@@ -3262,6 +3262,17 @@ let
       then true
       else builtins.throw "FAIL: rpi5 soul-mirror pull must use pinned OpenSSH at 100.94.191.54:2222 and keep the default remote port 22";
 
+    rpi5-soul-mirror-staging-exclude =
+      let
+        svc = self.nixosConfigurations.rpi5-full.config.systemd.services.soul-mirror-pull;
+        script = svc.serviceConfig.ExecStart.drvAttrs.text;
+        exclude = "--exclude='/sancta-soul-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].tar.gz.age.tmp'";
+      in
+      if nixpkgs.lib.hasInfix ("/bin/rsync -az \\\n  ${exclude} \\\n  -e ") script
+        && !(nixpkgs.lib.hasInfix "--delete" script)
+      then true
+      else builtins.throw "FAIL: rpi5 soul-mirror pull must exclude staging files at the vault root and preserve destination-only files";
+
     rpi5-soul-mirror-exclusive-pin =
       let
         svc = self.nixosConfigurations.rpi5-full.config.systemd.services.soul-mirror-pull;

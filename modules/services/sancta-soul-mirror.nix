@@ -167,17 +167,46 @@ let
   includeArgs = concatMapStringsSep " " escapeShellArg cfg.sourceRoots;
   excludeArgs = concatMapStringsSep " " (p: "--exclude=${escapeShellArg p}") cfg.excludePatterns;
 
+  cleanupScript = pkgs.writeShellScript "sancta-soul-mirror-cleanup" (''
+    export PATH=${cu}
+  '' + builtins.readFile ./sancta-soul-mirror-cleanup.sh);
+
   backupScript = pkgs.writeShellScript "sancta-soul-mirror" ''
     set -euo pipefail
     umask 077
 
     OUTDIR=${escapeShellArg cfg.localDir}
+    while [[ $OUTDIR == */ && $OUTDIR != / ]]; do
+      OUTDIR="''${OUTDIR%/}"
+    done
+    if [[ -L "$OUTDIR" ]]; then
+      echo "ERROR: soul-mirror vault is a symlink: $OUTDIR" >&2
+      exit 1
+    fi
     KEEP=${toString cfg.keep}
     DATE=$(${cu}/date +%F)
     BASENAME="sancta-soul-$DATE.tar.gz.age"
     OUT="$OUTDIR/$BASENAME"
+    TMP="$OUT.tmp"
 
-    ${cu}/mkdir -p "$OUTDIR"; ${cu}/chmod 700 "$OUTDIR"
+    ${cu}/mkdir -p "$OUTDIR"
+    # Lock the vault through publication and failure cleanup. This also covers
+    # manual invocations without creating a lock file in the mirrored vault.
+    exec 9< "$OUTDIR"
+    ${pkgs.util-linux}/bin/flock -n 9 || { echo "ERROR: could not lock soul-mirror vault: $OUTDIR" >&2; exit 1; }
+    ${cu}/chmod 700 "$OUTDIR"
+    ${cleanupScript} "$OUTDIR"
+
+    if [[ -L "$TMP" || -e "$TMP" ]]; then
+      echo "ERROR: temporary archive path already exists: $TMP" >&2
+      exit 1
+    fi
+    trap 'if [[ ! -L "$TMP" && -f "$TMP" ]]; then
+      ${cu}/rm -f -- "$TMP" || echo "ERROR: could not remove incomplete soul-mirror tmp: $TMP" >&2
+    fi' EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
 
     # (Recipient realness is enforced at BUILD time by a nix assertion in the
     # config block below — an unprovisioned/placeholder recipient fails the
@@ -192,13 +221,15 @@ let
       --dereference --ignore-failed-read \
       ${excludeArgs} \
       -C ${escapeShellArg cfg.soulRoot} \
-      -cf - ${includeArgs} \
-      | ${gzip}/bin/gzip \
-      | ${age}/bin/age ${recipientFlags} -o "$OUT.tmp"
+      -cf - ${includeArgs} 9<&- \
+      | ${gzip}/bin/gzip 9<&- \
+      | ${age}/bin/age ${recipientFlags} -o "$TMP" 9<&-
 
-    ${cu}/chmod 600 "$OUT.tmp"
-    [ -s "$OUT.tmp" ] || { echo "ERROR: empty archive — aborting (leaving prior good $OUT untouched)" >&2; ${cu}/rm -f "$OUT.tmp"; exit 1; }
-    ${cu}/mv "$OUT.tmp" "$OUT"; ${cu}/chmod 600 "$OUT"
+    ${cu}/chmod 600 "$TMP"
+    [ -s "$TMP" ] || { echo "ERROR: empty archive — aborting (leaving prior good $OUT untouched)" >&2; exit 1; }
+    ${cu}/mv "$TMP" "$OUT"
+    trap - EXIT HUP INT TERM
+    ${cu}/chmod 600 "$OUT"
 
     LOCAL_SHA=$(${cu}/sha256sum "$OUT" | ${cu}/cut -d' ' -f1)
     echo "local sha256: $LOCAL_SHA"
