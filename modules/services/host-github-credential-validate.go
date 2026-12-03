@@ -14,6 +14,7 @@ import (
 	"github.com/cli/cli/v2/pkg/cmd/factory"
 	"github.com/cli/cli/v2/pkg/cmd/root"
 	"github.com/cli/go-gh/v2/pkg/repository"
+	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/spf13/pflag"
 )
 
@@ -159,6 +160,9 @@ func validateManagedPositionals(path string, args []string) error {
 		validateFirst = validateManagedRepo
 	case "gh repo archive", "gh repo create", "gh repo delete", "gh repo garden", "gh repo unarchive", "gh repo view":
 		validateFirst = validateManagedRepoOrName
+	case "gh cache delete", "gh attestation download", "gh attestation verify":
+		// A cache key or local artifact path may look like OWNER/REPO or HOST/OWNER/REPO.
+		validateFirst = validateManagedURLReference
 	case "gh repo clone", "gh gist clone":
 		// Trailing operands are the local checkout path and Git clone options.
 		if err := validateManagedCloneOptions(args[1:]); err != nil {
@@ -231,17 +235,49 @@ func validateManagedRepoOrName(selector string) error {
 	return validateManagedRepo(selector)
 }
 
-func validateManagedReference(selector string) error {
-	if strings.ContainsFunc(selector, unicode.IsSpace) {
-		return errSelectorWhitespace
+func validateManagedReference(arg string) error {
+	parts := strings.SplitN(arg, "/", 4)
+	if len(parts) == 3 && parts[0] != "" && parts[1] != "" && parts[2] != "" &&
+		parts[0] != "." && parts[0] != ".." && !strings.ContainsRune(parts[0], ':') {
+		// A three-part repo selector names a host. Two-part selectors use the managed host.
+		return validateManagedHost(parts[0])
 	}
-	if git.IsURL(selector) {
-		return validateManagedURL(selector, git.ParseURL)
+	return validateManagedURLReference(arg)
+}
+
+func validateManagedURLReference(arg string) error {
+	prefix, _, hasColon := strings.Cut(arg, ":")
+	var parse func(string) (*url.URL, error)
+	switch {
+	case strings.Contains(arg, "://"), strings.HasPrefix(arg, "//"):
+		parse = url.Parse
+	case git.IsURL(arg), hasColon && !strings.ContainsAny(prefix, `/\`) && !strings.ContainsFunc(prefix, unicode.IsSpace):
+		parse = git.ParseURL // Includes scp-style host:path and user@host:path.
+	default:
+		return nil
 	}
-	if strings.Contains(selector, "://") || strings.HasPrefix(selector, "//") {
-		return validateManagedURL(selector, url.Parse)
+	u, err := parse(arg)
+	if err != nil {
+		return errors.New("invalid GitHub URL")
 	}
-	return nil // Numbers, IDs and branch names use the selected repository.
+	if u.Scheme == "file" && (u.Host == "" || strings.EqualFold(u.Host, "localhost")) {
+		return nil
+	}
+	if err := validateManagedHost(u.Hostname()); err != nil {
+		return err
+	}
+	if image, ok := strings.CutPrefix(arg, "oci://"); ok {
+		// Match the registry parser used by attestation. A reference without an
+		// explicit registry can otherwise resolve to Docker Hub.
+		ref, err := name.ParseReference(image)
+		if err != nil {
+			return errors.New("invalid OCI image reference")
+		}
+		if ref.Context().RegistryStr() != u.Host {
+			return errManagedHost
+		}
+	}
+	return nil
 }
 
 func validateManagedURL(selector string, parse func(string) (*url.URL, error)) error {

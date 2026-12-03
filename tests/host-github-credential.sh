@@ -145,7 +145,19 @@ refuse pr view https://github.com.other.example/owner/repo/pull/1
 refuse pr view //other.example/owner/repo/pull/1
 refuse pr lock https://tenant.ghe.com/o/r/pull/1
 refuse pr unlock https://tenant.ghe.com/o/r/pull/1
-refuse release view https://tenant.ghe.com/o/r/releases/tag/v1
+# The v2.83.2 PR diff handler passes the positional to the PR finder as a URL selector.
+# https://github.com/cli/cli/blob/v2.83.2/pkg/cmd/pr/diff/diff.go#L99-L109
+refuse pr diff https://tenant.ghe.com/o/r/pull/1
+grep -Fq 'the managed gh requires github.com' stderr
+refuse pr lock tenant.ghe.com:o/r
+refuse pr lock tenant.ghe.com/o/r
+refuse attestation verify oci://tenant.ghe.com/x --repo owner/repo
+grep -Fq 'the managed gh requires github.com' stderr
+refuse attestation verify oci://github.com --repo owner/repo
+# The v2.83.2 download handler resolves OCI positionals through the artifact digester.
+# https://github.com/cli/cli/blob/v2.83.2/pkg/cmd/attestation/download/download.go#L116-L126
+refuse attestation download oci://tenant.ghe.com/o/image:tag --repo owner/repo
+grep -Fq 'the managed gh requires github.com' stderr
 refuse at trusted-root --tuf-url https://tenant.ghe.com/tuf
 refuse issue close --comment 'https://other.example/free-text' https://other.example/owner/repo/issues/1
 refuse pr list --repo=other/owner/repo
@@ -153,6 +165,8 @@ refuse issue list --repo other.example/owner/repo
 refuse issue list -Rother.example/owner/repo
 refuse pr view -wRother/owner/repo 1
 refuse repo view other.example/owner/repo
+refuse repo view 'github.com/ow ner/repo'
+grep -Fq 'GitHub selectors must not contain whitespace' stderr
 refuse repo view --json name intranet/owner/repo
 refuse repo clone -u upstream intranet/owner/repo
 refuse repo clone git@other.example:owner/repo.git
@@ -251,6 +265,7 @@ for selector in \
 done
 pass pr view -wR=github.com/owner/repo 1
 pass pr view HTTPS://github.com/owner/repo/pull/1
+pass pr diff https://github.com/owner/repo/pull/1
 pass pr lock 12
 pass pr create --title x --body 'see flake.nix:12 and https://claude.com/claude-code'
 pass issue -R github.com/owner/repo list
@@ -262,6 +277,11 @@ pass config list -hgithub.com
 pass config list --host=github.com
 pass at trusted-root --hostname github.com
 pass at trusted-root --tuf-url https://github.com/tuf
+pass cache delete 'build cache'
+pass attestation verify './my file.bin' --repo owner/repo
+pass attestation verify file:///tmp/a%20b --repo owner/repo
+pass attestation verify oci://github.com/sample/image:tag --repo owner/repo
+pass attestation download 'dist/linux/my file.bin' --repo owner/repo
 pass search issues --repo owner/repo,github.com/other/repo fixture
 pass search repos 'https://other.example/owner/repo'
 pass agent-task create 'Read https://other.example/issue for context'
