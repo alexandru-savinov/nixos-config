@@ -3501,6 +3501,178 @@ let
       then true
       else builtins.throw "FAIL: diag Match block missing/misordered:\n${extra}";
 
+    sancta-choir-errorflow-alert =
+      let
+        inherit (nixpkgs) lib;
+        choir = self.nixosConfigurations.sancta-choir;
+        base = choir.config;
+        key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI${lib.concatStrings (lib.replicate 43 "A")} relay-test";
+        addresses = [ "100.64.0.9" "fd7a:115c:a1e0::9" ];
+        extend = enable: publicKey: macAddresses: extra: (choir.extendModules {
+          modules = [
+            {
+              services.errorflow-alert.enable = lib.mkForce enable;
+              services.errorflow-alert.publicKey = publicKey;
+              sancta-choir.adminKeys.macAddresses = lib.mkForce macAddresses;
+            }
+            extra
+          ];
+        }).config;
+        cfg = extend true key addresses { };
+        unprovisioned = extend true null addresses { };
+        disabledWithKey = extend false key addresses { };
+        # Choir's rendered extraConfig on origin/main at bbcf96a3c, with only the
+        # SFTP server's package path normalized so OpenSSH upgrades can change it.
+        inactiveSshHash = "d1868f36392f90c630025cb09c665f7e4428ab675610045f663069a85320e41a";
+        sameInactiveSsh = c:
+          let
+            ssh = c.services.openssh;
+            text = lib.replaceStrings
+              [ "${ssh.package}/libexec/sftp-server" ]
+              [ "/libexec/sftp-server" ]
+              ssh.extraConfig;
+          in
+          builtins.hashString "sha256" text == inactiveSshHash;
+        keyFile = "ssh/authorized_keys.errorflow-alert-2222";
+        absent = c:
+          !(c.users.users ? errorflow-alert || c.users.users ? errorflow-send
+            || c.users.groups ? errorflow-alert || c.users.groups ? errorflow-send
+            || c.environment.etc ? ${keyFile} || c.systemd.sockets ? errorflow-alert
+            || c.systemd.services ? errorflow-alert-send || c.systemd.services ? errorflow-alert-overflow
+            || c.systemd.timers ? errorflow-alert-overflow
+            || lib.any (lib.hasInfix "errorflow-alert") c.systemd.tmpfiles.rules
+            || lib.hasInfix "errorflow-alert" c.services.openssh.extraConfig);
+        rejects = c: lib.any
+          (a: !a.assertion && lib.hasPrefix "errorflow-alert requires" a.message)
+          c.assertions;
+        keyEntry = cfg.environment.etc.${keyFile};
+        account = cfg.users.users.errorflow-alert;
+        sendUser = cfg.users.users.errorflow-send;
+        privateAccount = user: group:
+          user.isSystemUser && user.group == group && user.extraGroups == [ ]
+          && !user.createHome && user.home == "/var/empty" && user.linger != true
+          && user.password == null && user.hashedPassword == null && user.hashedPasswordFile == null
+          && user.initialPassword == null && user.initialHashedPassword == null
+          && user.openssh.authorizedKeys.keys == [ ] && user.openssh.authorizedKeys.keyFiles == [ ];
+        package = lib.removeSuffix "/bin/errorflow-alert-gate" account.shell;
+        ssh = cfg.services.openssh.extraConfig;
+        relayMatch = "Match User errorflow-alert LocalPort 2222";
+        genericMatch = "Match LocalPort 2222";
+        socketUnit = cfg.systemd.sockets.errorflow-alert;
+        sendUnit = cfg.systemd.services.errorflow-alert-send;
+        overflowUnit = cfg.systemd.services.errorflow-alert-overflow;
+        socket = socketUnit.socketConfig;
+        send = sendUnit.serviceConfig;
+        overflow = overflowUnit.serviceConfig;
+        ledgerUnitName = "errorflow-alert-ledger.service";
+        requiresLedger = unit: lib.elem ledgerUnitName unit.requires && lib.elem ledgerUnitName unit.after;
+        timer = cfg.systemd.timers.errorflow-alert-overflow;
+        credentialPath = cfg.age.secrets.backup-telegram-env.path;
+        dedicated = extend true key addresses {
+          services.errorflow-alert.telegramSecret = "relay-test";
+          age.secrets.relay-test = {
+            # Eval-only metadata. There is no secret material in this fixture.
+            file = base.age.secrets.backup-telegram-env.file;
+            path = "/run/agenix/relay-test";
+          };
+        };
+        sandbox = service:
+          service.User == "errorflow-send" && service.Group == "errorflow-send"
+          && service.NoNewPrivileges && service.ProtectSystem == "strict" && service.ProtectHome
+          && service.PrivateTmp && service.PrivateDevices && service.UMask == "0077"
+          && service.CapabilityBoundingSet == "" && service.AmbientCapabilities == ""
+          && service.RestrictAddressFamilies == [ "AF_UNIX" "AF_INET" "AF_INET6" ]
+          && service.StateDirectory == "errorflow-alert" && service.StateDirectoryMode == "0700";
+        cleanUnit = name:
+          let unit = cfg.systemd.units."${name}.service".text;
+          in lib.hasInfix "LoadCredential=telegram-env:${credentialPath}\n" unit
+            && lib.all (value: !(lib.hasInfix value unit))
+            [ "EnvironmentFile=" "TELEGRAM_BOT_TOKEN" "TELEGRAM_CHAT_ID" "backup-telegram-env.age" ];
+        checks = {
+          disabled = !base.services.errorflow-alert.enable && base.services.errorflow-alert.publicKey == null
+            && absent base && absent unprovisioned && absent disabledWithKey;
+          inactiveSsh = lib.all sameInactiveSsh [ base unprovisioned disabledWithKey ];
+          enabled = !rejects cfg;
+          invalidKeys = lib.all (bad: rejects (extend true bad addresses { })) [
+            "restrict ${key}"
+            "${key}\n${key}"
+            "${key}\r"
+            "${key} extra"
+            "${key}\textra"
+            (lib.replaceStrings [ "ssh-ed25519" ] [ "ssh-rsa" ] key)
+            "ssh-ed25519 AAAA"
+          ];
+          invalidAddresses = lib.all (bad: rejects (extend true key bad { })) [
+            [ ]
+            [ "100.64.0.9" ]
+            [ "100.64.0.9" "fd7a:115c:a1e0::9" "::1" ]
+            [ "100.64.0.9/32" "fd7a:115c:a1e0::9" ]
+            [ "100.64.0.256" "fd7a:115c:a1e0::9" ]
+            [ "100.63.0.9" "fd7a:115c:a1e0::9" ]
+            [ "100.64.0.9" "fd7a:115c:a1e0::9/128" ]
+            [ "100.64.0.9" "fd7a:115c:a1e0:::9" ]
+            [ "100.64.0.9" "fd7a:115c:a1e0:1:2:3:4:5:6" ]
+            [ "100.64.0.9" "fd7a:115c:a1e1::9" ]
+            [ "100.64.0.9,127.0.0.1" "fd7a:115c:a1e0::9" ]
+          ];
+          accounts = privateAccount account "errorflow-alert" && privateAccount sendUser "errorflow-send"
+            && cfg.users.groups ? errorflow-alert && cfg.users.groups ? errorflow-send
+            && lib.hasPrefix "/nix/store/" package && lib.hasSuffix "-errorflow-alert" package
+            && lib.all
+            (rule: lib.intersectLists [ "errorflow-alert" "errorflow-send" ]
+              ((rule.users or [ ]) ++ (rule.groups or [ ])) == [ ])
+            cfg.security.sudo.extraRules;
+          key = keyEntry.text == ''restrict,from="100.64.0.9,fd7a:115c:a1e0::9",command="${package}/bin/errorflow-alert-submit" ${key}'' + "\n"
+            && keyEntry.mode == "0444" && keyEntry.user == "root" && keyEntry.group == "root";
+          ssh = lib.hasInfix ''
+            Match User errorflow-alert LocalPort 2222
+              AuthorizedKeysFile /etc/ssh/authorized_keys.errorflow-alert-2222
+              AuthorizedKeysCommand none
+              TrustedUserCAKeys none
+              AuthenticationMethods publickey
+              DisableForwarding yes
+              PermitTTY no
+              PermitUserRC no
+              MaxSessions 1
+          ''
+            ssh
+          && !(lib.hasInfix genericMatch (builtins.head (lib.splitString relayMatch ssh)))
+          && lib.hasInfix "Match LocalPort 22\n  DenyUsers alexandru agent diag sancta sancta-inbox errorflow-alert\n" ssh
+          && lib.hasInfix "${genericMatch}\n  AllowUsers alexandru agent sancta diag sancta-inbox errorflow-alert\n" ssh;
+          transport = !cfg.services.openssh.openFirewall && cfg.networking.firewall.enable
+            && builtins.elem "tailscale0" cfg.networking.firewall.trustedInterfaces
+            && builtins.elem "--ssh" cfg.services.tailscale.extraUpFlags
+            && cfg.networking.firewall.allowedTCPPorts == base.networking.firewall.allowedTCPPorts
+            && cfg.networking.firewall.allowedTCPPortRanges == base.networking.firewall.allowedTCPPortRanges
+            && cfg.networking.firewall.trustedInterfaces == base.networking.firewall.trustedInterfaces
+            && cfg.networking.firewall.interfaces == base.networking.firewall.interfaces;
+          socket = socket.ListenStream == "/run/errorflow-alert.sock" && socket.SocketMode == "0600"
+            && socket.SocketUser == "errorflow-alert" && socket.SocketGroup == "errorflow-alert"
+            && socket.Service == "errorflow-alert-send.service" && !socket.Accept && socket.Backlog == 8
+            && socketUnit.wantedBy == [ "multi-user.target" ] && !socketUnit.unitConfig.DefaultDependencies;
+          ledgerDependencies = lib.all requiresLedger [ socketUnit sendUnit overflowUnit ]
+            && lib.elem "errorflow-alert.socket" cfg.systemd.services.errorflow-alert-ledger.wants;
+          services = sandbox send && sandbox overflow && timer.timerConfig.OnCalendar == "minutely"
+            && timer.wantedBy == [ "timers.target" ] && overflow.Type == "oneshot"
+            && send.ExecStart == "${package}/bin/errorflow-alert-send"
+            && overflow.ExecStart == send.ExecStart + " --overflow";
+          credential = send.LoadCredential == [ "telegram-env:${credentialPath}" ]
+            && overflow.LoadCredential == send.LoadCredential
+            && !rejects dedicated
+            && dedicated.systemd.services.errorflow-alert-send.serviceConfig.LoadCredential == [ "telegram-env:/run/agenix/relay-test" ]
+            && rejects (extend true key addresses { services.errorflow-alert.telegramSecret = "absent"; })
+            && lib.all
+            (path: rejects (extend true key addresses {
+              age.secrets.backup-telegram-env.path = lib.mkForce path;
+            }))
+            [ "/nix/store/relay-test" "/run/../nix/store/relay-test" ]
+            && cleanUnit "errorflow-alert-send" && cleanUnit "errorflow-alert-overflow";
+        };
+        failed = builtins.attrNames (lib.filterAttrs (_: ok: !ok) checks);
+      in
+      if failed == [ ] then forceEval cfg
+      else builtins.throw "FAIL: choir urgent alert relay — ${builtins.toJSON failed}";
+
     # The Sancta agent commits under a declared noreply identity.
     sancta-choir-git-identity =
       let
