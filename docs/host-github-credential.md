@@ -23,7 +23,8 @@ The managed entry point supports ordinary commands such as `pr`, `issue`,
 It refuses `auth` except masked `auth status` and the Git credential protocol,
 `extension` (including `extensions` and `ext`), `alias`, `config set`,
 `codespace` (including `cs`), `gpg-key`, `ssh-key`, `secret`, `variable`, and
-`browse`. Dynamic shell completion is disabled for the managed entry point.
+`browse`. The managed entry point refuses shell completion script generation
+and dynamic completion requests.
 Config reads run without loading the PAT. The validator refuses
 `config get oauth_token` with any host selection and rejects token keys in
 config listings.

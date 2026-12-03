@@ -2,7 +2,6 @@
 package ghcmd
 
 import (
-	"slices"
 	"testing"
 
 	"github.com/cli/cli/v2/pkg/cmd/factory"
@@ -15,20 +14,78 @@ func TestManagedRootCommands(t *testing.T) {
 	require.NoError(t, err)
 	cmd.InitDefaultHelpCmd()
 
-	// Review the launcher's token and subprocess handling before adding a name.
+	// Review the launcher's token and subprocess handling before adding a name or alias.
+	// Map every spelling to its canonical command name.
 	// Include hidden commands and help topics in the review.
-	reviewed := []string{
-		"accessibility", "actions", "agent-task", "alias", "api", "attestation",
-		"auth", "browse", "cache", "codespace", "completion", "config", "credits",
-		"environment", "exit-codes", "extension", "formatting", "gist", "gpg-key",
-		"help", "issue", "label", "mintty", "org", "pr", "preview", "project",
-		"reference", "release", "repo", "ruleset", "run", "search", "secret",
-		"ssh-key", "status", "variable", "version", "workflow",
+	reviewed := map[string]string{
+		"accessibility": "accessibility",
+		"a11y":          "accessibility",
+		"actions":       "actions",
+		"agent-task":    "agent-task",
+		"agent-tasks":   "agent-task",
+		"agent":         "agent-task",
+		"agents":        "agent-task",
+		"alias":         "alias",
+		"api":           "api",
+		"attestation":   "attestation",
+		"at":            "attestation",
+		"auth":          "auth",
+		"browse":        "browse",
+		"cache":         "cache",
+		"codespace":     "codespace",
+		"cs":            "codespace",
+		"completion":    "completion",
+		"config":        "config",
+		"credits":       "credits",
+		"environment":   "environment",
+		"exit-codes":    "exit-codes",
+		"extension":     "extension",
+		"extensions":    "extension",
+		"ext":           "extension",
+		"formatting":    "formatting",
+		"gist":          "gist",
+		"gpg-key":       "gpg-key",
+		"help":          "help",
+		"issue":         "issue",
+		"label":         "label",
+		"mintty":        "mintty",
+		"org":           "org",
+		"pr":            "pr",
+		"preview":       "preview",
+		"project":       "project",
+		"reference":     "reference",
+		"release":       "release",
+		"repo":          "repo",
+		"ruleset":       "ruleset",
+		"rs":            "ruleset",
+		"run":           "run",
+		"search":        "search",
+		"secret":        "secret",
+		"ssh-key":       "ssh-key",
+		"status":        "status",
+		"variable":      "variable",
+		"version":       "version",
+		"workflow":      "workflow",
 	}
 	for _, child := range cmd.Commands() {
-		if !slices.Contains(reviewed, child.Name()) {
-			t.Errorf("unreviewed gh root command %q", child.Name())
+		name := child.Name()
+		for _, spelling := range append([]string{name}, child.Aliases...) {
+			if canonical, ok := reviewed[spelling]; !ok || canonical != name {
+				t.Errorf("unreviewed gh root spelling %q for command %q", spelling, name)
+			}
 		}
+	}
+
+	// Cobra adds the hidden completion command and its alias during execution.
+	for _, args := range [][]string{
+		{"completion", "-s", "bash"},
+		{"__complete", "pr", ""},
+		{"__completeNoDesc", "pr", ""},
+	} {
+		t.Run(args[0], func(t *testing.T) {
+			_, err := validateManagedArgs(args)
+			require.Error(t, err)
+		})
 	}
 }
 

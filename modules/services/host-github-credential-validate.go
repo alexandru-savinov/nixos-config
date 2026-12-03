@@ -58,7 +58,8 @@ func validateManagedArgs(args []string) (string, error) {
 	switch group.Name() {
 	case "api", "auth":
 		return "", errors.New("put the command before its options")
-	case "extension", "alias", "codespace", "gpg-key", "ssh-key", "secret", "variable", "browse":
+	case "extension", "alias", "codespace", "gpg-key", "ssh-key", "secret", "variable", "browse",
+		"completion", "__complete", "__completeNoDesc":
 		return "", errors.New("this gh command is disabled for the managed account")
 	}
 
@@ -174,7 +175,7 @@ func validateManagedPositionals(path string, args []string) error {
 		"gh agent-task create", "gh label create", "gh label delete", "gh label edit", "gh repo autolink create",
 		"gh workflow disable", "gh workflow enable", "gh workflow run", "gh workflow view",
 		"gh attestation inspect", "gh gist create", "gh repo deploy-key add",
-		"gh completion", "gh help", "gh version":
+		"gh help", "gh version":
 		return nil
 	}
 
