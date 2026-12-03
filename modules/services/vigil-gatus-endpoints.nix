@@ -21,6 +21,7 @@ let
     rpi5-tick = "rpi5 monitoring freshness";
     soul-mirror = "Soul backup freshness";
     soul-mirror-pull = "Soul backup pull freshness";
+    soul-mirror-staleness = "Soul backup archive freshness";
     tailscaled = "Tailscale service";
   };
 in

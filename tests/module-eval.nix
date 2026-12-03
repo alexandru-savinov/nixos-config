@@ -2959,8 +2959,8 @@ let
         cfg = self.nixosConfigurations.sancta-choir.config;
         extra = nixpkgs.lib.trim cfg.services.openssh.extraConfig;
         failed = nixpkgs.lib.filter (c: !c.ok) [
+          { ok = !(builtins.elem 22 cfg.networking.firewall.allowedTCPPorts); what = "22 not in public allowedTCPPorts"; }
           { ok = !(builtins.elem 2222 cfg.networking.firewall.allowedTCPPorts); what = "2222 not in public allowedTCPPorts"; }
-          { ok = cfg.networking.firewall.allowedTCPPorts == [ 22 ]; what = "allowedTCPPorts unchanged"; }
           { ok = cfg.services.openssh.ports == [ 22 ]; what = "sshd ports unchanged (22)"; }
           { ok = cfg.networking.firewall.interfaces ? "eth0" -> !(builtins.elem 2222 cfg.networking.firewall.interfaces.eth0.allowedTCPPorts); what = "2222 not opened on eth0"; }
           { ok = builtins.elem "tailscale0" cfg.networking.firewall.trustedInterfaces; what = "tailscale0 is trusted"; }
@@ -2973,7 +2973,7 @@ let
             what = "trailing Match LocalPort 2222 block allows the named non-root accounts";
           }
           { ok = nixpkgs.lib.hasInfix "Match User alexandru,agent\n  AuthorizedKeysFile /etc/ssh/authorized_keys.d/%u\n" extra; what = "alexandru+agent read only the declarative key file"; }
-          { ok = nixpkgs.lib.hasInfix "Match LocalPort 22\n  DenyUsers alexandru agent diag sancta-inbox\n" extra; what = "named accounts and the inbox writer denied on port 22"; }
+          { ok = nixpkgs.lib.hasInfix "Match LocalPort 22\n  DenyUsers alexandru agent diag sancta sancta-inbox\n" extra; what = "named accounts, sancta and the inbox writer denied on port 22"; }
           # Root never logs in over OpenSSH, and has no OpenSSH keys.
           { ok = cfg.services.openssh.settings.PermitRootLogin == "no"; what = "PermitRootLogin no globally"; }
           { ok = cfg.users.users.root.openssh.authorizedKeys.keys == [ ] && cfg.users.users.root.openssh.authorizedKeys.keyFiles == [ ]; what = "root has no OpenSSH keys"; }
@@ -3014,22 +3014,59 @@ let
       then true
       else builtins.throw "FAIL: sancta-2222 key file: ${builtins.toJSON lines}";
 
-    sancta-choir-ssh-sancta-global-file-unchanged =
+    sancta-choir-firewall-trusted-interfaces =
       let
-        mk = c: c.users.users.sancta.openssh.authorizedKeys.keys;
-        shipped = mk self.nixosConfigurations.sancta-choir.config;
-        withKeys = mk (self.nixosConfigurations.sancta-choir.extendModules {
-          modules = [{
-            sancta-choir.adminKeys.sanctaSession = [ "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAISESSSESSSESSSESSSESSSESSSESSSESSSESSSESSS sess-test" ];
-            sancta-choir.adminKeys.macAddresses = [ "100.64.0.9" ];
-          }];
-        }).config;
+        inherit (nixpkgs) lib;
+        choir = self.nixosConfigurations.sancta-choir;
+        firewallFailures = interfaces:
+          let
+            cfg = (choir.extendModules {
+              modules = [{ networking.firewall.trustedInterfaces = lib.mkForce interfaces; }];
+            }).config;
+          in
+          lib.filter (a: !a.assertion && lib.hasPrefix "sancta-choir firewall must " a.message) cfg.assertions;
+        cases = [
+          { interfaces = [ ]; allowed = true; }
+          { interfaces = [ "lo" ]; allowed = true; }
+          { interfaces = [ "tailscale0" ]; allowed = true; }
+          { interfaces = [ "lo" "tailscale0" ]; allowed = true; }
+          { interfaces = [ "lo" "tailscale0" "eth+" ]; allowed = false; }
+          { interfaces = [ "lo" "tailscale0" "ens3" ]; allowed = false; }
+        ];
+        failed = lib.filter (c: builtins.length (firewallFailures c.interfaces) != (if c.allowed then 0 else 2)) cases;
       in
-      if shipped == withKeys && builtins.length shipped == 1
-        && nixpkgs.lib.hasInfix "rpi5 -> sancta-choir soul-mirror pull" (builtins.head shipped)
-        && !(nixpkgs.lib.hasInfix "sess-test" (builtins.head shipped))
+      if failed == [ ]
       then true
-      else builtins.throw "FAIL: global sancta key file changed: ${builtins.toJSON shipped} vs ${builtins.toJSON withKeys}";
+      else builtins.throw "FAIL: choir firewall trust must be limited to lo and tailscale0: ${builtins.toJSON failed}";
+
+    sancta-choir-ssh-sancta-global-file-absent =
+      let
+        cfg = self.nixosConfigurations.sancta-choir.config;
+      in
+      if !(cfg.environment.etc ? "ssh/authorized_keys.d/sancta")
+      then true
+      else builtins.throw "FAIL: choir still renders /etc/ssh/authorized_keys.d/sancta";
+
+    sancta-soul-mirror-standalone-authorized-key =
+      let
+        pullPubKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDUMMYDUMMYDUMMYDUMMYDUMMYDUMMYDUMMYDUMMYDUMM pull-test";
+        cfg = evalConfig {
+          modules = [
+            ../hosts/sancta-choir/soul-volume.nix
+            ../modules/services/sancta-soul-mirror.nix
+            {
+              services.openssh.enable = true;
+              services.sancta-soul-mirror = { enable = true; inherit pullPubKey; };
+              users.users.sancta.isNormalUser = true;
+            }
+          ];
+        };
+        mirror = cfg.services.sancta-soul-mirror;
+      in
+      if cfg.users.users.sancta.openssh.authorizedKeys.keys == [ ''restrict,command="${mirror.pullCommand}" ${pullPubKey}'' ]
+        && cfg.environment.etc ? "ssh/authorized_keys.d/sancta"
+      then true
+      else builtins.throw "FAIL: standalone soul mirror must still render the restricted pull key by default";
 
     sancta-choir-ssh-sancta-match-block =
       let
@@ -3098,7 +3135,6 @@ let
         e = cfg.environment.etc."ssh/authorized_keys.sancta-2222";
         from = "from=\"100.77.178.43,fd7a:115c:a1e0::a73a:b22b\"";
         lines = nixpkgs.lib.splitString "\n" (nixpkgs.lib.removeSuffix "\n" e.text);
-        global = cfg.users.users.sancta.openssh.authorizedKeys.keys;
       in
       if k.macAddresses == [ "100.77.178.43" "fd7a:115c:a1e0::a73a:b22b" ]
         && k.sanctaPollCommand == "/var/lib/sancta/.claude/index/bin/sancta-status-line"
@@ -3108,7 +3144,6 @@ let
         ''restrict,from="100.106.93.87,fd7a:115c:a1e0::3c37:5d57",command="${pullCommand}" ${mirror.pullPubKey}''
       ]
         && e.mode == "0444" && e.user == "root"
-        && global == [ ''restrict,command="${pullCommand}" ${mirror.pullPubKey}'' ]
       then true
       else builtins.throw "FAIL: shipped sancta 2222 key file: ${builtins.toJSON lines}";
 
@@ -3152,14 +3187,15 @@ let
         rpi5 = self.nixosConfigurations.rpi5-full;
         svc = rpi5.config.systemd.services.soul-mirror-pull;
         script = svc.serviceConfig.ExecStart.drvAttrs.text;
-        probe = builtins.unsafeDiscardStringContext ''${rpi5.pkgs.netcat}/bin/nc -z "$REMOTE_HOST" 2222'';
+        probe = builtins.unsafeDiscardStringContext ''${rpi5.pkgs.coreutils}/bin/timeout -k 1s 8s ${rpi5.config.services.tailscale.package}/bin/tailscale ping --c 1 --timeout 5s --until-direct=false "$REMOTE_HOST"'';
       in
       if builtins.elem "tailscaled.service" svc.after
         && builtins.elem "tailscaled.service" svc.wants
         && nixpkgs.lib.hasInfix probe script
-        && nixpkgs.lib.hasInfix "tailnet endpoint $REMOTE_HOST:2222 is unreachable" script
+        && !(nixpkgs.lib.hasInfix "nc -z" script)
+        && nixpkgs.lib.hasInfix "tailnet endpoint $REMOTE_HOST is unreachable after $attempt attempts" script
       then true
-      else builtins.throw "FAIL: rpi5 soul-mirror pull must order after tailscaled and check TCP 2222 before transferring";
+      else builtins.throw "FAIL: rpi5 soul-mirror pull must wait for tailscaled and probe the tailnet peer with tailscale ping before transferring";
 
 
     # ── diag: read-only forced-command account on 2222 ──
@@ -3448,7 +3484,7 @@ let
         && !(nixpkgs.lib.hasInfix "Match LocalPort 2222" before)
         && builtins.length (nixpkgs.lib.splitString "\nMatch LocalPort 2222\n" extra) == 2
         && builtins.length allow == 1 && builtins.elem "diag" words && !(builtins.elem "root" words)
-        && nixpkgs.lib.hasInfix "Match LocalPort 22\n  DenyUsers alexandru agent diag sancta-inbox\n" extra
+        && nixpkgs.lib.hasInfix "Match LocalPort 22\n  DenyUsers alexandru agent diag sancta sancta-inbox\n" extra
         # diag is not named in the alexandru,agent block that reads authorized_keys.d.
         && nixpkgs.lib.hasInfix "Match User alexandru,agent\n  AuthorizedKeysFile /etc/ssh/authorized_keys.d/%u\n" extra
       then true

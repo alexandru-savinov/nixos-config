@@ -1,0 +1,13 @@
+[contract]
+nume = "soul-mirror-staleness"
+ce = "Soul mirror archive freshness"
+dimension = "timeliness"
+driver = "operational"
+verifica = "age"
+tinta = "/var/lib/soul-mirror-staleness/newest-archive"
+picat_dupa = 2
+# Allow one day beyond the weekly producer cadence.
+prag = "8d"
+
+[spune]
+nivel = "incident"

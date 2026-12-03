@@ -132,11 +132,12 @@ let
         #   (run 46507032148: chown-fake raises OSError 95 in xattr_set; the
         #   fifo test's fake-super upload exits 23 on the same error).
         # - protected-regular: chowns a file to uid 5001 without a root
-        #   check. A sandbox whose user namespace leaves that uid unmapped
-        #   returns EINVAL, and the test only skips on PermissionError (the
-        #   sancta-choir host build of 426414c failed this way). Every other
-        #   test that chowns to a foreign uid skips unless root, or treats any
-        #   OSError as a skip (chown), so a non-root sandbox skips them.
+        #   check. Its helper handles only PermissionError (falling back to
+        #   unshare); a sandbox whose user namespace leaves that uid unmapped
+        #   returns EINVAL instead, which fails the test (the sancta-choir
+        #   host build of 426414c failed this way). The other tests that
+        #   chown to a foreign uid do so only as root, or ignore OSError
+        #   (chown, the variety fixture).
         # variety-symlink-traversal compares this rsync against an older peer
         # (RSYNC_PEER). With no peer it compares the build with itself, and it
         # builds the same variety tree before reaching its own no-peer skip,
@@ -368,8 +369,7 @@ in
       type = types.str;
       default = "SOUL_MIRROR_PULL_PUBKEY_PLACEHOLDER";
       description = ''
-        rpi5's PULL ssh PUBLIC key (ed25519), authorized on `cfg.user`'s
-        authorized_keys and the choir's port-2222 OpenSSH key file with a
+        rpi5's PULL ssh PUBLIC key (ed25519) for `cfg.user`, authorized with a
         restricted read-only rrsync forced command
         (`rrsync -ro localDir`, `restrict` — no shell, no write, no
         forwarding, no PTY). While this is the placeholder (not a real
@@ -380,12 +380,18 @@ in
       '';
     };
 
+    legacyAuthorizedKeys = mkOption {
+      type = types.bool;
+      default = true;
+      description = "Install the pull key in the user's standard OpenSSH authorized keys. Disable when the host installs it in a dedicated key file, as sancta-choir does for port 2222.";
+    };
+
     pullCommand = mkOption {
       type = types.str;
       readOnly = true;
       internal = true;
       default = "${rrsync}/bin/rrsync -ro ${cfg.localDir}";
-      description = "Forced command shared by both OpenSSH key files for the pull.";
+      description = "Read-only rrsync command attached to the pull key.";
     };
 
     feedTool = mkOption { type = types.str; default = "/var/lib/sancta/.claude/index/iphone/feed"; description = "feed tool (node); one line on success, one loud line on failure. Never fatal."; };
@@ -413,7 +419,7 @@ in
       "d ${cfg.localDir} 0700 ${cfg.user} - -"
     ];
 
-    # ── READ-ONLY pull endpoint for rpi5 ────────────────────────────────────
+    # ── READ-ONLY pull endpoint for hosts using the standard key file ────────
     # Authorizes rpi5's pull PUBLIC key on cfg.user with a restricted rrsync
     # forced command, read-only, confined to cfg.localDir: no write, no shell,
     # no forwarding, no PTY. Mirrors hosts/sancta-claw/backup-user.nix's
@@ -421,7 +427,7 @@ in
     # this authorizes NOTHING (empty list) — the endpoint is inert and safe to
     # merge/rebuild before rpi5's key exists.
     users.users.${cfg.user}.openssh.authorizedKeys.keys =
-      mkIf (lib.hasPrefix "ssh-" cfg.pullPubKey) [
+      mkIf (cfg.legacyAuthorizedKeys && lib.hasPrefix "ssh-" cfg.pullPubKey) [
         ''restrict,command="${cfg.pullCommand}" ${cfg.pullPubKey}''
       ];
 
