@@ -36,10 +36,9 @@ let
     && !(builtins.hasContext path);
   credential = lib.optional (secret != null) "telegram-env:${secret.path}";
   ledgerUnit = "errorflow-alert-ledger.service";
+  socketUnit = "errorflow-alert.socket";
   after = [ "agenix-install-secrets.service" "network-online.target" ledgerUnit ];
-  # Order both consumers after the same initialization attempt. If it fails,
-  # the sender can still answer requests with the ledger's fail-closed status.
-  wants = [ "network-online.target" ledgerUnit ];
+  wants = [ "network-online.target" ];
   serviceConfig = {
     User = "errorflow-send";
     Group = "errorflow-send";
@@ -123,7 +122,14 @@ in
 
     systemd.sockets.errorflow-alert = {
       description = "Urgent alert relay socket";
-      wantedBy = [ "sockets.target" ];
+      requires = [ ledgerUnit ];
+      after = [ ledgerUnit ];
+      # Ledger initialization runs after basic.target. Drop the socket's
+      # implicit ordering before sockets.target and keep shutdown ordering.
+      unitConfig.DefaultDependencies = false;
+      conflicts = [ "shutdown.target" ];
+      before = [ "shutdown.target" ];
+      wantedBy = [ "multi-user.target" ];
       socketConfig = {
         ListenStream = "/run/errorflow-alert.sock";
         Service = "errorflow-alert-send.service";
@@ -137,6 +143,8 @@ in
     };
     systemd.services.errorflow-alert-ledger = {
       description = "Initialize the urgent alert ledger";
+      # Starting a repaired ledger also retries the listener's start job.
+      wants = [ socketUnit ];
       serviceConfig = serviceConfig // {
         Type = "oneshot";
         RemainAfterExit = true;
@@ -145,9 +153,9 @@ in
     };
     systemd.services.errorflow-alert-send = {
       description = "Urgent alert relay sender";
-      after = after ++ [ "errorflow-alert.socket" ];
+      after = after ++ [ socketUnit ];
       inherit wants;
-      requires = [ "errorflow-alert.socket" ];
+      requires = [ ledgerUnit socketUnit ];
       serviceConfig = serviceConfig // {
         ExecStart = "${relay}/bin/errorflow-alert-send";
         LoadCredential = credential;
@@ -158,6 +166,7 @@ in
     systemd.services.errorflow-alert-overflow = {
       description = "Send pending urgent alert overflow summary";
       inherit after wants;
+      requires = [ ledgerUnit ];
       serviceConfig = serviceConfig // {
         Type = "oneshot";
         ExecStart = "${relay}/bin/errorflow-alert-send --overflow";

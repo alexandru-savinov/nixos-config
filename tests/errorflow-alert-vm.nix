@@ -159,5 +159,28 @@ pkgs.testers.runNixOSTest {
         )
         choir.wait_until_succeeds(f"grep -Fx 'errorflow URGENT: 2 more items rate-limited' {messages}")
         choir.succeed(f"test $(wc -l < {messages}) -eq 2")
+
+    with subtest("failed ledger initialization blocks the listener and both consumers"):
+        ledger = "/var/lib/errorflow-alert"
+        init = "errorflow-alert-ledger.service"
+        choir.wait_for_unit("errorflow-alert-send.service")
+        choir.succeed("systemctl stop errorflow-alert-overflow.timer errorflow-alert-overflow.service")
+        choir.succeed(f"cp -p {ledger}/relay.sqlite3 /tmp/relay.sqlite3.good")
+        choir.succeed(f"printf 'corrupt ledger' > {ledger}/relay.sqlite3")
+        choir.fail(f"systemctl restart {init}")
+        assert choir.succeed(f"systemctl show -p ExecMainStatus --value {init}").strip() == "75"
+        choir.fail("systemctl is-active --quiet errorflow-alert.socket errorflow-alert-send.service")
+        choir.succeed("test ! -e /run/errorflow-alert.sock")
+        code, output = choir.execute(f"{ssh()} -T {target} {probe}")
+        assert code == 75 and output.strip() == "errorflow alert temporarily unavailable", (code, output)
+
+        for unit in ("errorflow-alert-send.service", "errorflow-alert-overflow.service"):
+            code, output = choir.execute(f"systemctl start {unit} 2>&1")
+            assert code != 0 and "dependency job" in output.lower(), (code, output)
+
+        choir.succeed(f"mv /tmp/relay.sqlite3.good {ledger}/relay.sqlite3 && rm {ledger}/recovery-required")
+        choir.succeed(f"systemctl restart {init}")
+        choir.wait_for_unit("errorflow-alert.socket")
+        assert choir.succeed(f"{ssh()} -T {target} {probe}").strip() == "errorflow alert ok"
   '';
 }

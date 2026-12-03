@@ -3558,9 +3558,14 @@ let
         ssh = cfg.services.openssh.extraConfig;
         relayMatch = "Match User errorflow-alert LocalPort 2222";
         genericMatch = "Match LocalPort 2222";
-        socket = cfg.systemd.sockets.errorflow-alert.socketConfig;
-        send = cfg.systemd.services.errorflow-alert-send.serviceConfig;
-        overflow = cfg.systemd.services.errorflow-alert-overflow.serviceConfig;
+        socketUnit = cfg.systemd.sockets.errorflow-alert;
+        sendUnit = cfg.systemd.services.errorflow-alert-send;
+        overflowUnit = cfg.systemd.services.errorflow-alert-overflow;
+        socket = socketUnit.socketConfig;
+        send = sendUnit.serviceConfig;
+        overflow = overflowUnit.serviceConfig;
+        ledgerUnitName = "errorflow-alert-ledger.service";
+        requiresLedger = unit: lib.elem ledgerUnitName unit.requires && lib.elem ledgerUnitName unit.after;
         timer = cfg.systemd.timers.errorflow-alert-overflow;
         credentialPath = cfg.age.secrets.backup-telegram-env.path;
         dedicated = extend true key addresses {
@@ -3644,7 +3649,9 @@ let
           socket = socket.ListenStream == "/run/errorflow-alert.sock" && socket.SocketMode == "0600"
             && socket.SocketUser == "errorflow-alert" && socket.SocketGroup == "errorflow-alert"
             && socket.Service == "errorflow-alert-send.service" && !socket.Accept && socket.Backlog == 8
-            && cfg.systemd.sockets.errorflow-alert.wantedBy == [ "sockets.target" ];
+            && socketUnit.wantedBy == [ "multi-user.target" ] && !socketUnit.unitConfig.DefaultDependencies;
+          ledgerDependencies = lib.all requiresLedger [ socketUnit sendUnit overflowUnit ]
+            && lib.elem "errorflow-alert.socket" cfg.systemd.services.errorflow-alert-ledger.wants;
           services = sandbox send && sandbox overflow && timer.timerConfig.OnCalendar == "minutely"
             && timer.wantedBy == [ "timers.target" ] && overflow.Type == "oneshot"
             && send.ExecStart == "${package}/bin/errorflow-alert-send"
