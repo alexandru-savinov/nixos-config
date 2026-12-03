@@ -401,6 +401,7 @@
           choir-tmp-session-reaper = import ./tests/choir-tmp-session-reaper.nix { inherit pkgs; };
 
           sancta-soul-mirror-cleanup = import ./tests/sancta-soul-mirror-cleanup.nix { inherit pkgs; };
+          soul-mirror-pull = import ./tests/soul-mirror-pull.nix { inherit pkgs; };
 
           # Read-only diag account dispatcher: fixed verbs, validated args, no eval.
           choir-diag = import ./tests/choir-diag.nix { inherit pkgs; };

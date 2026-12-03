@@ -103,8 +103,11 @@ let
     # persisted DIRECTLY, no re-encryption. choir's endpoint rejects writes and
     # any path outside REMOTE_DIR, so this can only ever read what choir
     # deliberately published there.
+    # Omit the producer's staging files before the sender lists them, since
+    # choir can remove or rename them while a pull is in progress.
     echo "=== rsync pull ← $REMOTE:$REMOTE_DIR ==="
     ${rsync}/bin/rsync -az \
+      --exclude='/sancta-soul-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].tar.gz.age.tmp' \
       -e "$SSH" \
       "$REMOTE:$REMOTE_DIR" "$VAULT/"
 
