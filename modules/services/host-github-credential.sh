@@ -124,7 +124,14 @@ if [[ $operation != get ]]; then
       esac
       args=(auth status --hostname github.com)
       ;;
-    *) HOST_GITHUB_CREDENTIAL_VALIDATE=1 "$validator" "$@" ;;
+    *)
+      validated_group=$(HOST_GITHUB_CREDENTIAL_VALIDATE=1 "$validator" "$@")
+      if [[ $validated_group == config ]]; then
+        # Config commands run without loading or inheriting any token.
+        unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
+        exec "$gh" "${args[@]}"
+      fi
+      ;;
   esac
 fi
 

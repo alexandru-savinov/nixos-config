@@ -30,6 +30,7 @@ int main(int argc, char *argv[])
     char *const fixed_env[] = {
         "PATH=" PINNED_PATH,
         home,
+        "HOST_GITHUB_CREDENTIAL_LAUNCHER=" LAUNCHER_PATH,
         "GH_CONFIG_DIR=" CONFIG_DIR,
         "XDG_DATA_HOME=" CONFIG_DIR,
         "GH_HOST=github.com",

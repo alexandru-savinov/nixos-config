@@ -28,7 +28,23 @@ let
     read -r expected_home < passwd-home
     read -r expected_cwd < expected-cwd
     check test "$(pwd -P)" = "$expected_cwd"
-    check test "''${GH_TOKEN-}" = fixture-token
+    if [[ -e inspect-config ]]; then
+      if [[ -v GH_TOKEN ]]; then
+        printf 'present\n' > config-token
+      else
+        printf 'absent\n' > config-token
+      fi
+      exit 0
+    fi
+    if [[ -e inspect-helper-path ]]; then
+      printf '%s\n' "''${HOST_GITHUB_CREDENTIAL_LAUNCHER-}" > helper-path
+      exit 0
+    fi
+    if [[ ''${1-} == config || ( ''${1-} == --help=false && ''${2-} == config ) ]]; then
+      check test ! -v GH_TOKEN
+    else
+      check test "''${GH_TOKEN-}" = fixture-token
+    fi
     check test "''${GH_HOST-}" = github.com
     check test "$PATH" = ${lib.makeBinPath [ pkgs.git pkgs.coreutils ]}
     check test "$(command -v git)" = ${lib.getExe pkgs.git}
@@ -113,12 +129,30 @@ let
   '';
   mockLauncher = buildLauncher { gh = mockGh; };
   realLauncher = buildLauncher { };
+  gitProbe = pkgs.writeShellScript "host-github-credential-git-probe" (builtins.readFile ./host-github-credential-git.sh);
+  gitTests = realLauncher.managedGh.overrideAttrs (_: {
+    outputs = [ "out" ];
+    buildPhase = ''
+      runHook preBuild
+      cp ${./host-github-credential-git_test.go} internal/ghcmd/host_github_credential_git_test.go
+      export FIXTURE_LAUNCHER=${lib.getExe realLauncher}
+      export FIXTURE_PINNED_GH=${lib.getExe realLauncher.managedGh}
+      export FIXTURE_GIT_PROBE=${gitProbe}
+      export FIXTURE_GIT=${lib.getExe pkgs.git}
+      export FIXTURE_SHELL=${lib.getExe pkgs.bash}
+      go test -v ./internal/ghcmd -run '^TestManagedGitCredential$'
+      runHook postBuild
+    '';
+    installPhase = ''touch "$out"'';
+  });
 in
 pkgs.runCommand "host-github-credential-tests"
 {
   nativeBuildInputs = with pkgs; [ bash coreutils diffutils git gnugrep shellcheck ];
+  passthru = { inherit mockLauncher realLauncher gitTests; };
 } ''
-  shellcheck ${./host-github-credential.sh} ${../modules/services/host-github-credential.sh}
+  test -e ${gitTests}
+  shellcheck ${./host-github-credential.sh} ${./host-github-credential-git.sh} ${../modules/services/host-github-credential.sh}
   bash ${./host-github-credential.sh} ${lib.getExe mockLauncher} ${lib.getExe realLauncher}
   touch "$out"
 ''

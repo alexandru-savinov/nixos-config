@@ -11,6 +11,7 @@ import (
 	"unicode"
 
 	"github.com/cli/cli/v2/git"
+	"github.com/cli/cli/v2/internal/config"
 	"github.com/cli/cli/v2/pkg/cmd/factory"
 	"github.com/cli/cli/v2/pkg/cmd/root"
 	"github.com/cli/go-gh/v2/pkg/repository"
@@ -23,27 +24,32 @@ const managedHost = "github.com"
 var (
 	errManagedHost        = errors.New("the managed gh requires github.com")
 	errSelectorWhitespace = errors.New("GitHub selectors must not contain whitespace")
+	errTokenConfig        = errors.New("token configuration is disabled for the managed account")
 )
 
 // ValidateManagedArgs parses the real gh flags before the launcher reads the PAT.
 // It does not run command handlers, completion callbacks, or repository discovery.
 func ValidateManagedArgs(args []string) int {
-	if err := validateManagedArgs(args); err != nil {
+	group, err := validateManagedArgs(args)
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "host-github-credential:", err)
 		return 1
+	}
+	if group == "config" {
+		fmt.Fprintln(os.Stdout, "config")
 	}
 	return 0
 }
 
-func validateManagedArgs(args []string) error {
+func validateManagedArgs(args []string) (string, error) {
 	rootCmd, err := root.NewCmdRoot(factory.New(""), "", "")
 	if err != nil {
-		return err
+		return "", err
 	}
 	rootCmd.InitDefaultHelpCmd()
 	cmd, remaining, err := rootCmd.Find(args)
 	if err != nil {
-		return err
+		return "", err
 	}
 	group := cmd
 	for group.HasParent() && group.Parent() != rootCmd {
@@ -51,14 +57,14 @@ func validateManagedArgs(args []string) error {
 	}
 	switch group.Name() {
 	case "api", "auth":
-		return errors.New("put the command before its options")
+		return "", errors.New("put the command before its options")
 	case "extension", "alias", "codespace", "gpg-key", "ssh-key", "secret", "variable", "browse":
-		return errors.New("this gh command is disabled for the managed account")
+		return "", errors.New("this gh command is disabled for the managed account")
 	}
 
 	path := cmd.CommandPath()
 	if path == "gh config set" {
-		return errors.New("gh config set is disabled for the managed account")
+		return "", errors.New("gh config set is disabled for the managed account")
 	}
 	cmd.InitDefaultHelpFlag()
 	cmd.InheritedFlags() // Merge flags defined on parent commands, including --repo.
@@ -69,9 +75,12 @@ func validateManagedArgs(args []string) error {
 		}
 		return flags.Set(flag.Name, value)
 	}); err != nil {
-		return err
+		return "", err
 	}
-	return validateManagedPositionals(path, flags.Args())
+	if err := validateManagedPositionals(path, flags.Args()); err != nil {
+		return "", err
+	}
+	return group.Name(), nil
 }
 
 func validateManagedFlag(path string, flag *pflag.Flag, value string) error {
@@ -140,6 +149,21 @@ func managedFlagValidator(path string, flag *pflag.Flag) func(string) error {
 }
 
 func validateManagedPositionals(path string, args []string) error {
+	if path == "gh config get" || path == "gh config list" {
+		for _, key := range args {
+			if strings.EqualFold(key, "oauth_token") {
+				return errTokenConfig
+			}
+		}
+		if path == "gh config list" {
+			// The list handler prints every option, so check the same catalog.
+			for _, option := range config.Options {
+				if strings.EqualFold(option.Key, "oauth_token") {
+					return errTokenConfig
+				}
+			}
+		}
+	}
 	if len(args) == 0 {
 		return nil
 	}

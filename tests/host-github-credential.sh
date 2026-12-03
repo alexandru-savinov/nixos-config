@@ -97,6 +97,50 @@ grep -Fq 'run the managed gh as the configured account' stderr
 rm wrong-uid
 echo 'Wrong UID is denied before gh or shell startup hooks run'
 
+regression_failures=0
+refuse_config_token() {
+  local status=0
+  "$real_launcher" "$@" > stdout 2> stderr || status=$?
+  if [[ $status != 1 || -s stdout ]] || ! grep -Fq 'token configuration is disabled' stderr; then
+    printf 'FAIL config validator (%s): status=%s, stdout bytes=%s, missing refusal\n' \
+      "$*" "$status" "$(wc -c < stdout)" >&2
+    regression_failures=1
+  else
+    printf 'PASS config validator (%s): refused before dispatch\n' "$*"
+  fi
+}
+refuse_config_token config get oauth_token
+refuse_config_token config get -h github.com oauth_token
+refuse_config_token config get --host=GITHUB.COM -- oauth_token
+refuse_config_token --help=false config get -hgithub.com oauth_token
+refuse_config_token config get -h=github.com OAUTH_TOKEN
+refuse_config_token config ls -hgithub.com oauth_token
+
+touch inspect-config
+for read_command in get list ls; do
+  rm -f config-token
+  argv=(--help=false config "$read_command" -hGITHUB.COM)
+  if [[ $read_command == get ]]; then argv+=(git_protocol); fi
+  if ! launch "${argv[@]}" > stdout 2> stderr || [[ ! -f config-token || $(cat config-token) != absent ]]; then
+    printf 'FAIL config %s: mock gh received GH_TOKEN or failed\n' "$read_command" >&2
+    regression_failures=1
+  else
+    printf 'PASS config %s: mock gh received no GH_TOKEN\n' "$read_command"
+  fi
+done
+rm -f inspect-config config-token
+
+touch inspect-helper-path
+launch auth status > stdout 2> stderr
+if [[ $(cat helper-path) != "$launcher" ]]; then
+  printf 'FAIL launcher did not supply its absolute helper path to gh\n' >&2
+  regression_failures=1
+else
+  printf 'PASS launcher passed its absolute helper path to gh\n'
+fi
+rm inspect-helper-path helper-path
+[[ $regression_failures == 0 ]]
+
 refuse auth token
 refuse auth status --show-token
 refuse auth status -t

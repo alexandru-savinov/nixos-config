@@ -24,6 +24,9 @@ It refuses `auth` except masked `auth status` and the Git credential protocol,
 `extension` (including `extensions` and `ext`), `alias`, `config set`,
 `codespace` (including `cs`), `gpg-key`, `ssh-key`, `secret`, `variable`, and
 `browse`. Dynamic shell completion is disabled for the managed entry point.
+Config reads run without loading the PAT. The validator refuses
+`config get oauth_token` with any host selection and rejects token keys in
+config listings.
 It validates repository selectors with go-gh v2.13.0, refuses whitespace in
 selectors, and restricts explicit destination hosts to `github.com`. Host
 checks cover repository and hostname options,
@@ -40,14 +43,18 @@ and filter output separately.
 The module patches `gh` to add a validation mode that the launcher invokes
 before handing the PAT to `gh`. Building the validator into the CLI lets it use
 the same parser and command flag definitions as the binary that receives the
-PAT. Each host that enables the module builds `gh` from source because the
-patched derivation has no hit in the stock Nixpkgs binary cache.
+PAT. The Git client patch removes `GH_TOKEN`, `GITHUB_TOKEN`,
+`GH_ENTERPRISE_TOKEN`, and `GITHUB_ENTERPRISE_TOKEN` from Git's environment.
+It registers the launcher by absolute path as the credential helper for
+authenticated Git operations. Each host that enables the module builds
+`gh` from source because the patched derivation has no hit in the stock
+Nixpkgs binary cache.
 
-If the patch stops applying after a Nixpkgs `gh` version bump, the host build
-fails and blocks the Nixpkgs update until the patch is rebased. If the patch
-requires a non-trivial rebase twice, replace it with a wrapper that accepts
-repository selectors only in the canonical forms `OWNER/REPO` and
-`https://github.com/...`.
+If either patch stops applying after a Nixpkgs `gh` version bump, the host
+build fails until the patch is rebased. If the validator requires a non-trivial
+rebase twice, replace its selector validation with a wrapper that accepts
+only `OWNER/REPO` and `https://github.com/...`. Keep the Git environment
+and credential helper controls in place.
 
 ## Credential boundaries
 
@@ -67,21 +74,16 @@ GitHub CLI holds the PAT in `GH_TOKEN` while it runs. A process with permission
 to inspect that environment can obtain the PAT. Commands under `pr`, `issue`,
 and `repo` keep their `--jq` and `--template` output options. The pinned jq
 evaluator can expose the PAT to the calling account on stdout through
-`--jq`. The pinned CLI can also print it through
-`config get -h github.com oauth_token`. The launcher continues to
-refuse `auth token` and `auth status -t`. GitHub CLI can spawn Git with the
-token in its environment, and Git can use account and repository
-configuration, including configured helpers and hooks. The managed Git helper
-returns the PAT to Git for a successful HTTPS lookup for GitHub.com.
+`--jq`. The launcher refuses `auth token` and `auth status -t`. The managed
+Git helper reads the PAT file for a successful HTTPS lookup for `github.com`
+and returns the credential to Git.
 
-For some authenticated Git operations, `gh` registers its own executable as a
-credential helper. That helper bypasses the launcher's HTTPS `github.com`
-check. Global or repository-local Git config controlled by the account can
-redirect a request through a `url.*.insteadOf` rewrite or a configured push URL.
-If the internal helper supplies the PAT for the resulting host, Git can send
-it there. The same account can already read the `0400` PAT file. GitHub CLI
-also uses its internal helper for gist clones at `gist.github.com`, a GitHub
-host.
+Git still uses account and repository configuration, including URL rewrites,
+push URLs, hooks, and other credential helpers where applicable. When Git
+invokes the registered launcher after a rewrite, the launcher checks the
+resulting host and protocol. Requests for another host or protocol return
+`quit=true`. This includes `gist.github.com`, so gist clones that require
+authentication cannot use the managed PAT.
 
 The Home Manager Git include resets earlier GitHub.com credential helpers.
 Later configuration such as `~/.gitconfig` and repository-local config can

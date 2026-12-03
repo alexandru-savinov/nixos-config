@@ -13,6 +13,8 @@ let
   # Build the validator into the same CLI so its parser and flag definitions
   # always match the binary that receives the PAT.
   managedGh = pkgs.gh.overrideAttrs (old: {
+    patches = (old.patches or [ ]) ++ [ ./host-github-credential-git.patch ];
+    patchFlags = (old.patchFlags or [ "-p1" ]) ++ [ "--fuzz=0" ];
     preBuild = (old.preBuild or "") + ''
       cp ${./host-github-credential-validate.go} internal/ghcmd/host_github_credential.go
       substituteInPlace cmd/gh/main.go \
@@ -50,7 +52,7 @@ stdenv.mkDerivation {
   dontUnpack = true;
   buildPhase = ''
     runHook preBuild
-    "$CC" -std=c11 -Wall -Wextra -Werror ${lib.optionalString isLinux "-static "}${lib.escapeShellArgs (lib.mapAttrsToList (name: value: "-D${name}=${builtins.toJSON value}") bindings)} "$src" -o gh
+    "$CC" -std=c11 -Wall -Wextra -Werror ${lib.optionalString isLinux "-static "}${lib.escapeShellArgs (lib.mapAttrsToList (name: value: "-D${name}=${builtins.toJSON value}") bindings)} "-DLAUNCHER_PATH=\"$out/bin/gh\"" "$src" -o gh
     runHook postBuild
   '';
   installPhase = ''
