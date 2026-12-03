@@ -58,7 +58,8 @@ func validateManagedArgs(args []string) (string, error) {
 	switch group.Name() {
 	case "api", "auth":
 		return "", errors.New("put the command before its options")
-	case "extension", "alias", "codespace", "gpg-key", "ssh-key", "secret", "variable", "browse":
+	case "extension", "alias", "codespace", "gpg-key", "ssh-key", "secret", "variable", "browse",
+		"completion", "__complete", "__completeNoDesc":
 		return "", errors.New("this gh command is disabled for the managed account")
 	}
 
@@ -174,7 +175,7 @@ func validateManagedPositionals(path string, args []string) error {
 		"gh agent-task create", "gh label create", "gh label delete", "gh label edit", "gh repo autolink create",
 		"gh workflow disable", "gh workflow enable", "gh workflow run", "gh workflow view",
 		"gh attestation inspect", "gh gist create", "gh repo deploy-key add",
-		"gh completion", "gh help", "gh version":
+		"gh help", "gh version":
 		return nil
 	}
 
@@ -241,9 +242,9 @@ func validateManagedRepo(selector string) error {
 	if err := validateManagedHost(repo.Host); err != nil {
 		return err
 	}
-	if git.IsURL(selector) {
+	if git.IsURL(selector) || isSCPReference(selector) {
 		// The repo parser normalizes URL hosts, including stripping www.
-		// Enforce the managed host on the original URL authority as well.
+		// It can also treat a bare host:owner/repo as a relative selector.
 		return validateManagedURL(selector, git.ParseURL)
 	}
 	return nil
@@ -269,13 +270,21 @@ func validateManagedReference(arg string) error {
 	return validateManagedURLReference(arg)
 }
 
+func isSCPReference(arg string) bool {
+	prefix, path, hasColon := strings.Cut(arg, ":")
+	// A bare colon can separate a cache key, local filename, or PR branch
+	// selector. Look for a repository path or an explicit SSH username.
+	return hasColon && prefix != "" && !strings.ContainsAny(prefix, `/\`) &&
+		!strings.ContainsFunc(prefix, unicode.IsSpace) &&
+		(strings.ContainsRune(path, '/') || strings.ContainsRune(prefix, '@'))
+}
+
 func validateManagedURLReference(arg string) error {
-	prefix, _, hasColon := strings.Cut(arg, ":")
 	var parse func(string) (*url.URL, error)
 	switch {
 	case strings.Contains(arg, "://"), strings.HasPrefix(arg, "//"):
 		parse = url.Parse
-	case git.IsURL(arg), hasColon && !strings.ContainsAny(prefix, `/\`) && !strings.ContainsFunc(prefix, unicode.IsSpace):
+	case git.IsURL(arg), isSCPReference(arg):
 		parse = git.ParseURL // Includes scp-style host:path and user@host:path.
 	default:
 		return nil
@@ -287,7 +296,7 @@ func validateManagedURLReference(arg string) error {
 	if u.Scheme == "file" && (u.Host == "" || strings.EqualFold(u.Host, "localhost")) {
 		return nil
 	}
-	if err := validateManagedHost(u.Hostname()); err != nil {
+	if err := validateManagedURLDestination(u); err != nil {
 		return err
 	}
 	if image, ok := strings.CutPrefix(arg, "oci://"); ok {
@@ -312,9 +321,14 @@ func validateManagedURL(selector string, parse func(string) (*url.URL, error)) e
 	if err != nil {
 		return errors.New("invalid GitHub URL")
 	}
+	return validateManagedURLDestination(u)
+}
+
+func validateManagedURLDestination(u *url.URL) error {
 	if err := validateManagedHost(u.Hostname()); err != nil {
 		return err
 	}
+	// net/url decodes percent escapes in Path before this check.
 	if strings.ContainsFunc(u.Path, unicode.IsSpace) {
 		return errSelectorWhitespace
 	}
