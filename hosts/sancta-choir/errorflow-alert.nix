@@ -11,8 +11,47 @@ let
   sshdUnit = config.systemd.services.errorflow-alert-sshd;
   sshdTasksMax = 32;
   sshdMemoryMax = "128M";
+  sshdText = config.systemd.units."errorflow-alert-sshd.service".text;
+  limits = [ "MemoryMax=${sshdMemoryMax}" "TasksMax=${toString sshdTasksMax}" ];
+  renderedLimits = lib.sort builtins.lessThan (lib.filter
+    (line: builtins.match "[[:space:]]*(MemoryMax|TasksMax)[[:space:]]*=.*" line != null)
+    (lib.splitString "\n" sshdText));
+  sections = lib.splitString "\n[Service]\n" ("\n" + sshdText);
+  # Check the [Service] section and reject later assignments to either limit.
+  serviceLines = lib.optionals (builtins.length sections == 2)
+    (lib.splitString "\n" (builtins.head
+      (builtins.split "\n[ \t]*\\[" ("\n" + builtins.elemAt sections 1))));
+  firewallUnit = "firewall.service";
+  tailnetInterface = "tailscale0";
+  listenFile = "/run/errorflow-alert-sshd/tailnet.conf";
+  prepareListenAddresses = pkgs.writeShellScript "errorflow-alert-listen-addresses" ''
+    set -eu
+    listen_addresses() {
+      family="$1"
+      shift
+      ${lib.getExe' pkgs.iproute2 "ip"} -o "$family" address show dev ${tailnetInterface} "$@" 2>/dev/null |
+        ${lib.getExe pkgs.gawk} '{ sub(/\/.*/, "", $4); print "ListenAddress " $4 }'
+    }
+
+    # tailscaled can be active before its addresses are assigned.
+    deadline=$((SECONDS + 60))
+    while (( SECONDS < deadline )); do
+      ipv4="$(listen_addresses -4 to 100.64.0.0/10)"
+      ipv6="$(listen_addresses -6 to fd7a:115c:a1e0::/48 -tentative -dadfailed)"
+      if [[ -n "$ipv4" && -n "$ipv6" ]]; then
+        printf '%s\n' "$ipv4" "$ipv6" > ${listenFile}
+        exit 0
+      fi
+      sleep 1
+    done
+    echo "errorflow-alert-sshd: waiting for tailnet IPv4 and IPv6 addresses on ${tailnetInterface} timed out" >&2
+    exit 1
+  '';
   sshdConfig = ''
     Port ${toString port}
+    ListenAddress 127.0.0.1
+    ListenAddress ::1
+    Include ${listenFile}
     HostKey /etc/ssh/ssh_host_ed25519_key
     PidFile none
     AllowUsers errorflow-alert
@@ -38,7 +77,7 @@ let
     LogLevel VERBOSE
   '';
   firewall = config.networking.firewall;
-  privateInterfaces = [ "lo" "tailscale0" ];
+  privateInterfaces = [ "lo" tailnetInterface ];
   publicRules = [ firewall ] ++ builtins.attrValues (builtins.removeAttrs firewall.interfaces privateInterfaces);
   allowsRelayPort = rules: lib.elem port rules.allowedTCPPorts
     || lib.any (range: range.from <= port && port <= range.to) rules.allowedTCPPortRanges;
@@ -148,8 +187,8 @@ in
       {
         assertion = sshdUnit.enable && lib.elem "multi-user.target" sshdUnit.wantedBy
           && (sshdUnit.serviceConfig.ExecStart or null) == sshdExec
-          && (sshdUnit.serviceConfig.TasksMax or null) == sshdTasksMax
-          && (sshdUnit.serviceConfig.MemoryMax or null) == sshdMemoryMax
+          && renderedLimits == limits
+          && lib.all (limit: lib.elem limit serviceLines) limits
           && (sshdUnit.serviceConfig.KillMode or null) == "control-group"
           && !(sshdUnit.serviceConfig.Delegate or false)
           && config.environment.etc.${sshdConfigFile}.enable
@@ -188,7 +227,6 @@ in
       group = "root";
     };
 
-    # Like the owner's 2222 listener, this port relies on the tailnet firewall.
     environment.etc.${sshdConfigFile}.text = sshdConfig;
     security.pam.services.errorflow-alert-sshd = {
       unixAuth = false;
@@ -199,11 +237,14 @@ in
       description = "Tailnet SSH listener for the urgent alert relay";
       wantedBy = [ "multi-user.target" ];
       requires = [ "sshd-keygen.service" ];
-      after = [ "network.target" "sshd-keygen.service" ];
+      bindsTo = [ firewallUnit ];
+      after = [ "network.target" "sshd-keygen.service" "tailscaled.service" firewallUnit ];
       restartTriggers = [ config.environment.etc.${sshdConfigFile}.source ];
       environment.LD_LIBRARY_PATH = config.system.nssModules.path;
       serviceConfig = {
+        ExecStartPre = prepareListenAddresses;
         ExecStart = sshdExec;
+        RuntimeDirectory = "errorflow-alert-sshd";
         Restart = "on-failure";
         RestartSec = "2s";
         KillMode = "control-group";

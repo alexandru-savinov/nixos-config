@@ -25,12 +25,14 @@ class Keepalives(logging.Handler):
     def __init__(self):
         super().__init__()
         self.replies = 0
+        self.channel_replies = 0
 
     def emit(self, record):
-        if record.getMessage() in (
-            'Rejecting "keepalive@openssh.com" global request from server.',
-            '[chan 0] Unhandled channel request "keepalive@openssh.com"',
-        ):
+        message = record.getMessage()
+        if message == '[chan 0] Unhandled channel request "keepalive@openssh.com"':
+            self.channel_replies += 1
+            self.replies += 1
+        elif message == 'Rejecting "keepalive@openssh.com" global request from server.':
             self.replies += 1
 
 
@@ -82,78 +84,106 @@ def owner_login():
     assert result.stdout.strip() == "alexandru", result.stdout
 
 
-def check_running_session_timeout():
-    # Suspend the fixture's sender and submitter so the real exec channel stays
-    # idle past the submitter's 12-second deadline. No relay code is replaced.
-    sender = ["systemctl", "kill", "--kill-whom=main", "errorflow-alert-send.service"]
-    subprocess.run([*sender, "--signal=STOP"], check=True)
-    pid = None
-    logger = logging.getLogger("paramiko.fixture.active_session")
+def track_keepalives(name):
+    logger = logging.getLogger(f"paramiko.fixture.{name}")
     logger.setLevel(logging.DEBUG)
     keepalives = Keepalives()
     logger.addHandler(keepalives)
-    try:
-        with relay_connection(False, logger.name) as transport, transport.open_session(timeout=4) as channel:
-            channel.exec_command("I-relay-probe tool relay:probe")
-            started = time.monotonic()
-            while time.monotonic() < started + 4:
-                children = subprocess.run(
-                    ["pgrep", "-u", "errorflow-alert", "-f", "/bin/errorflow-alert-submit$"],
-                    capture_output=True, text=True, check=False,
-                ).stdout.split()
-                if children:
-                    (child,) = children
-                    pid = int(child)
-                    os.kill(pid, signal.SIGSTOP)
-                    break
-                time.sleep(0.1)
-            assert pid is not None, "forced command did not start the submitter"
+    return logger.name, keepalives
+
+
+def pause_submitter(stack, paused, started):
+    while time.monotonic() < started + 4:
+        children = subprocess.run(
+            ["pgrep", "-u", "errorflow-alert", "-f", "/bin/errorflow-alert-submit$"],
+            capture_output=True, text=True, check=False,
+        ).stdout.split()
+        new_children = set(map(int, children)) - paused
+        if new_children:
+            (pid,) = new_children
+            os.kill(pid, signal.SIGSTOP)
+
+            def kill_submitter():
+                with suppress(ProcessLookupError):
+                    os.kill(pid, signal.SIGKILL)
+
+            stack.callback(kill_submitter)
             cgroup = CGROUP.relative_to("/sys/fs/cgroup")
             assert Path(f"/proc/{pid}/cgroup").read_text().strip() == f"0::/{cgroup}"
-            while not channel.closed and time.monotonic() < started + 27:
-                time.sleep(0.1)
-            assert channel.closed and transport.is_active(), "idle exec channel did not close independently"
-            assert time.monotonic() - started >= 18, "idle exec channel closed before its configured timeout"
-            assert keepalives.replies >= 1, "idle exec channel did not answer a server keepalive"
-    finally:
-        if pid is not None:
-            with suppress(ProcessLookupError):
-                os.kill(pid, signal.SIGKILL)
-        subprocess.run([*sender, "--signal=CONT"], check=True)
+            paused.add(pid)
+            return
+        time.sleep(0.1)
+    raise AssertionError("forced command did not start a new submitter")
+
+
+def rejected_forks():
+    return int(dict(line.split() for line in (CGROUP / "pids.events").read_text().splitlines())["max"])
+
+
+def check_running_session_timeout(transport, channel, keepalives, started):
+    while not channel.closed and time.monotonic() < started + 27:
+        time.sleep(0.1)
+    assert channel.closed and transport.is_active(), "idle exec channel did not close independently"
+    assert time.monotonic() - started >= 18, "idle exec channel closed before its configured timeout"
+    assert keepalives.channel_replies, "idle exec channel did not answer a channel keepalive"
 
 
 def main():
     assert (CGROUP / "pids.max").read_text().strip() == str(CEILING)
     assert (CGROUP / "memory.max").read_text().strip() == str(128 * 1024 * 1024)
-    check_running_session_timeout()
     # During the test the relay can refuse admission as its own cgroup fills.
     logging.getLogger("paramiko.fixture.reconnect").setLevel(logging.CRITICAL)
     with ExitStack() as stack:
+        # Keep the real submitters idle past their 12-second socket deadline.
+        sender = ["systemctl", "kill", "--kill-whom=main", "errorflow-alert-send.service"]
+        subprocess.run([*sender, "--signal=STOP"], check=True)
+        stack.callback(subprocess.run, [*sender, "--signal=CONT"], check=True)
+        active = []
+        paused = set()
+        for index in range(2):
+            log_channel, keepalives = track_keepalives(f"active.{index}")
+            transport = stack.enter_context(relay_connection(False, log_channel))
+            channel = stack.enter_context(transport.open_session(timeout=4))
+            channel.exec_command("I-relay-probe tool relay:probe")
+            exec_started = time.monotonic()
+            pause_submitter(stack, paused, exec_started)
+            active.append((transport, channel, keepalives, exec_started))
         initial = []
         for index in range(6):
-            logger = logging.getLogger(f"paramiko.fixture.initial.{index}")
-            logger.setLevel(logging.DEBUG)
-            keepalives = Keepalives()
-            logger.addHandler(keepalives)
+            log_channel, keepalives = track_keepalives(f"initial.{index}")
             # Half have accepted session channels waiting for a shell or exec request.
-            transport = stack.enter_context(relay_connection(index % 2 == 1, logger.name))
+            transport = stack.enter_context(relay_connection(index % 2 == 1, log_channel))
             initial.append((transport, keepalives))
         assert all(transport.is_active() for transport, _ in initial)
-        assert int((CGROUP / "pids.current").read_text()) >= 1 + len(initial)
+        assert int((CGROUP / "pids.current").read_text()) >= 1 + len(initial) + len(active)
+        baseline_rejections = rejected_forks()
         started = time.monotonic()
-        with ThreadPoolExecutor(max_workers=20) as workers:
+        saw_overlap = False
+        with ThreadPoolExecutor(max_workers=20 + len(active)) as workers:
             stop = threading.Event()
+            timeouts = [workers.submit(check_running_session_timeout, *session) for session in active]
             runs = [workers.submit(reconnect, stop, index % 2 == 1) for index in range(20)]
             try:
                 while time.monotonic() < started + 38:
                     owner_login()
                     assert 1 <= int((CGROUP / "pids.current").read_text()) <= CEILING
+                    saw_overlap |= (
+                        all(transport.is_active() for transport, _ in initial)
+                        and all(
+                            transport.is_active() and not channel.closed and keepalives.channel_replies
+                            for transport, channel, keepalives, _ in active
+                        )
+                        and rejected_forks() > baseline_rejections
+                    )
                     time.sleep(2)
+                assert saw_overlap, "owner login did not overlap both unused cohorts, active channels and rejected forks"
+                for timeout in timeouts:
+                    timeout.result()
                 for transport, keepalives in initial:
                     assert not transport.is_active(), "initial connection outlived its unused timeout"
                     assert keepalives.replies >= 1, "initial connection did not answer a server keepalive"
                 assert int((CGROUP / "pids.peak").read_text()) <= CEILING
-                assert int(dict(line.split() for line in (CGROUP / "pids.events").read_text().splitlines())["max"]) > 0
+                assert rejected_forks() > baseline_rejections
             finally:
                 stop.set()
             for mode in (0, 1):

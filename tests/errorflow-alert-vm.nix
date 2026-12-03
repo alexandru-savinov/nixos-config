@@ -65,6 +65,17 @@ pkgs.testers.runNixOSTest {
 
     start_all()
     choir.wait_for_unit("sshd.service")
+    choir.succeed("""
+        set -e
+        ip netns add relay-peer
+        ip link add tailscale0 type veth peer name relay-peer netns relay-peer
+        ip addr add 100.64.0.1/30 dev tailscale0
+        ip -6 addr add fd7a:115c:a1e0::1/64 dev tailscale0 nodad
+        ip link set tailscale0 up
+        ip -n relay-peer addr add 100.64.0.2/30 dev relay-peer
+        ip -n relay-peer -6 addr add fd7a:115c:a1e0::2/64 dev relay-peer nodad
+        ip -n relay-peer link set relay-peer up
+    """)
     choir.wait_for_unit("errorflow-alert-sshd.service")
     choir.wait_for_unit("errorflow-alert.socket")
     choir.wait_for_unit("errorflow-alert-overflow.timer")
@@ -190,22 +201,45 @@ pkgs.testers.runNixOSTest {
         code, _ = choir.execute(f"{owner} -T alexandru@127.0.0.1 id -un")
         assert code == 255, code
 
-    with subtest("the firewall allows TCP 2223 only on the private interfaces"):
-        choir.succeed("ip netns add relay-peer")
+    relay_listener = "ss -Hltn 'sport = :2223'"
+
+    def tcp_connect(peer, address):
+        return f"ip netns exec {peer} timeout 3 bash -c '</dev/tcp/{address}/2223'"
+
+    with subtest("the relay binds only loopback and tailnet addresses and the firewall restricts ingress"):
+        choir.succeed("ip netns add public-peer")
         try:
             choir.succeed("""
-                ip link add relay-public type veth peer name relay-peer netns relay-peer
+                set -e
+                ip link add relay-public type veth peer name public-peer netns public-peer
                 ip addr add 192.0.2.1/30 dev relay-public
                 ip link set relay-public up
-                ip -n relay-peer addr add 192.0.2.2/30 dev relay-peer
-                ip -n relay-peer link set relay-peer up
+                ip -n public-peer addr add 192.0.2.2/30 dev public-peer
+                ip -n public-peer link set public-peer up
+                ip -n public-peer route add 100.64.0.1/32 via 192.0.2.1
+                ip -n relay-peer route add 192.0.2.1/32 via 100.64.0.1
             """)
-            tcp_connect = "ip netns exec relay-peer timeout 3 bash -c '</dev/tcp/192.0.2.1/2223'"
-            choir.fail(tcp_connect)
-            choir.succeed("ip link set relay-public down; ip link set relay-public name tailscale0; ip link set tailscale0 up")
-            choir.succeed(tcp_connect)
+            listeners = choir.succeed(f"{relay_listener} | awk '{{print $4}}'").splitlines()
+            assert sorted(listeners) == sorted([
+                "127.0.0.1:2223", "[::1]:2223", "100.64.0.1:2223", "[fd7a:115c:a1e0::1]:2223",
+            ]), listeners
+            choir.fail(tcp_connect("public-peer", "192.0.2.1"))
+            choir.fail(tcp_connect("public-peer", "100.64.0.1"))
+            choir.fail(tcp_connect("relay-peer", "192.0.2.1"))
+            choir.succeed(tcp_connect("relay-peer", "100.64.0.1"))
+            choir.succeed(tcp_connect("relay-peer", "fd7a:115c:a1e0::1"))
         finally:
-            choir.succeed("ip netns del relay-peer")
+            choir.succeed("ip netns del public-peer")
+
+    with subtest("stopping the firewall stops the relay sshd and removes its listeners"):
+        choir.succeed("systemctl is-active --quiet firewall.service")
+        choir.succeed("systemctl stop firewall.service")
+        choir.fail("systemctl is-active --quiet errorflow-alert-sshd.service")
+        assert not choir.succeed(relay_listener).strip()
+        choir.fail(tcp_connect("relay-peer", "100.64.0.1"))
+        choir.succeed("systemctl start errorflow-alert-sshd.service")
+        choir.succeed("systemctl is-active --quiet firewall.service")
+        choir.wait_until_succeeds(tcp_connect("relay-peer", "100.64.0.1"), timeout=15)
 
     with subtest("a capped relay cgroup leaves owner logins available during reconnects"):
         choir.succeed("${fixturePython}/bin/python3 ${./fixtures/errorflow-alert-ssh.py}", timeout=105)

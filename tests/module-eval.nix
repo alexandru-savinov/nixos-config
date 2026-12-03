@@ -3652,6 +3652,16 @@ let
         ssh = cfg.services.openssh.extraConfig;
         genericMatch = "Match LocalPort 2222";
         sshdUnit = cfg.systemd.services.errorflow-alert-sshd;
+        sshdText = cfg.systemd.units."errorflow-alert-sshd.service".text;
+        rejectsRenderedUnit = text:
+          let
+            overridden = extend true key addresses {
+              systemd.units."errorflow-alert-sshd.service".text = lib.mkForce text;
+            };
+          in
+          lib.any (a: !a.assertion && lib.hasPrefix "errorflow-alert requires the dedicated sshd" a.message)
+            overridden.assertions
+          && !(builtins.tryEval (forceEval overridden)).success;
         relaySsh = cfg.environment.etc.${sshdConfigFile}.text;
         socketUnit = cfg.systemd.sockets.errorflow-alert;
         sendUnit = cfg.systemd.services.errorflow-alert-send;
@@ -3700,6 +3710,11 @@ let
             { networking.firewall.allowedTCPPorts = [ 2223 ]; }
             { networking.firewall.interfaces.eth0.allowedTCPPortRanges = [{ from = 2200; to = 2300; }]; }
           ];
+          renderedLimits = lib.all rejectsRenderedUnit [
+            (lib.replaceStrings [ "TasksMax=32\n" ] [ "" ] sshdText)
+            (lib.replaceStrings [ "MemoryMax=128M\n" ] [ "" ] sshdText)
+            (lib.replaceStrings [ "TasksMax=32\n" ] [ "TasksMax=32\nTasksMax = infinity\n" ] sshdText)
+          ];
           invalidKeys = lib.all (bad: rejects (extend true bad addresses { })) [
             "restrict ${key}"
             "${key}\n${key}"
@@ -3736,6 +3751,9 @@ let
             && !(lib.hasInfix keyFile ssh)
             && lib.all (line: lib.elem line (lib.splitString "\n" relaySsh)) [
             "Port 2223"
+            "ListenAddress 127.0.0.1"
+            "ListenAddress ::1"
+            "Include /run/errorflow-alert-sshd/tailnet.conf"
             "AllowUsers errorflow-alert"
             "AuthorizedKeysFile /etc/${keyFile}"
             "AuthorizedKeysCommand none"
@@ -3752,6 +3770,7 @@ let
             "ClientAliveCountMax 2"
           ]
             && sshdUnit.serviceConfig.TasksMax == 32 && sshdUnit.serviceConfig.MemoryMax == "128M"
+            && lib.elem "firewall.service" sshdUnit.bindsTo && lib.elem "firewall.service" sshdUnit.after
             && !cfg.security.pam.services.errorflow-alert-sshd.startSession;
           transport = !cfg.services.openssh.openFirewall && cfg.networking.firewall.enable
             && builtins.elem "tailscale0" cfg.networking.firewall.trustedInterfaces
