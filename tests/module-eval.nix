@@ -841,6 +841,26 @@ let
       then true
       else builtins.throw "FAIL: sancta-choir has a crowdsec-firewall-bouncer unit (or crowdsec is off); bans wait for a council-gated step";
 
+    sancta-choir-firewall-ports =
+      let
+        firewall = self.nixosConfigurations.sancta-choir.config.networking.firewall;
+        actual = {
+          inherit (firewall) allowedTCPPorts allowedTCPPortRanges allowedUDPPorts allowedUDPPortRanges interfaces;
+        };
+        # origin/main (ed7bed8): OpenSSH and CrowdSec opt out. Tailscale
+        # opens UDP 41641, and no module adds per-interface port rules.
+        expected = {
+          allowedTCPPorts = [ ];
+          allowedTCPPortRanges = [ ];
+          allowedUDPPorts = [ 41641 ];
+          allowedUDPPortRanges = [ ];
+          interfaces = { };
+        };
+      in
+      if actual == expected
+      then true
+      else builtins.throw "FAIL: sancta-choir firewall ports: expected ${builtins.toJSON expected}, got ${builtins.toJSON actual}";
+
     # Disk-pressure policy on sancta-choir: generation-count GC (not nix.gc),
     # min/max-free, weekly optimise, journald caps, auditd margin.
     choir-disk-policy =
@@ -863,8 +883,8 @@ let
           minFree = cfg.nix.settings.min-free == gib 5;
           maxFree = cfg.nix.settings.max-free == gib 15;
           optimiseOn = cfg.nix.optimise.automatic == true;
-          journaldMax = nixpkgs.lib.hasInfix "SystemMaxUse=2G" cfg.services.journald.extraConfig;
-          journaldFree = nixpkgs.lib.hasInfix "SystemKeepFree=4G" cfg.services.journald.extraConfig;
+          journaldMax = cfg.services.journald.settings.Journal.SystemMaxUse == "2G";
+          journaldFree = cfg.services.journald.settings.Journal.SystemKeepFree == "4G";
           auditSpaceLeft = cfg.security.auditd.settings.space_left == 4096;
           auditSpaceLeftAction = cfg.security.auditd.settings.space_left_action == "syslog";
           auditAdminSuspend = cfg.security.auditd.settings.admin_space_left_action == "suspend";
@@ -1508,8 +1528,9 @@ let
         bSvc = choir.systemd.services.soc-alarm-bans;
         argv = svc: svc.serviceConfig.ExecStart;
         chattr = builtins.unsafeDiscardStringContext "${self.nixosConfigurations.sancta-choir.pkgs.e2fsprogs}/bin/chattr";
+        cscli = builtins.unsafeDiscardStringContext (lib.getExe' choir.services.crowdsec.package "cscli");
         envOf = svc: svc.serviceConfig.Environment or [ ];
-        whitelist = (builtins.head choir.services.crowdsec.localConfig.parsers.s02Enrich).whitelist.cidr;
+        whitelist = (builtins.head choir.services.crowdsec.settings.parsers.s02Enrich).whitelist.cidr;
         ignoreIP = choir.services.fail2ban.ignoreIP;
         shape = c: path: c.verifica == "age" && c.tinta == path && c.nivel == "incident"
           && c.picat_dupa == 2 && c.prag == "20m";
@@ -1630,8 +1651,8 @@ let
           bansSandbox = bSvc.serviceConfig.IPAddressDeny == "any"
             && bSvc.serviceConfig.IPAddressAllow == "localhost"
             && bSvc.serviceConfig.CapabilityBoundingSet == [ "CAP_DAC_READ_SEARCH" ]
-            && bSvc.serviceConfig.ProtectSystem == "strict"
-            && builtins.elem "USER=${choir.services.crowdsec.user}" (envOf bSvc);
+            && bSvc.serviceConfig.ProtectSystem == "strict";
+          bansCscli = lib.hasInfix "--cscli ${cscli} " (argv bSvc);
 
           # Zero other notifications: vigil is the only voice.
           noOnFailure = (aSvc.onFailure or [ ]) == [ ] && (bSvc.onFailure or [ ]) == [ ]
@@ -3614,7 +3635,11 @@ let
         disabledWithKey = extend false key addresses { };
         # Choir's rendered extraConfig on origin/main at bbcf96a3c, with only the
         # SFTP server's package path normalized so OpenSSH upgrades can change it.
-        inactiveSshHash = "d1868f36392f90c630025cb09c665f7e4428ab675610045f663069a85320e41a";
+        # NixOS 26.11 (OpenSSH 10.6p2): the rendered config drops "Banner none"
+        # (now the default). Host keys stay pinned to rsa and ed25519
+        # (networking.nix), so no new HostKey line. No other line changed
+        # against 25.11 (hash d1868f36...).
+        inactiveSshHash = "ba927647c56f3bd71a67c10b855c8926ce8aba081d526e9610a15071665fe5f1";
         sameInactiveSsh = c:
           let
             ssh = c.services.openssh;
