@@ -5,11 +5,13 @@ on:
     branches: [main]
     paths:
       - "tests/**"
+      - "hosts/sancta-choir/errorflow-alert/**"
       - "modules/services/open-webui-functions/**"
   pull_request:
     branches: [main]
     paths:
       - "tests/**"
+      - "hosts/sancta-choir/errorflow-alert/**"
       - "modules/services/open-webui-functions/**"
 
 permissions:

@@ -70,8 +70,11 @@ in
     ../../modules/system/cache-trust.nix # trusted-public-keys allow-list (sq099)
 
     ../../modules/services/codex.nix
+    ../../modules/services/host-github-credential.nix
     ../../modules/services/kindle-stub
     ../../modules/services/vigil.nix
+    ./rpi5-serve.nix
+    ./unifi-syslog.nix
     ../sancta-choir/studio-n8n-gate.nix # shared fact: is choir's studio n8n on (sq085)
 
     # Open-WebUI and Qdrant disabled — too heavy for RPi5 right now
@@ -85,7 +88,7 @@ in
     ../../modules/services/nixframe.nix # Digital photo frame (auto-detects HDMI output)
     ../../modules/services/backup-pull.nix # Pull backups from sancta-claw
     ../../modules/services/sancta-self-backup.nix # Durable weekly self-backup (dual-recipient age, off-device)
-    ./soul-mirror-pull.nix # pulls choir's encrypted soul vault over rpi5→choir:22
+    ./soul-mirror-pull.nix # pulls choir's encrypted soul vault over tailnet TCP 2222
     ../../modules/services/home-assistant.nix # Home Assistant with Tailscale Serve
     ../../modules/services/home-assistant-mcp-claude.nix # hass-mcp for Claude Code
     ../../modules/system/nix-ld.nix # runtime loader so uvx-spawned hass-mcp interpreter can run
@@ -127,7 +130,11 @@ in
   customModules.codex.enable = true;
 
   # Answers the Kindle's Wi-Fi check for the isolated «kindle» VLAN (192.168.30.0/24).
-  customModules.kindleStub.enable = true;
+  # UniFi routes that subnet to the Pi's LAN address. The Pi has no VLAN address.
+  customModules.kindleStub = {
+    enable = true;
+    bindAddress = "192.168.1.37";
+  };
 
   # Package overrides for memory-constrained ARM builds
   nixpkgs.overlays = [
@@ -166,6 +173,14 @@ in
     # (so checks don't depend on an off-PATH store python + hand-rolled framing)
     pkgs.websocat
   ];
+
+  # Enable at cutover with the ciphertext and its recipient in secrets/secrets.nix.
+  services.host-github-credential = {
+    enable = false;
+    user = "nixos";
+    secretName = "rpi5-github-pat";
+    file = "${self}/secrets/rpi5-github-pat.age";
+  };
 
   # Agenix secrets for additional services
   age.secrets =
@@ -242,7 +257,7 @@ in
         owner = "nixos";
       };
 
-      # SSH private key for the soul-mirror PULL (rpi5 → choir:22). rpi5 dials
+      # SSH private key for the soul-mirror PULL (rpi5 → choir:2222). rpi5 dials
       # choir and pulls the choir-local encrypted vault via read-only rrsync.
       # Recipient rule (secrets/secrets.nix) names rpi5, so only this host
       # decrypts it. The puller self-suppresses until the .age exists.
@@ -252,7 +267,7 @@ in
   services.vigil = {
     enable = true;
     contractsDirs = [ ./vigil-contracts "/run/vigil-contracts" ];
-    expectedContracts = 9;
+    expectedContracts = 10;
     expectedRuntimeContracts = 2;
     telegramEnvFile = secret "backup-telegram-env";
     hassTokenFile = secret "ha-vigil-token";
@@ -860,12 +875,16 @@ in
     sshKeyFile = secret "sancta-selfbackup-push-ssh-key";
   };
 
-  # Soul-mirror PULL: rpi5 dials choir over rpi5→choir:22 (ACL-permitted) and
-  # pulls choir's local encrypted soul vault via read-only rrsync. Zero-knowledge
+  # Soul-mirror PULL: rpi5 dials choir's OpenSSH listener over the tailnet and
+  # pulls the local encrypted soul vault via read-only rrsync. Zero-knowledge
   # (only ciphertext lands here). Self-suppresses until the pull key .age exists.
   services.soul-mirror-pull = {
     enable = true;
     sshKeyFile = config.age.secrets.soul-mirror-pull-ssh-key.path;
+    remoteHost = "100.94.191.54";
+    remotePort = 2222;
+    # Choir's existing OpenSSH host key, also recorded as its public age recipient.
+    knownHostsEntry = "[100.94.191.54]:2222 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMhS/MNrRr4FLmfWv2jNWz7WTr/AnD9fD3keXltRWXe";
   };
 
   # Operator alert when the DNS-watchdog crash-loop breaker opens (#450).

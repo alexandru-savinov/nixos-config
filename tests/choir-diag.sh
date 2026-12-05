@@ -5,6 +5,7 @@
 # Usage: choir-diag.sh <choir-diag.sh>
 set -uo pipefail
 script=$1
+original_script=$script
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 fake="$work/bin"
@@ -12,7 +13,7 @@ mkdir -p "$fake" "$work/profiles"
 export LOG="$work/argv.log"
 export MARKER="$work/pwned"
 
-for t in systemctl journalctl ss df free uptime tailscale logger; do
+for t in systemctl journalctl ss df free uptime tailscale logger socat; do
   # Resolved interpreter, not /usr/bin/env: the Nix build sandbox has no
   # /usr/bin/env, and a stub that cannot execute fails every case.
   printf '#!%s\n' "$(command -v bash)" >"$fake/$t"
@@ -108,6 +109,16 @@ refuse 'journal x.service 10 5d extra'
 refuse 'journal x.service abc'
 refuse 'rm -rf /'
 refuse 'frobnicate'
+refuse 'inbox-status'
+script="$work/choir-diag-inbox.sh"
+{
+  printf '%s\n' 'choir_inbox_status() { exec socat -u UNIX-CONNECT:/run/sancta-inbox-status.sock STDOUT; }'
+  cat "$original_script"
+} > "$script"
+allow 'inbox-status' 'socat [-u] [UNIX-CONNECT:/run/sancta-inbox-status.sock] [STDOUT]'
+refuse 'inbox-status anything'
+refuse $'inbox-status\nfailed'
+script=$original_script
 refuse 'status foo'
 refuse 'status foo.exe'
 refuse 'status foo.service extra'

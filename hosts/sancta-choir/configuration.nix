@@ -73,6 +73,7 @@
     ../../modules/services/soc-vigil-alarms.nix # the two root-only SOC alarms, as vigil stamps
     ../../modules/users/root.nix
     ../../modules/services/codex.nix
+    ../../modules/services/host-github-credential.nix
     ../../modules/services/vigil.nix
     ../../modules/services/claude-shared.nix
     ../../modules/services/tailscale.nix
@@ -80,6 +81,7 @@
     ../../modules/services/open-webui.nix
     # ── Sancta home + live membrane worker ────────────────────────────────
     ./soul-volume.nix # encrypted ~/.claude (LUKS-on-loopback, non-destructive)
+    ./sancta-inbox.nix # acknowledged file inbox on the soul volume
     ./sancta-worker.nix # guarded comm gateway + resumed `claude -p` worker
     ../../modules/services/sancta-soul-mirror.nix # choir-local encrypted soul vault (rpi5 pulls)
     ../../modules/services/sancta-doctrine-guard.nix # assert the authored substrate is present + recoverable
@@ -90,6 +92,7 @@
     ../../modules/services/sancta-archive-deadman.nix # the one archive watcher that does NOT need the soul mount
     ../../modules/services/sancta-absent-guard.nix # the clock the house's absence guard never had
     ../../modules/services/sancta-soc-page.nix # rebuild + gate the private SOC page daily
+    ./svc-game.nix # one pinned static file as a Tailscale Service (bytes placed by hand)
     ../../modules/services/claude-code-managed-settings.nix # bar/clock/memory-index hooks a session cannot erase
     ../../modules/services/observation-tools.nix # vnStat + Lynis, observation only
     ../../modules/services/vulnix-nightly.nix # nightly CVE scan of the running system, report stays local
@@ -163,6 +166,10 @@
   # to the sancta identity; root gets an instant no-op, not a permission
   # error, from the 0700 soul volume).
   services.claudeCodeManagedSettings.enable = true;
+  services.sancta-inbox.enable = true;
+  # Mac-side writer key for the acknowledged inbox (public half only; the private
+  # half stays on the owner's Mac, ~/.ssh/id_ed25519_sancta_inbox). Owner yes 2026-11-29.
+  services.sancta-inbox.publicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIH36oXo/Bn12KP7vrQRvnoARzL10wRCy22peSwyg+10w sancta-inbox@mac";
 
   # At boot, per-user HM activation must not run before the encrypted soul
   # volume is mounted at ~/.claude — otherwise its symlinks land on the bare
@@ -276,6 +283,14 @@
   # herdr (terminal workspace server + its sudo deploy wrapper) was retired
   # 2026-11-23: unused. Its user's files under /var/lib/herdr are left on disk.
 
+  # Enable at cutover with the ciphertext and its recipient in secrets/secrets.nix.
+  services.host-github-credential = {
+    enable = false;
+    user = "sancta";
+    secretName = "choir-github-pat";
+    file = "${self}/secrets/choir-github-pat.age";
+  };
+
   # Agenix secrets (defaults: owner=root, group=root, mode=0400)
   age.secrets =
     let
@@ -354,12 +369,13 @@
 
   # Soul-mirror producer (PULL design): writes a choir-LOCAL dual-recipient age
   # vault of Sancta's soul and exposes a read-only rrsync endpoint. Makes ZERO
-  # outbound connections — rpi5 dials in over rpi5→choir:22 (ACL-permitted) and
-  # pulls. No sshKeyFile here. pullPubKey stays the module-default placeholder
+  # outbound connections — rpi5 dials OpenSSH over tailnet TCP 2222 and pulls.
+  # No sshKeyFile here. pullPubKey stays the module-default placeholder
   # (endpoint inert) until wired to the real rpi5 pull pubkey below.
   services.sancta-soul-mirror = {
     enable = true;
     user = "sancta";
+    legacyAuthorizedKeys = false; # ssh-admin.nix installs the pull key on port 2222.
     # rpi5's pull public key — authorizes the read-only rrsync pull endpoint.
     # Private half is agenix secrets/soul-mirror-pull-ssh-key.age (rpi5-only).
     pullPubKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIENdU1AjMRcMptUBi/7BGnOFZjTA11Z0pHFpZt0kbeNO rpi5 -> sancta-choir soul-mirror pull";
@@ -446,12 +462,18 @@
     "sancta-soc-page.service"
   ];
 
-  # The two SOC alarms vigil cannot compute itself (the third, disk, is the
-  # plain vigil-contracts/disk-root.toml). Root oneshots every 5 minutes, each
-  # reporting through ONE stamp mtime that vigil stats: soc-audit.toml (a
-  # login touched agenix secrets or /etc/sudoers) and soc-bans.toml (a ban
-  # or CrowdSec decision on a tailnet/LAN address). The exact rules are in
-  # modules/services/soc-vigil-alarms.py; nothing here notifies anyone else.
+  security.auditd.settings = {
+    # F15: ~4.4 days at the observed ~115 MiB/day. The watchdog checks the
+    # actual oldest record because rotation is size-based.
+    max_log_file = lib.mkForce 64;
+    num_logs = lib.mkForce 8;
+    max_log_file_action = lib.mkForce "ROTATE";
+    space_left = 4096;
+    space_left_action = "syslog";
+    admin_space_left_action = "suspend";
+  };
+
+  # Root evaluators and the audit watchdog publish stamps for Vigil.
   services.soc-vigil-alarms.enable = true;
   # Every root exec and every login session of the named OpenSSH accounts
   # (hosts/sancta-choir/ssh-admin.nix) is a soc-audit hit, report-only like
@@ -482,11 +504,14 @@
   sancta-choir.adminKeys.diag = [ "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG8d4J9izfwux3wlYMohSatSbH+jEuOSa3EJhpS44LWz choir-diag@mac" ];
   sancta-choir.adminKeys.macAddresses = [ "100.77.178.43" "fd7a:115c:a1e0::a73a:b22b" ];
   sancta-choir.adminKeys.sanctaPollCommand = "/var/lib/sancta/.claude/index/bin/sancta-status-line";
+  services.errorflow-alert.enable = false;
 
   # Rebuild the private SOC page (gallery/soc.html + soc-decide.html) every
   # morning and promote it only through the PII gate. Until now it was rebuilt
   # only when a live session happened to run soc.mjs by hand.
   services.sancta-soc-page.enable = true;
+  # Read-only GitHub token for the SOC page (owner-created 2026-11-29, expires 2026-12-29).
+  services.sancta-soc-page.githubTokenSecret = "sancta-soc-page-gh-token";
 
   # The work queue's heartbeat. Its handlers are what keep the rest of this
   # honest — soul-mirror health, MEMORY.md parity, witness requests rotting past
@@ -544,12 +569,10 @@
     # mtime = now after a clean run, epoch + 1s after any other outcome, so a
     # failed run reads picat on the next tick and a guard that stops running
     # reads picat after 26h. vigil only stats a file; cmdAllow stays empty.
-    # soc-audit.toml, soc-bans.toml and soc-bans-health.toml are the same
-    # pattern over soc-vigil-alarms' stamps (its auditStampPath, bansStampPath
-    # and bansHealthStampPath).
+    # The SOC contracts read the evaluator and independent watchdog stamps.
     # +1 for vigil-contracts-n8n/n8n.toml, which ./n8n.nix adds to
     # contractsDirs only while the studio n8n exists.
-    expectedContracts = 13 + (if config.sancta.studio.n8n.enable then 1 else 0);
+    expectedContracts = 16 + (if config.sancta.studio.n8n.enable then 1 else 0);
     telegramEnvFile = config.age.secrets.backup-telegram-env.path;
     listenAddress = "100.94.191.54";
   };
@@ -576,6 +599,15 @@
     group = "sancta";
     bind = "100.94.191.54";
     requiresMount = "/var/lib/sancta/.claude";
+    onFailureUnit = "sancta-soul-mirror-alert@%N.service";
+  };
+
+  # A pinned static file served as the Tailscale Service svc:game (its own origin).
+  # The bytes are not in this repo; only their pin. See svc-game.nix.
+  sancta.svcGame = {
+    enable = true;
+    sha256 = "d71c2e2fa6007b37d3479cc42c8e4bf2f25c7b12d5d6663159c8b485bb9a79fb";
+    length = 763007;
     onFailureUnit = "sancta-soul-mirror-alert@%N.service";
   };
 

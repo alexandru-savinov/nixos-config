@@ -13,7 +13,7 @@
 # cloud/choir, cloud never reaches IN". A choir→rpi5 push violates that
 # invariant. So this producer makes ZERO outbound connections: it only writes
 # ciphertext to cfg.localDir and PRUNES ITS OWN local copies. rpi5 is the one
-# that connects OUT (rpi5→choir:22, already ACL-permitted) and PULLS the
+# that connects OUT over the tailnet to choir:2222 and PULLS the
 # archives — see hosts/rpi5-full/soul-mirror-pull.nix. This host exposes a
 # READ-ONLY endpoint (below) for that pull: a restricted rrsync forced command
 # on the `cfg.user` account, confined to cfg.localDir, no write, no shell. The
@@ -60,10 +60,8 @@
 #   b. Set `pullPubKey` below (or via services.sancta-soul-mirror.pullPubKey on
 #      the choir host config) to /tmp/smp.pub's content. Until this is a real
 #      ssh-… key, the endpoint stays INERT — no key is ever authorized.
-#   c. Rebuild sancta-choir (endpoint) FIRST, then rpi5-full (puller) — or
-#      either order; the puller self-suppresses (no-auth) until its own key
-#      exists, and the endpoint stays inert until pullPubKey is real, so there
-#      is no unsafe ordering.
+#   c. Rebuild sancta-choir to authorize the key on 2222, then rebuild
+#      rpi5-full to switch the puller to the tailnet endpoint.
 #   d. The recovery age key is UNCHANGED and still off-rpi5 — nothing about
 #      restore capability changes in this rework, only which host dials out.
 # A build assertion (config below) rejects any placeholder recipient, so an
@@ -75,8 +73,90 @@ let
   inherit (lib) mkEnableOption mkOption mkIf types escapeShellArg concatStringsSep concatMapStringsSep;
   cfg = config.services.sancta-soul-mirror;
 
-  inherit (pkgs) coreutils gnutar gzip age nodejs rrsync;
+  inherit (pkgs) coreutils gnutar gzip age nodejs;
   cu = "${coreutils}/bin";
+
+  # Keep the restricted helper and its server binary on the same release
+  # (CVE-2026-53783). Use the locked unstable package once it reaches 3.5.2.
+  unstableRsync = (pkgs.unstable or pkgs).rsync;
+  pullRsync =
+    if lib.versionAtLeast unstableRsync.version "3.5.2" then unstableRsync
+    else
+      pkgs.rsync.overrideAttrs (final: old: {
+        version = "3.5.2";
+        src = pkgs.fetchurl {
+          url = "https://download.samba.org/pub/rsync/src/rsync-${final.version}.tar.gz";
+          hash = "sha256-oQ1ZGCUlHgcPdMmN89qtGV3vTtgbSi3hYWkCauoz9sg=";
+        };
+        patches = [ ];
+        buildInputs = old.buildInputs ++ [ pkgs.bashNonInteractive pkgs.libidn2 ];
+        nativeCheckInputs = [ pkgs.python3 ] ++ lib.optional pkgs.stdenv.buildPlatform.isDarwin pkgs.unixtools.locale;
+        preBuild = ''
+          patchShebangs ./runtests.py ./support/rrsync
+          substituteInPlace \
+            testsuite/{daemon-namecvt-{empty-response,newline-token},rrsync-{sender-parent-pin,symlink,receiver-file-arg}}_test.py \
+            --replace-fail '#!/usr/bin/env python3' '#!${pkgs.python3}/bin/python3'
+          substituteInPlace \
+            testsuite/{rsync-ssl-type-option,rsync-ssl-stunnel-{ca-required,hostname-check}}_test.py \
+            --replace-fail '#!/usr/bin/env bash' '#!${pkgs.stdenv.shell}'
+        '' + lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+          # Nix shows the last 25 lines on failure. Leave room for three log tails
+          # and repeat all failing names at the end in case more tests fail.
+          substituteInPlace ./runtests.py --replace-fail $'\n    sys.exit(exit_code)' "$(cat <<'PY'
+
+              if failed:
+                  from collections import deque
+
+                  names = sorted(name for name, outcome in outcomes.items() if outcome == 'fail')
+                  for name in names:
+                      print(f'----- {name} (last 6 lines of test.log)')
+                      try:
+                          with open(os.path.join(scratchbase, name, 'test.log'), errors='replace') as log:
+                              print("".join(deque(log, maxlen=6)).rstrip('\n'))
+                      except OSError as error:
+                          print(f'Could not read test.log: {error}')
+                  print('Failing rsync tests: ' + ', '.join(names))
+              sys.exit(exit_code)
+          PY
+          )"
+        '';
+        # Excluded only where the Nix build sandbox refuses what the test
+        # needs, each recorded in a failing build:
+        # - chmod-option, chmod-setid, variety: the sandbox refuses set-id
+        #   mode bits with EPERM (run 46514459607: chmod-option's
+        #   os.chmod(..., 0o4700), variety's setuid fixture via os.chmod, and
+        #   chmod-setid's `rsync -rp --chmod=a+s` exiting 23).
+        # - chown-fake, fake-super-backup-fifo-regression: the sandbox
+        #   returns EOPNOTSUPP for user xattrs. Their xattrs_supported() check
+        #   tests rsync's and Python's support, not the build filesystem
+        #   (run 46507032148: chown-fake raises OSError 95 in xattr_set; the
+        #   fifo test's fake-super upload exits 23 on the same error).
+        # - protected-regular: chowns a file to uid 5001 without a root
+        #   check. Its helper handles only PermissionError (falling back to
+        #   unshare); a sandbox whose user namespace leaves that uid unmapped
+        #   returns EINVAL instead, which fails the test (the sancta-choir
+        #   host build of 426414c failed this way). The other tests that
+        #   chown to a foreign uid do so only as root, or ignore OSError
+        #   (chown, the variety fixture).
+        # variety-symlink-traversal compares this rsync against an older peer
+        # (RSYNC_PEER). With no peer it compares the build with itself, and it
+        # builds the same variety tree before reaching its own no-peer skip,
+        # which fails in the sandbox (CI run 46297381390). It adds no coverage here.
+        # No rrsync test is excluded, including rrsync-pull-delivers-content
+        # and the in-band pivot tests (each may still self-skip when its own
+        # prerequisites are missing).
+        preCheck = lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+          export RSYNC_EXCLUDE=chmod-option,chmod-setid,chown-fake,fake-super-backup-fifo-regression,protected-regular,variety,variety-symlink-traversal
+        '' + lib.optionalString pkgs.stdenv.hostPlatform.isDarwin ''
+          export RSYNC_EXCLUDE=chmod-setid,daemon-groupmap-wild
+        '';
+        meta = lib.recursiveUpdate old.meta { identifiers.cpeParts.version = final.version; };
+      });
+  rrsync = (pkgs.rrsync.override { rsync = pullRsync; }).overrideAttrs {
+    postPatch = ''
+      substituteInPlace support/rrsync --replace-fail /usr/bin/rsync ${pullRsync}/bin/rsync
+    '';
+  };
 
   recipientFlags =
     concatStringsSep " " (map (r: "-r ${escapeShellArg r}") cfg.recipients);
@@ -87,17 +167,46 @@ let
   includeArgs = concatMapStringsSep " " escapeShellArg cfg.sourceRoots;
   excludeArgs = concatMapStringsSep " " (p: "--exclude=${escapeShellArg p}") cfg.excludePatterns;
 
+  cleanupScript = pkgs.writeShellScript "sancta-soul-mirror-cleanup" (''
+    export PATH=${cu}
+  '' + builtins.readFile ./sancta-soul-mirror-cleanup.sh);
+
   backupScript = pkgs.writeShellScript "sancta-soul-mirror" ''
     set -euo pipefail
     umask 077
 
     OUTDIR=${escapeShellArg cfg.localDir}
+    while [[ $OUTDIR == */ && $OUTDIR != / ]]; do
+      OUTDIR="''${OUTDIR%/}"
+    done
+    if [[ -L "$OUTDIR" ]]; then
+      echo "ERROR: soul-mirror vault is a symlink: $OUTDIR" >&2
+      exit 1
+    fi
     KEEP=${toString cfg.keep}
     DATE=$(${cu}/date +%F)
     BASENAME="sancta-soul-$DATE.tar.gz.age"
     OUT="$OUTDIR/$BASENAME"
+    TMP="$OUT.tmp"
 
-    ${cu}/mkdir -p "$OUTDIR"; ${cu}/chmod 700 "$OUTDIR"
+    ${cu}/mkdir -p "$OUTDIR"
+    # Lock the vault through publication and failure cleanup. This also covers
+    # manual invocations without creating a lock file in the mirrored vault.
+    exec 9< "$OUTDIR"
+    ${pkgs.util-linux}/bin/flock -n 9 || { echo "ERROR: could not lock soul-mirror vault: $OUTDIR" >&2; exit 1; }
+    ${cu}/chmod 700 "$OUTDIR"
+    ${cleanupScript} "$OUTDIR"
+
+    if [[ -L "$TMP" || -e "$TMP" ]]; then
+      echo "ERROR: temporary archive path already exists: $TMP" >&2
+      exit 1
+    fi
+    trap 'if [[ ! -L "$TMP" && -f "$TMP" ]]; then
+      ${cu}/rm -f -- "$TMP" || echo "ERROR: could not remove incomplete soul-mirror tmp: $TMP" >&2
+    fi' EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
 
     # (Recipient realness is enforced at BUILD time by a nix assertion in the
     # config block below — an unprovisioned/placeholder recipient fails the
@@ -112,13 +221,15 @@ let
       --dereference --ignore-failed-read \
       ${excludeArgs} \
       -C ${escapeShellArg cfg.soulRoot} \
-      -cf - ${includeArgs} \
-      | ${gzip}/bin/gzip \
-      | ${age}/bin/age ${recipientFlags} -o "$OUT.tmp"
+      -cf - ${includeArgs} 9<&- \
+      | ${gzip}/bin/gzip 9<&- \
+      | ${age}/bin/age ${recipientFlags} -o "$TMP" 9<&-
 
-    ${cu}/chmod 600 "$OUT.tmp"
-    [ -s "$OUT.tmp" ] || { echo "ERROR: empty archive — aborting (leaving prior good $OUT untouched)" >&2; ${cu}/rm -f "$OUT.tmp"; exit 1; }
-    ${cu}/mv "$OUT.tmp" "$OUT"; ${cu}/chmod 600 "$OUT"
+    ${cu}/chmod 600 "$TMP"
+    [ -s "$TMP" ] || { echo "ERROR: empty archive — aborting (leaving prior good $OUT untouched)" >&2; exit 1; }
+    ${cu}/mv "$TMP" "$OUT"
+    trap - EXIT HUP INT TERM
+    ${cu}/chmod 600 "$OUT"
 
     LOCAL_SHA=$(${cu}/sha256sum "$OUT" | ${cu}/cut -d' ' -f1)
     echo "local sha256: $LOCAL_SHA"
@@ -258,8 +369,8 @@ in
       type = types.str;
       default = "SOUL_MIRROR_PULL_PUBKEY_PLACEHOLDER";
       description = ''
-        rpi5's PULL ssh PUBLIC key (ed25519), authorized on `cfg.user`'s
-        authorized_keys with a RESTRICTED read-only rrsync forced command
+        rpi5's PULL ssh PUBLIC key (ed25519) for `cfg.user`, authorized with a
+        restricted read-only rrsync forced command
         (`rrsync -ro localDir`, `restrict` — no shell, no write, no
         forwarding, no PTY). While this is the placeholder (not a real
         `ssh-…` key) the endpoint stays INERT: no key is authorized at all,
@@ -267,6 +378,20 @@ in
         The matching PRIVATE half lives in rpi5's agenix
         soul-mirror-pull-ssh-key.age — see hosts/rpi5-full/soul-mirror-pull.nix.
       '';
+    };
+
+    legacyAuthorizedKeys = mkOption {
+      type = types.bool;
+      default = true;
+      description = "Install the pull key in the user's standard OpenSSH authorized keys. Disable when the host installs it in a dedicated key file, as sancta-choir does for port 2222.";
+    };
+
+    pullCommand = mkOption {
+      type = types.str;
+      readOnly = true;
+      internal = true;
+      default = "${rrsync}/bin/rrsync -ro ${cfg.localDir}";
+      description = "Read-only rrsync command attached to the pull key.";
     };
 
     feedTool = mkOption { type = types.str; default = "/var/lib/sancta/.claude/index/iphone/feed"; description = "feed tool (node); one line on success, one loud line on failure. Never fatal."; };
@@ -294,7 +419,7 @@ in
       "d ${cfg.localDir} 0700 ${cfg.user} - -"
     ];
 
-    # ── READ-ONLY pull endpoint for rpi5 ────────────────────────────────────
+    # ── READ-ONLY pull endpoint for hosts using the standard key file ────────
     # Authorizes rpi5's pull PUBLIC key on cfg.user with a restricted rrsync
     # forced command, read-only, confined to cfg.localDir: no write, no shell,
     # no forwarding, no PTY. Mirrors hosts/sancta-claw/backup-user.nix's
@@ -302,8 +427,8 @@ in
     # this authorizes NOTHING (empty list) — the endpoint is inert and safe to
     # merge/rebuild before rpi5's key exists.
     users.users.${cfg.user}.openssh.authorizedKeys.keys =
-      mkIf (lib.hasPrefix "ssh-" cfg.pullPubKey) [
-        ''restrict,command="${rrsync}/bin/rrsync -ro ${cfg.localDir}" ${cfg.pullPubKey}''
+      mkIf (cfg.legacyAuthorizedKeys && lib.hasPrefix "ssh-" cfg.pullPubKey) [
+        ''restrict,command="${cfg.pullCommand}" ${cfg.pullPubKey}''
       ];
 
     systemd.services.sancta-soul-mirror = {

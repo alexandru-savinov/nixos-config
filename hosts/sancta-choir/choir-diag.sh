@@ -21,7 +21,7 @@ usage: <verb> [args]
   is-active <unit>         systemctl is-active
   failed                   systemctl --failed
   journal <unit> [N] [SINCE]   last N lines (default 100, max 2000); SINCE = Nmin|Nh|Nd, up to 30d
-  df | free | uptime | listeners | tailscale | generations
+  df | free | uptime | listeners | tailscale | generations | inbox-status
 USAGE
 }
 
@@ -102,6 +102,13 @@ case "$verb" in
   tailscale)
     [ "$argc" -eq 0 ] || refuse
     exec tailscale status
+    ;;
+  inbox-status)
+    if [ "$argc" -eq 0 ] && declare -F choir_inbox_status >/dev/null; then
+      choir_inbox_status
+    else
+      refuse
+    fi
     ;;
   generations)
     [ "$argc" -eq 0 ] || refuse

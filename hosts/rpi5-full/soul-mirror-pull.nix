@@ -5,8 +5,8 @@
 # cloud/choir, cloud never reaches IN". A choir→rpi5 push (the OLD design)
 # violated that invariant (it needed choir→rpi5, which the ACL forbids). This
 # rework flips it: rpi5 now PULLS the already-encrypted archives FROM choir
-# over rpi5→choir:22, which the ACL already allows. choir makes ZERO outbound
-# connections of its own — see modules/services/sancta-soul-mirror.nix, whose
+# over the tailnet to choir's OpenSSH listener on port 2222. Choir makes ZERO
+# outbound connections — see modules/services/sancta-soul-mirror.nix, whose
 # only network-facing surface now is a READ-ONLY rrsync endpoint that THIS
 # host connects TO, never the reverse.
 #
@@ -37,8 +37,7 @@
 #        agenix -e secrets/soul-mirror-pull-ssh-key.age   # paste /tmp/smp (private)
 #   c. Put the PUBLIC half (/tmp/smp.pub) into
 #      services.sancta-soul-mirror.pullPubKey on sancta-choir.
-#   d. Rebuild BOTH hosts (either order — both self-suppress/stay-inert until
-#      their respective half of the key pair is real).
+#   d. Rebuild choir to authorize the key on 2222, then rebuild rpi5-full.
 #   e. The recovery age key is UNCHANGED and stays off-rpi5 — this rework only
 #      changes which host dials out, not restore capability.
 #
@@ -65,7 +64,8 @@ let
     umask 077
 
     VAULT=${escapeShellArg cfg.vaultDir}
-    REMOTE=${escapeShellArg cfg.remoteUser}@${escapeShellArg cfg.remoteHost}
+    REMOTE_HOST=${escapeShellArg cfg.remoteHost}
+    REMOTE=${escapeShellArg cfg.remoteUser}@$REMOTE_HOST
     REMOTE_DIR=${escapeShellArg cfg.remoteDir}
     KEEP=${toString cfg.keep}
     SSH_KEY=${escapeShellArg cfg.sshKeyFile}
@@ -80,7 +80,21 @@ let
       echo "pull ssh key is a placeholder / unusable — self-suppressing (no-auth)" >&2; exit 0
     fi
 
-    SSH="${openssh}/bin/ssh -i $SSH_KEY -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=${
+    # The persistent timer can fire at boot before tailscaled can reach choir.
+    # Accept a relayed reply and avoid opening a connection to sshd. The outer
+    # timeout bounds a tailscaled that accepts the request and then stalls.
+    for ((attempt = 1; ; attempt++)); do
+      if ${cu}/timeout -k 1s 8s ${config.services.tailscale.package}/bin/tailscale ping --c 1 --timeout 5s --until-direct=false "$REMOTE_HOST" >/dev/null 2>&1; then
+        break
+      fi
+      if (( attempt == 30 )); then
+        echo "soul-mirror-pull: tailnet endpoint $REMOTE_HOST is unreachable after $attempt attempts" >&2
+        exit 1
+      fi
+      ${cu}/sleep 2
+    done
+
+    SSH="${openssh}/bin/ssh -p ${toString cfg.remotePort} -i $SSH_KEY -F /dev/null -o GlobalKnownHostsFile=/dev/null -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=${
       if effectiveKnownHosts != null then "yes -o UserKnownHostsFile=${effectiveKnownHosts}" else "accept-new"
     } -o ConnectTimeout=30"
 
@@ -89,8 +103,11 @@ let
     # persisted DIRECTLY, no re-encryption. choir's endpoint rejects writes and
     # any path outside REMOTE_DIR, so this can only ever read what choir
     # deliberately published there.
+    # Omit the producer's staging files before the sender lists them, since
+    # choir can remove or rename them while a pull is in progress.
     echo "=== rsync pull ← $REMOTE:$REMOTE_DIR ==="
     ${rsync}/bin/rsync -az \
+      --exclude='/sancta-soul-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].tar.gz.age.tmp' \
       -e "$SSH" \
       "$REMOTE:$REMOTE_DIR" "$VAULT/"
 
@@ -140,8 +157,34 @@ let
       fi
       exit 1
     }
+    # Vigil watches this marker's age. It carries the newest archive's mtime,
+    # or one second past the epoch when the vault has none (Vigil treats 0 as
+    # unreadable), so a wiped vault reads as stale.
+    MARKER="$STATE_DIRECTORY/newest-archive"
+    # Both units publish under one lock, and the seed writes only while the
+    # marker is still absent, so it can never replace a newer check result.
+    publish_marker() {
+      exec 8< "$STATE_DIRECTORY" && ${pkgs.util-linux}/bin/flock 8 || exit 1
+      if [ "''${MARKER_ONLY:-0}" = 1 ] && [ -e "$MARKER" ]; then
+        exec 8<&-
+        return 0
+      fi
+      TMP_MARKER=$(${cu}/mktemp -- "$MARKER.XXXXXX") || exit 1
+      trap '${cu}/rm -f -- "$TMP_MARKER"' EXIT
+      ${cu}/chmod 0644 "$TMP_MARKER" \
+        && ${cu}/touch "$@" "$TMP_MARKER" \
+        && ${cu}/mv -fT -- "$TMP_MARKER" "$MARKER" || exit 1
+      trap - EXIT
+      exec 8<&-
+    }
+    # The seed unit only publishes the first marker; alerts stay with the check.
     if [ -z "$NEWEST" ]; then
+      publish_marker -d @1
+      [ "''${MARKER_ONLY:-0}" = 1 ] && exit 0
       fail_loud "soul-mirror STALE: NO archive in $DIR — never landed or wiped"; fi
+    publish_marker -r "$NEWEST"
+    [ "''${MARKER_ONLY:-0}" = 1 ] && exit 0
+
     NOW=$(${cu}/date +%s); MTIME=$(${cu}/stat -c %Y "$NEWEST")
     AGE_DAYS=$(( (NOW - MTIME) / 86400 ))
     echo "newest: $(${cu}/basename "$NEWEST") — age ''${AGE_DAYS}d (threshold ''${THRESHOLD_DAYS}d)"
@@ -162,12 +205,12 @@ in
 
     remoteHost = mkOption {
       type = types.str;
-      # Public IP, not a Tailscale name — sancta-choir runs Tailscale SSH which
-      # would intercept a tailscale0 connection and bypass the rrsync -ro
-      # forced-command restriction (see PR body / backup-pull's identical
-      # pattern for sancta-claw).
-      default = "116.203.223.113";
-      description = "The producer host to pull from. MUST be reachable WITHOUT going through Tailscale SSH on sancta-choir — that interception authenticates by tailnet identity and does not consult authorized_keys, so it would bypass the rrsync -ro forced-command restriction entirely. Use the public IP (matches services.backup-pull.remoteHost's identical pattern for sancta-claw), not a Tailscale name.";
+      description = "The producer host to pull from. Use choir's numeric tailnet address with its OpenSSH port 2222 to reach the key-bound rrsync command. Tailscale SSH intercepts tailnet port 22 and skips authorized_keys.";
+    };
+    remotePort = mkOption {
+      type = types.port;
+      default = 22;
+      description = "The producer's OpenSSH port. Use 2222 for sancta-choir over the tailnet.";
     };
     remoteUser = mkOption { type = types.str; default = "sancta"; description = "Account on remoteHost the pull key is authorized under (must match services.sancta-soul-mirror.user there)."; };
     remoteDir = mkOption {
@@ -179,7 +222,7 @@ in
         services.sancta-soul-mirror.localDir there — currently
         /var/lib/sancta/soul-mirror). "/" means "everything under that root".
         Do NOT set this to an absolute filesystem path like the producer's
-        localDir itself — rrsync 3.4.1 re-anchors an absolute path UNDER the
+        localDir itself — rrsync re-anchors an absolute path UNDER the
         restricted root (so "/var/lib/sancta/soul-mirror" would look for
         var/lib/sancta/soul-mirror *inside* the vault) and the pull silently
         finds nothing. Trailing slash matters (rsync "copy contents of dir"
@@ -193,8 +236,8 @@ in
     onCalendar = mkOption { type = types.str; default = "Sun *-*-* 05:30:00"; description = "systemd OnCalendar for the pull (after choir's weekly producer run + margin)."; };
     randomizedDelaySec = mkOption { type = types.str; default = "30min"; description = "Timer RandomizedDelaySec."; };
 
-    knownHostsFile = mkOption { type = types.nullOr types.str; default = null; description = "Optional known_hosts for StrictHostKeyChecking=yes; else accept-new."; };
-    knownHostsEntry = mkOption { type = types.str; default = ""; description = "Declarative known_hosts line for choir; when set, pins the host key (closes TOFU). Must match remoteHost exactly, e.g. `ssh-keyscan -t ed25519 116.203.223.113`."; };
+    knownHostsFile = mkOption { type = types.nullOr types.str; default = null; description = "Optional known_hosts file for StrictHostKeyChecking=yes. Use [remoteHost]:remotePort for a non-default port. With neither a file nor a declarative entry, use accept-new."; };
+    knownHostsEntry = mkOption { type = types.str; default = ""; description = "Declarative pin for the producer's SSH host key. Use remoteHost for port 22 and [remoteHost]:remotePort for any other port, e.g. [100.94.191.54]:2222."; };
   };
 
   config = mkIf cfg.enable {
@@ -211,8 +254,11 @@ in
 
     systemd.services.soul-mirror-pull = {
       description = "Sancta soul-mirror puller (rpi5 → choir read-only rrsync endpoint)";
-      after = [ "network-online.target" ];
-      wants = [ "network-online.target" ];
+      after = [ "network-online.target" "tailscaled.service" ];
+      wants = [ "network-online.target" "tailscaled.service" ];
+      # Refresh the archive-age marker as soon as a pull lands a new archive,
+      # rather than waiting for the next daily staleness run.
+      onSuccess = [ "soul-mirror-staleness.service" ];
       serviceConfig = {
         Type = "oneshot";
         User = "root";
@@ -245,14 +291,46 @@ in
 
     systemd.services.soul-mirror-staleness = {
       description = "Staleness dead-man's-switch for the choir↔rpi5 soul-mirror (receiver-owned)";
+      # A timer-started check queued during a pull waits for it, so it scans the
+      # vault after any new archive lands instead of merging with OnSuccess.
+      after = [ "soul-mirror-pull.service" ];
+      # A switch must not restart an in-flight check: a stale vault would
+      # then fail the switch. The timer and the pull's OnSuccess start it.
+      restartIfChanged = false;
       serviceConfig = {
         Type = "oneshot";
         ExecStart = stalenessScript;
         NoNewPrivileges = true;
         ProtectSystem = "strict";
-        ReadWritePaths = [ cfg.vaultDir ];
+        StateDirectory = "soul-mirror-staleness";
+        StateDirectoryMode = "0755";
+        # "-" keeps the check running if the vault directory itself is gone.
+        ReadWritePaths = [ "-${cfg.vaultDir}" ];
         PrivateTmp = true;
         RestrictAddressFamilies = [ "AF_INET" "AF_INET6" "AF_UNIX" ];
+        SystemCallFilter = [ "@system-service" ];
+      };
+    };
+
+    # Publish the first marker at activation so Vigil never sees it missing
+    # after a first deploy or fresh install. It only writes the marker and
+    # never fails for a stale archive; the daily check keeps the alerting.
+    systemd.services.soul-mirror-staleness-seed = {
+      description = "Publish the soul-mirror archive-age marker if it is missing";
+      wantedBy = [ "multi-user.target" ];
+      after = [ "soul-mirror-pull.service" ];
+      unitConfig.ConditionPathExists = "!/var/lib/soul-mirror-staleness/newest-archive";
+      environment.MARKER_ONLY = "1";
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = stalenessScript;
+        NoNewPrivileges = true;
+        ProtectSystem = "strict";
+        StateDirectory = "soul-mirror-staleness";
+        StateDirectoryMode = "0755";
+        ReadWritePaths = [ "-${cfg.vaultDir}" ];
+        PrivateTmp = true;
+        RestrictAddressFamilies = [ "AF_UNIX" ];
         SystemCallFilter = [ "@system-service" ];
       };
     };

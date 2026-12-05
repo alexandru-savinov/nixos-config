@@ -1,21 +1,29 @@
 # sancta-choir: named admin and agent accounts over OpenSSH on the tailnet.
 #
-# Named accounts (alexandru, agent, diag) plus sancta's workstation keys on a
-# second sshd listener (port 2222) reachable only through tailscale0. Port 22
-# (public) serves only the soul-mirror pull (sancta, forced command); root has
-# no OpenSSH keys and PermitRootLogin is no (configuration.nix/networking.nix).
+# Named accounts (alexandru, agent, diag), sancta's workstation keys and the
+# soul-mirror pull use port 2222 over tailscale0. The host firewall blocks
+# public TCP 22 and 2222. Root has no OpenSSH keys and
+# PermitRootLogin is no (configuration.nix/networking.nix).
 #
 # Keys come from the options below; every key is rendered with a `from=`
 # source restriction to the tailnet ranges; callers pass plain public keys
-# only. These keys gate OpenSSH only. While Tailscale SSH is on, the accounts
-# are reachable through it from the moment they exist, governed solely by the
-# tailnet policy's `ssh` rules (outside this repo), which must admit only
-# principals that already have root on this host. Stage 4 of the cutover
-# removes Tailscale SSH and those rules.
+# only. OpenSSH Match rules and key restrictions apply only to its own
+# listeners. Tailscale SSH on tailnet TCP 22 uses the tailnet policy's `ssh`
+# rules, which must admit only principals that already have root on this host.
+# Before provisioning errorflow-alert, the owner must confirm that the effective
+# Tailscale SSH policy excludes that account, including group and wildcard rules.
+# Stage 4 of the cutover removes Tailscale SSH and those rules.
 { config, lib, pkgs, ... }:
 
 let
   cfg = config.sancta-choir.adminKeys;
+  mirror = config.services.sancta-soul-mirror or { enable = false; };
+  inbox = config.services.sancta-inbox or { enable = false; };
+  inboxKey = if inbox.enable then inbox.publicKey else null;
+  inboxKeyFile = "/etc/ssh/authorized_keys.sancta-inbox-2222";
+  relay = config.services.errorflow-alert;
+  relayEnabled = relay.enable && relay.publicKey != null;
+  relayUser = lib.optionalString relayEnabled " errorflow-alert";
 
   tailnetFrom = "100.64.0.0/10,fd7a:115c:a1e0::/48";
   restrict = key: "from=\"${tailnetFrom}\" ${key}";
@@ -27,13 +35,18 @@ let
 
   listenerPort = 2222;
 
-  # Stage 3a: keys for the `sancta` account used from one workstation. They
-  # live in a SEPARATE file that sshd reads only for `sancta` on the second
-  # listener, so they authenticate nowhere else (fail closed on port 22).
+  # sshd reads this file only for `sancta` on the second listener. The
+  # workstation and pull keys live here alone.
   sanctaKeyFile = "/etc/ssh/authorized_keys.sancta-2222";
   macFrom = lib.concatStringsSep "," cfg.macAddresses;
   pollLine = key: "restrict,command=\"${cfg.sanctaPollCommand}\",from=\"${macFrom}\" ${key}";
   sessionLine = key: "restrict,pty,port-forwarding,permitlisten=\"127.0.0.1:*\",from=\"${macFrom}\" ${key}";
+
+  # The pull key stays subject to `restrict` even though the Match block
+  # permits remote forwarding for the workstation session key.
+  pullKey = if mirror.enable && mirror.user == "sancta" && lib.hasPrefix "ssh-" mirror.pullPubKey then mirror.pullPubKey else null;
+  pullFrom = "100.106.93.87,fd7a:115c:a1e0::3c37:5d57";
+  pullLines = lib.optional (pullKey != null) ''restrict,from="${pullFrom}",command="${mirror.pullCommand}" ${pullKey}'';
 
   # Read-only diagnostics account. Its keys live in a SEPARATE file read only
   # for `diag` on the second listener; every key is forced into the dispatcher.
@@ -41,13 +54,19 @@ let
   choirDiag = pkgs.writeShellApplication {
     name = "choir-diag";
     runtimeInputs = with pkgs; [ coreutils systemd iproute2 util-linux tailscale procps ];
-    text = builtins.readFile ./choir-diag.sh;
+    text = lib.optionalString inbox.enable ''
+      choir_inbox_status() {
+        exec ${inbox.diagCommand}
+      }
+    '' + builtins.readFile ./choir-diag.sh;
   };
   diagLine = key: "restrict,command=\"${lib.getExe choirDiag}\",from=\"${macFrom}\" ${key}";
   diagLines = map diagLine cfg.diag;
-  sanctaLines = map pollLine cfg.sanctaPoll ++ map sessionLine cfg.sanctaSession;
+  sanctaLines = map pollLine cfg.sanctaPoll ++ map sessionLine cfg.sanctaSession ++ pullLines;
 in
 {
+  imports = [ ./errorflow-alert.nix ];
+
   options.sancta-choir.adminKeys = {
     owner = lib.mkOption {
       type = lib.types.listOf lib.types.str;
@@ -89,8 +108,17 @@ in
   config = {
     assertions = [
       {
+        assertion = inboxKey == null || (isPlainKey inboxKey
+          && builtins.match "100\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\.[0-9]{1,3}\\.[0-9]{1,3},fd7a:115c:a1e0:[0-9a-f:]+" macFrom != null);
+        message = "The Sancta inbox writer requires one plain public key and exact Mac tailnet IPv4 and IPv6 addresses.";
+      }
+      {
         assertion = lib.all isPlainKey (cfg.owner ++ cfg.agent ++ cfg.sanctaPoll ++ cfg.sanctaSession ++ cfg.diag);
         message = "sancta-choir.adminKeys: every key must be a plain public key (key type first, no options); the module prepends the from= restriction itself.";
+      }
+      {
+        assertion = pullKey == null || isPlainKey pullKey;
+        message = "The Sancta soul-mirror pull on port 2222 requires one plain public key.";
       }
       {
         assertion = (cfg.sanctaPoll ++ cfg.sanctaSession ++ cfg.diag) == [ ] || cfg.macAddresses != [ ];
@@ -109,6 +137,13 @@ in
 
     environment.etc."ssh/authorized_keys.diag-2222" = lib.mkIf (diagLines != [ ]) {
       text = lib.concatStringsSep "\n" diagLines + "\n";
+      mode = "0444";
+      user = "root";
+      group = "root";
+    };
+
+    environment.etc."ssh/authorized_keys.sancta-inbox-2222" = lib.mkIf (inboxKey != null) {
+      text = ''restrict,command="${inbox.writerCommand}",from="${macFrom}" ${inboxKey}'' + "\n";
       mode = "0444";
       user = "root";
       group = "root";
@@ -163,21 +198,19 @@ in
         LogLevel = "VERBOSE";
         KbdInteractiveAuthentication = false;
       };
-      # Second listener. `ports` stays [ 22 ] (it also drives the firewall
-      # opening), so 2222 is not opened publicly; it is reachable via
-      # tailscale0, which the firewall trusts. Port 22 is untouched.
+      # OpenSSH still listens on both ports. networking.nix keeps them
+      # private, and the firewall trusts tailscale0.
       # Match blocks must come last in sshd_config, hence mkAfter.
       extraConfig = lib.mkAfter ''
         Port ${toString listenerPort}
 
         # These two accounts: only the declarative, from=-restricted key file
-        # (never a self-added ~/.ssh/authorized_keys), and never the public
-        # port-22 listener.
+        # (never a self-added ~/.ssh/authorized_keys), and only port 2222.
         Match User alexandru,agent
           AuthorizedKeysFile /etc/ssh/authorized_keys.d/%u
 
         Match LocalPort 22
-          DenyUsers alexandru agent diag
+          DenyUsers alexandru agent diag sancta${lib.optionalString inbox.enable " sancta-inbox"}${relayUser}
 
         # Must precede the generic 2222 block: the first match wins per keyword.
         Match User sancta LocalPort ${toString listenerPort}
@@ -196,8 +229,17 @@ in
           PermitTTY no
           X11Forwarding no
 
+        ${lib.optionalString inbox.enable ''
+          Match User sancta-inbox LocalPort ${toString listenerPort}
+            AuthorizedKeysFile ${inboxKeyFile}
+            AuthenticationMethods publickey
+            DisableForwarding yes
+            PermitTTY no
+            PermitUserRC no
+            SetEnv SANCTA_INBOX_OPENSSH=1
+        ''}
         Match LocalPort ${toString listenerPort}
-          AllowUsers alexandru agent sancta diag
+          AllowUsers alexandru agent sancta diag${lib.optionalString inbox.enable " sancta-inbox"}
           PermitRootLogin no
       '';
     };

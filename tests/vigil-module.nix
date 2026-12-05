@@ -6,7 +6,7 @@ let
     services.vigil = {
       enable = true;
       contractsDirs = [ ../hosts/rpi5-full/vigil-contracts "/run/vigil-contracts" ];
-      expectedContracts = 9;
+      expectedContracts = 10;
       expectedRuntimeContracts = 3;
       listenAddress = "100.106.93.87";
       telegramEnvFile = "/run/agenix/telegram";
@@ -43,7 +43,7 @@ let
     user = config.users.users.vigil.isSystemUser && config.users.users.vigil.group == "vigil";
     no-journal-grant = config.users.users.vigil.extraGroups == [ ];
     package-installed = lib.any (package: (package.pname or "") == "vigil") config.environment.systemPackages;
-    public-runtime-count = lib.hasSuffix "--expect 12" service.serviceConfig.ExecStart;
+    public-runtime-count = lib.hasSuffix "--expect 13" service.serviceConfig.ExecStart;
     mandatory-public-build-gate = lib.hasInfix
       (builtins.unsafeDiscardStringContext "${config.system.build.vigilContracts}/1")
       service.serviceConfig.ExecStart;
@@ -72,8 +72,51 @@ let
     state-parent = builtins.elem "d /var/lib/vigil 0755 vigil vigil -" config.systemd.tmpfiles.rules;
     ack-permissions = builtins.elem "d /var/lib/vigil/ack 0775 vigil users -" config.systemd.tmpfiles.rules;
     public-dashboard-allowlist = builtins.fromJSON service.environment.VIGIL_PUBLIC_NAMES ==
-      [ "aspirator-robot" "aspirator-scripts" "channel" "choir-host" "choir-tick" "ha-alive" "ha-served" "soul-mirror-pull" "tailscaled" ]
+      [ "aspirator-robot" "aspirator-scripts" "channel" "choir-host" "choir-tick" "ha-alive" "ha-served" "soul-mirror-pull" "soul-mirror-staleness" "tailscaled" ]
       && tick.environment.VIGIL_PUBLIC_NAMES == service.environment.VIGIL_PUBLIC_NAMES;
+    rpi5-soul-mirror-staleness =
+      let
+        rpi5 = self.nixosConfigurations.rpi5-full.config;
+        contract = schema.parse ../hosts/rpi5-full/vigil-contracts/soul-mirror-staleness.toml;
+        vigil = rpi5.systemd.services.vigil;
+        endpoint = rpi5.services.gatus-tailscale.endpoints.rpi5-vigil-soul-mirror-staleness;
+      in
+      contract.nume == "soul-mirror-staleness"
+      && contract.tinta == "/var/lib/soul-mirror-staleness/newest-archive"
+      && contract.verifica == "age" && contract.prag == "8d" && contract.picat_dupa == 2
+      && contract.nivel == "incident"
+      && builtins.elem contract.nume (builtins.fromJSON vigil.environment.VIGIL_PUBLIC_NAMES)
+      && lib.hasSuffix "--expect 12" vigil.serviceConfig.ExecStart
+      && lib.hasSuffix "/checks/soul-mirror-staleness" endpoint.url;
+    rpi5-soul-mirror-staleness-marker =
+      let
+        rpi5 = self.nixosConfigurations.rpi5-full.config;
+        staleness = rpi5.systemd.services.soul-mirror-staleness.serviceConfig;
+        script = staleness.ExecStart.drvAttrs.text;
+      in
+      staleness.StateDirectory == "soul-mirror-staleness"
+      && staleness.StateDirectoryMode == "0755"
+      && lib.hasInfix ''MARKER="$STATE_DIRECTORY/newest-archive"'' script
+      && lib.hasInfix ''/bin/chmod 0644 "$TMP_MARKER"'' script
+      && lib.hasInfix ''/bin/touch "$@" "$TMP_MARKER"'' script
+      && lib.hasInfix ''publish_marker -r "$NEWEST"'' script
+      && lib.hasInfix "publish_marker -d @1" script
+      && staleness.ReadWritePaths == [ "-/var/lib/soul-mirror" ]
+      && lib.hasInfix ''/bin/mv -fT -- "$TMP_MARKER" "$MARKER"'' script
+      && rpi5.systemd.services.soul-mirror-pull.onSuccess == [ "soul-mirror-staleness.service" ]
+      && builtins.elem "soul-mirror-pull.service" rpi5.systemd.services.soul-mirror-staleness.after
+      && lib.hasInfix ''[ "''${MARKER_ONLY:-0}" = 1 ] && exit 0'' script
+      && lib.hasInfix "/bin/flock 8" script
+      && rpi5.systemd.services.soul-mirror-staleness.restartIfChanged == false
+      && lib.hasInfix ''if [ "''${MARKER_ONLY:-0}" = 1 ] && [ -e "$MARKER" ]; then'' script
+      && (
+        let seed = rpi5.systemd.services.soul-mirror-staleness-seed; in
+        seed.wantedBy == [ "multi-user.target" ]
+        && seed.unitConfig.ConditionPathExists == "!/var/lib/soul-mirror-staleness/newest-archive"
+        && seed.environment.MARKER_ONLY == "1"
+        && seed.serviceConfig.ExecStart == staleness.ExecStart
+        && seed.serviceConfig.StateDirectory == "soul-mirror-staleness"
+      );
     dashboard-endpoints =
       let
         endpoints = (import ../modules/services/vigil-gatus-endpoints.nix { inherit lib; }) {
@@ -82,11 +125,14 @@ let
           directory = ../hosts/sancta-choir/vigil-contracts;
         };
       in
-      builtins.length (builtins.attrNames endpoints) == 13
+      builtins.length (builtins.attrNames endpoints) == 16
       && endpoints ? choir-vigil-doctrine-guard
       # The SOC alarms reach the rpi5 dashboard as rows only (no `alerts`,
       # checked for every endpoint below): vigil stays their only voice.
       && endpoints ? choir-vigil-soc-audit
+      && endpoints ? choir-vigil-soc-audit-deadman
+      && endpoints ? choir-vigil-soc-audit-coverage-gap
+      && endpoints ? choir-vigil-soc-audit-retention
       && endpoints ? choir-vigil-soc-bans
       && endpoints ? choir-vigil-soc-bans-health
       && endpoints.choir-vigil-galeria.url == "http://100.94.191.54:8747/checks/galeria"
@@ -133,7 +179,7 @@ let
       # gate off: the deployed map is unchanged
       && !choirBase.config.sancta.studio.n8n.enable
       && !(off ? choir-vigil-n8n)
-      && builtins.length (choirNames off) == 13
+      && builtins.length (choirNames off) == 16
       # gate on: the real map gains exactly the n8n endpoint and nothing else
       && choirOn.config.sancta.studio.n8n.enable
       && added == [ "choir-vigil-n8n" ]
