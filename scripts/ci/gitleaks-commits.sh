@@ -2,10 +2,10 @@
 # Secret scan over every commit in BASE..HEAD (not just the final tree), so a
 # value that is added and later removed inside one change is still caught.
 #
-# usage: gitleaks-commits.sh BASE HEAD CONFIG
-#   Run from inside the repository to scan. CONFIG is an explicit gitleaks
-#   config path (CI passes a copy taken from the trusted base ref).
-#   GITLEAKS_TRUSTED_REF defaults to BASE and selects the exception files.
+# usage: gitleaks-commits.sh BASE HEAD CONFIG TRUSTED_DIR
+#   Run from inside the repository to scan. Pass a trusted Gitleaks config
+#   and a directory populated from the trusted base checkout. The scan range
+#   selects commits only. Exception policy comes from TRUSTED_DIR.
 #
 # Exit codes: 0 clean, 1 findings or invalid exception, 2 unusable input
 # (including an empty range), anything else is a gitleaks failure.
@@ -13,14 +13,16 @@
 # Output never contains matched values, matched lines or commit messages: only
 # rule id, commit, path and line of each finding, sanitised.
 #
-# Exceptions live in the trusted ref's .gitleaksignore, one per line.
-# Use <40-hex commit>:<path>:<rule-id>:<line> for an exact finding, or
-# <path>:<rule-id>:sha256=<64-hex digest of the captured value> across commits.
-# Each must appear in the trusted ref's SECRETS-ROTATION.md, on a line
+# Exceptions live in TRUSTED_DIR/.gitleaksignore, one per line, in the form
+# <path>:<rule-id>:sha256=<64-hex digest of the captured value>.
+# Each must appear in TRUSTED_DIR/SECRETS-ROTATION.md, on a line
 # starting at column 0 and outside any HTML comment, of the exact form
 #   - YYYY-MM-DD `<fingerprint>`
 # with a real calendar date that is not in the future. Invalid entries are
 # reported by line number only.
+#
+# The Git pre-flight and Gitleaks diagnostics catch reported failures. A
+# silent stop inside Gitleaks' patch parser can still leave a partial scan.
 set -euo pipefail
 
 # Isolate git from ambient and repository-controlled configuration.
@@ -29,13 +31,14 @@ unset GIT_CONFIG_PARAMETERS
 export GIT_CONFIG_COUNT=1
 export GIT_CONFIG_KEY_0=core.attributesFile GIT_CONFIG_VALUE_0=/dev/null
 
-if [ "$#" -ne 3 ]; then
-    echo "usage: $0 BASE HEAD CONFIG" >&2
+if [ "$#" -ne 4 ]; then
+    echo "usage: $0 BASE HEAD CONFIG TRUSTED_DIR" >&2
     exit 2
 fi
 base=$1
 head=$2
 config=$3
+trusted_dir=$4
 
 # Keep untrusted text from forming workflow commands or control sequences.
 clean() { printf '%s' "$1" | tr -c 'A-Za-z0-9._/:@+ `=-' '?'; }
@@ -50,11 +53,14 @@ resolve_commit() {
         return 2
     }
 }
-trusted=$(resolve_commit "${GITLEAKS_TRUSTED_REF-$base}")
 base=$(resolve_commit "$base")
 head=$(resolve_commit "$head")
-if [ ! -f "$config" ]; then
-    echo "error: config file not found: $(clean "$config")" >&2
+if [ ! -f "$config" ] || [ ! -r "$config" ]; then
+    echo "error: config must be a readable file: $(clean "$config")" >&2
+    exit 2
+fi
+if [ ! -d "$trusted_dir" ] || [ ! -r "$trusted_dir" ] || [ ! -x "$trusted_dir" ]; then
+    echo "error: TRUSTED_DIR must be a readable and searchable directory" >&2
     exit 2
 fi
 count=$(git rev-list --count "$base..$head")
@@ -72,7 +78,7 @@ trap 'find "$tmp" -xdev -delete' EXIT
 # --- tripwire: files that can weaken or bypass the scan -------------------
 touched=()
 for p in .gitleaksignore .gitleaks.toml scripts/ci/gitleaks-commits.sh \
-    scripts/ci/gitleaks-trusted-inputs.sh .github/workflows/check.yml SECRETS-ROTATION.md; do
+    .github/workflows/check.yml SECRETS-ROTATION.md; do
     if ! git diff --quiet --no-ext-diff "$base" "$head" -- "$p"; then
         touched+=("$p")
     fi
@@ -103,21 +109,23 @@ valid_date() {
 }
 date_re='^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
 dated_re='^-[ ]([0-9]{4}-[0-9]{2}-[0-9]{2})[ ]`'
-fp_re='^[0-9a-f]{40}:[^:[:space:][:cntrl:]]+:[^:[:space:][:cntrl:]]+:[0-9]+$'
 value_fp_re='^[^:[:space:][:cntrl:]]+:[^:[:space:][:cntrl:]]+:sha256=[0-9a-f]{64}$'
 
 copy_trusted_file() {
-    local path=$1 output=$2 entry
-    entry=$(git ls-tree "$trusted" -- "$path")
-    case "$entry" in
-        '') : >"$output" ;;
-        '100644 blob '* | '100755 blob '*) git cat-file blob "$trusted:$path" >"$output" ;;
-        *) echo "error: $path at the trusted ref must be a regular file" >&2; return 1 ;;
-    esac
+    local name=$1 output=$2 path=$trusted_dir/$1
+    if [ -L "$path" ] || { [ -e "$path" ] && { [ ! -f "$path" ] || [ ! -r "$path" ]; }; }; then
+        echo "error: $name in TRUSTED_DIR must be a readable regular file" >&2
+        return 2
+    fi
+    if [ -f "$path" ]; then
+        cat <"$path" >"$output"
+    else
+        : >"$output"
+    fi
 }
 copy_trusted_file .gitleaksignore "$tmp/base-ignore"
 copy_trusted_file "$rotation_doc" "$tmp/rotation-log"
-: >"$tmp/commit-exceptions"
+: >"$tmp/native-ignore"
 : >"$tmp/value-exceptions"
 
 # Eligible rotation lines: column 0, outside HTML comments, real past date.
@@ -156,11 +164,7 @@ if [ -s "$tmp/base-ignore" ]; then
         line=${line%$'\r'}
         case "$line" in '' | '#'*) continue ;; esac
         active=$((active + 1))
-        if [[ $line =~ $fp_re ]]; then
-            exception_list=$tmp/commit-exceptions
-        elif [[ $line =~ $value_fp_re ]]; then
-            exception_list=$tmp/value-exceptions
-        else
+        if [[ ! $line =~ $value_fp_re ]]; then
             echo "error: .gitleaksignore line $lineno is not a supported fingerprint" >&2
             bad=1
             continue
@@ -181,7 +185,7 @@ if [ -s "$tmp/base-ignore" ]; then
             bad=1
         else
             matched+=("$found")
-            printf '%s\n' "$line" >>"$exception_list"
+            printf '%s\n' "$line" >>"$tmp/value-exceptions"
         fi
     done <"$tmp/base-ignore"
 fi
@@ -198,19 +202,20 @@ if [ "$bad" -ne 0 ]; then
 fi
 
 # --- scan ------------------------------------------------------------------
-# --text overrides -diff/binary attributes; textconv and external diff drivers
-# are not run; merge commits are shown against their first parent.
-log_opts="--text --no-textconv --no-ext-diff --diff-merges=first-parent $base..$head"
+# Force text patches without diff drivers. Compare merges to their first
+# parent and represent renames as deletions and additions at the new path.
+log_args=(--text --no-textconv --no-ext-diff --diff-merges=first-parent --no-renames "$base..$head")
+log_opts="${log_args[*]}"
 
 # Write only the value fingerprint and sanitised metadata. The digest needs
-# the original capture, so suppress the scanner's own stdout and stderr.
+# the original capture, so keep the scanner's own stdout and stderr private.
 report=$tmp/findings
 cat >"$tmp/report.tmpl" <<'EOF'
 {{ range . -}}
 {{ $key := printf "%s:%s:sha256=%s" .File .RuleID (sha256sum .Secret) -}}
 {{ if and .Secret (regexMatch "^[^:[:space:][:cntrl:]]+:[^:[:space:][:cntrl:]]+:sha256=[0-9a-f]{64}$" $key) }}{{ $key }}{{ else }}-{{ end }}
 {{- "\t" -}}
-{{ $location := printf "rule=%s commit=%s file=%s line=%d fingerprint=%s" .RuleID .Commit .File .StartLine .Fingerprint -}}
+{{ $location := printf "rule=%s commit=%s file=%s line=%d" .RuleID .Commit .File .StartLine -}}
 {{ regexReplaceAll "[^A-Za-z0-9._/:@+ `=-]" $location "?" }}
 {{ end -}}
 EOF
@@ -220,14 +225,35 @@ EOF
 # Use exit 3 internally to distinguish findings from a scanner error (exit 1).
 mkdir "$tmp/source"
 git_dir=$(git rev-parse --absolute-git-dir)
-if GIT_DIR="$git_dir" GIT_WORK_TREE="$tmp/source" \
+# Gitleaks prepends `log -p -U0` to --log-opts. Use the same working tree,
+# Git directory, arguments and range for the pre-flight.
+if ! GIT_DIR="$git_dir" GIT_WORK_TREE="$tmp/source" \
+    git -C "$tmp/source" log -p -U0 "${log_args[@]}" >/dev/null 2>"$tmp/git-stderr" \
+    || [ -s "$tmp/git-stderr" ]; then
+    echo "error: git log pre-flight failed" >&2
+    exit 2
+fi
+
+rc=0
+GIT_DIR="$git_dir" GIT_WORK_TREE="$tmp/source" \
     gitleaks git --log-opts="$log_opts" --config "$config" --ignore-gitleaks-allow \
-        --gitleaks-ignore-path "$tmp/commit-exceptions" \
+        --gitleaks-ignore-path "$tmp/native-ignore" --log-level warn --no-color \
         --report-format template --report-template "$tmp/report.tmpl" --report-path "$report" \
-        --redact=0 --exit-code 3 --no-banner "$tmp/source" >/dev/null 2>&1; then
+        --redact=0 --exit-code 3 --no-banner "$tmp/source" >/dev/null 2>"$tmp/gitleaks-stderr" || rc=$?
+# Require empty diagnostics at warn level. On a findings exit allow the single
+# timestamped "WRN leaks found: N" summary emitted by Gitleaks 8.28.0 and
+# 8.30.1. Any other stderr, including Git or parser warnings, fails the scan.
+# Never print raw diagnostics from the scan.
+findings_summary='^[0-9]{1,2}:[0-9]{2}(AM|PM) WRN leaks found: [1-9][0-9]*$'
+if [ -s "$tmp/gitleaks-stderr" ] && {
+    [ "$rc" -ne 3 ] || [ "$(wc -l <"$tmp/gitleaks-stderr")" -ne 1 ] ||
+        [[ ! $(<"$tmp/gitleaks-stderr") =~ $findings_summary ]];
+}; then
+    echo "error: gitleaks emitted diagnostics (exit $rc)" >&2
+    exit 3
+fi
+if [ "$rc" -eq 0 ]; then
     exit 0
-else
-    rc=$?
 fi
 if [ "$rc" -ne 3 ] || [ ! -s "$report" ]; then
     echo "error: gitleaks scan failed (exit $rc)" >&2

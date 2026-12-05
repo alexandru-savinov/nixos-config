@@ -67,25 +67,25 @@ file — that is exactly the fail-open trap above.
 
 ## Commit-scan exceptions (`.gitleaksignore`)
 
-CI runs `scripts/ci/gitleaks-commits.sh` over every commit of a change, so a
-value that is added and later removed is still reported. CI reads the scanner,
-config, `.gitleaksignore` and this rotation log from the trusted base ref.
-A new exception takes effect after it lands on main in a separate reviewed PR.
+Run `bash "$scanner" "$base" "$head" "$config" "$trusted_dir"` from the
+repository to scan every commit in the range. A value added and later removed
+is still reported. Use the scanner and config from the trusted policy checkout
+and pass that checkout as `trusted_dir` for `.gitleaksignore` and this rotation
+log. For a PR, use the trusted base checkout so a new exception takes effect
+after it lands on main in a separate reviewed PR.
 
 **The scan is detective only.** A finding means the value must be rotated:
 deleting it from the tree or adding a fingerprint does not close the finding,
 because the value is already public once it is pushed. Exceptions are only for
 reviewed false positives, or for values that have already been rotated.
 
-Use one fingerprint per line in `.gitleaksignore`. Lines starting with `#` are
-comments.
-
-- `<40-hex commit>:<path>:<rule-id>:<line>` applies to a single historical finding.
-- `<path>:<rule-id>:sha256=<64-hex digest>` applies to the same captured value at
-  that path under that rule, even if a squash, rebase or merge changes the
-  commit SHA or line number. Hash the rule's secret capture (or the entire
-  regex match if the rule has no capture group configured) without a trailing
-  newline. For example, use `printf '%s' "$matched_value" | sha256sum` locally.
+Use one `<path>:<rule-id>:sha256=<64-hex digest>` fingerprint per line in
+`.gitleaksignore`. Lines starting with `#` are comments. An exception applies
+to the captured value at that path under that rule, even if a squash, rebase
+or merge changes the commit SHA or line number. Hash the rule's secret capture
+(or the entire regex match if the rule has no capture group configured)
+without a trailing newline. Use `printf '%s' "$matched_value" | sha256sum`
+locally to compute the digest.
 
 Each fingerprint needs a corresponding entry in this rotation log.
 
@@ -94,12 +94,11 @@ Each fingerprint needs a corresponding entry in this rotation log.
 ```
 
 The line must start at column 0, must not sit inside an HTML comment, and the
-date must be a real calendar date that is not in the future. Both files must be
-regular files in the trusted commit. Invalid fingerprints or missing dated
-entries are reported by `.gitleaksignore` line number. The job log prints how
-many exceptions are active. Changes to the exception list, the scanner, its
-config, the workflow or this file raise a warning and produce a job summary
-listing the active entries.
+date must be a real calendar date that is not in the future. Policy files must
+be regular files when present. Invalid fingerprints or missing dated entries
+are reported by `.gitleaksignore` line number. The scanner prints the active
+exception count and warns when the range changes a scan input. In GitHub
+Actions it also lists the affected inputs and active entries in the job summary.
 
 ## Prerequisites
 - SSH access to the host machine
