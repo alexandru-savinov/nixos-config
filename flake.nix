@@ -196,6 +196,10 @@
           };
           modules = [
             ./hosts/sancta-choir/configuration.nix
+            # Record the flake revision in the system closure
+            # (`nixos-version --configuration-revision`, and the store GC's
+            # generation log). A dirty tree records its dirtyRev.
+            { system.configurationRevision = self.rev or self.dirtyRev or null; }
             home-manager.nixosModules.home-manager
             vscode-server.nixosModules.default
             agenix.nixosModules.default
@@ -390,6 +394,28 @@
           # MEDIUM arm actually flips it, which a green check alone never shows.
           claude-review-verdict = import ./tests/claude-review-verdict.nix { inherit pkgs; };
 
+          # choir-store-gc: booted and current generations survive GC.
+          choir-store-gc = import ./tests/choir-store-gc.nix { inherit pkgs; };
+
+          # Session-aware /tmp reaper: live/resumable kept, stale removed, symlinks not followed.
+          choir-tmp-session-reaper = import ./tests/choir-tmp-session-reaper.nix { inherit pkgs; };
+
+          sancta-soul-mirror-cleanup = import ./tests/sancta-soul-mirror-cleanup.nix { inherit pkgs; };
+          soul-mirror-pull = import ./tests/soul-mirror-pull.nix { inherit pkgs; };
+
+          # Read-only diag account dispatcher: fixed verbs, validated args, no eval.
+          choir-diag = import ./tests/choir-diag.nix { inherit pkgs; };
+          errorflow-alert-vm = import ./tests/errorflow-alert-vm.nix { inherit pkgs; };
+          sancta-inbox = import ./tests/sancta-inbox.nix { inherit pkgs; };
+
+          # Stage-4 dead-man: restores Tailscale SSH, restarting tailscaled if it is down.
+          choir-ssh-revert = import ./tests/choir-ssh-revert.nix { inherit pkgs; };
+
+          # Pinned-file Tailscale Service: serves only matching bytes, clears only its own service.
+          svc-game = import ./tests/svc-game.nix { inherit pkgs; };
+
+          rpi5-serve = import ./tests/rpi5-serve.nix { inherit pkgs; };
+
           # The report must come from successful schema-validated action output.
           claude-review-report = import ./tests/claude-review-report.nix { inherit pkgs; };
 
@@ -408,6 +434,15 @@
           # the 2026-07-21 silent loss with better paperwork.
           sancta-doctrine-guard = import ./tests/sancta-doctrine-guard.nix { inherit pkgs; };
 
+          # The SOC alarms' rules (modules/services/soc-vigil-alarms.py), both
+          # arms each: a login touching agenix/sudoers fires, a service read or
+          # the activation's sudoers rewrite does not; a ban on 100.64.x fires,
+          # one on a public IP does not; a blind engine is red, never clean.
+          soc-vigil-alarms = import ./tests/soc-vigil-alarms.nix { inherit pkgs; };
+          unifi-syslog = import ./tests/unifi-syslog.nix { inherit pkgs; };
+          host-github-credential = import ./tests/host-github-credential.nix { inherit pkgs; };
+          soc-audit-vm = import ./tests/soc-audit-vm.nix { inherit pkgs; };
+
           # The absence guard's clock, driven in BOTH directions against the
           # unit's REAL ExecStart: a quiet producer must turn the unit red, and
           # an all-fresh house must leave it green. module-eval proves the unit
@@ -417,6 +452,13 @@
           # reports) — a relation across two repos that eval cannot see, since
           # producers.json lives on a LUKS volume no build sandbox can read.
           sancta-absent-guard = import ./tests/sancta-absent-guard.nix {
+            inherit pkgs self;
+          };
+
+          # The SOC page's promotion rule, driven against the unit's REAL
+          # wrapper: a refused or missing page must never replace the served
+          # one, and only a fully passed pair is promoted.
+          sancta-soc-page = import ./tests/sancta-soc-page.nix {
             inherit pkgs self;
           };
 

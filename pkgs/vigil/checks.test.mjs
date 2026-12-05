@@ -76,6 +76,20 @@ test('file age distinguishes missing, fresh, stale and future timestamps', async
   } finally { await fs.rm(root, { recursive: true, force: true }); }
 });
 
+test('file age written earlier in the same millisecond as a whole-ms clock is fresh, not future', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'vigil-check-'));
+  try {
+    const target = path.join(root, 'fixture');
+    const c = { verifica: 'age', tinta: target, prag: '15m' };
+    await fs.writeFile(target, 'fixture');
+    // A sub-millisecond mtime, as multigrain-timestamp kernels write it.
+    await fs.utimes(target, (now - 60000) / 1000, (now - 60000 + 0.5) / 1000);
+    assert.ok((await fs.stat(target)).mtimeMs > now - 60000); // the condition: mtime above the clock
+    assert.equal(await verdict(c, { now: now - 60000 }), 'verde');
+    assert.equal(await verdict(c, { now: now - 60001 }), 'NECITIT');
+  } finally { await fs.rm(root, { recursive: true, force: true }); }
+});
+
 test('HTTP requires exact status, body and valid freshness independently', async () => {
   const c = { verifica: 'http', tinta: 'http://127.0.0.1/', astept: { status: 200, body: '"la"', prospetime: '15m' } };
   const inspect = body => verdict(c, { now, request: response(200, body) });
@@ -85,6 +99,30 @@ test('HTTP requires exact status, body and valid freshness independently', async
   assert.equal(await inspect('{"la":"bad"}'), 'NECITIT');
   assert.equal(await inspect('{"la":"2026-09-20T11:45:00Z"}'), 'picat');
   assert.equal(await inspect('{"la":"2026-09-20T12:01:00Z"}'), 'NECITIT');
+});
+
+test('HTTP freshness reads the clock after the response, so a tick written mid-fetch is fresh', async t => {
+  const c = { verifica: 'http', tinta: 'http://127.0.0.1/', astept: { status: 200, prospetime: '15m' } };
+  let clock = now;
+  t.mock.method(Date, 'now', () => clock);
+  const tick = (la, after) => async () => { clock = after; return { status: 200, body: JSON.stringify({ la: new Date(la).toISOString() }) }; };
+  // The peer writes its tick while the request is in flight: `la` is after the
+  // clock read at the start of the check, but before the response arrives.
+  assert.equal(await verdict(c, { request: tick(now + 400, now + 800) }), 'verde');
+  // Staleness is measured against the post-response clock too.
+  clock = now;
+  assert.equal(await verdict(c, { request: tick(now + 1000 - 900000, now + 1000) }), 'picat');
+  // A small cross-host clock skew is tolerated for a peer only; a tick well in the future is not.
+  const at = (la, contract = { ...c, peer: true }) => verdict(contract, { now, request: response(200, JSON.stringify({ la: new Date(la).toISOString() })) });
+  assert.equal(await at(now + 5000), 'verde');
+  assert.equal(await at(now + 5001), 'NECITIT');
+  assert.equal(await at(now + 1, c), 'NECITIT');
+  // A clock that does not read as a finite number fails closed.
+  const fresh = response(200, JSON.stringify({ la: new Date(now - 1000).toISOString() }));
+  for (const broken of [() => undefined, () => NaN, () => new Date(now)]) {
+    assert.equal(await verdict(c, { clock: broken, request: fresh }), 'NECITIT');
+  }
+  assert.equal(await verdict({ verifica: 'age', tinta: '/', prag: '1h' }, { clock: () => undefined }), 'NECITIT');
 });
 
 test('regular expression backtracking has a bounded worker lifetime', async () => {

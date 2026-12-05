@@ -32,25 +32,56 @@
       "nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs="
       "claude-code.cachix.org-1:p3pMxGi7K+xT7I3dLghdlrUijD8s+wfQlmWp8gQ/TJA="
     ];
+    # Disk pressure: start a GC when free space < 5 GiB, stop at 15 GiB (bytes).
+    min-free = 5 * 1024 * 1024 * 1024;
+    max-free = 15 * 1024 * 1024 * 1024;
   };
+
+  # Disk policy. Scheduled GC is choir-store-gc (modules/services/choir-store-gc.nix),
+  # which replaces nix.gc, so the stock timer stays off.
+  # Session 666bcb25 is excluded from the /tmp reaper by prefix.
+  choirTmpReaper.excludeSessions = [ "666bcb25" ];
+
+  nix.gc.automatic = false;
+
+  # Weekly hard-link dedup of the store. Sun 01:00 keeps it clear of the 02:30
+  # choir-store-gc run and the 03:50/04:20 soul jobs. The first run walks the
+  # whole store and can be slow and I/O heavy: trigger it by hand off-hours
+  # (`systemctl start nix-optimise.service`) rather than waiting for the timer.
+  nix.optimise = {
+    automatic = true;
+    dates = [ "Sun 01:00" ];
+  };
+
+  # Cap the journal so it cannot eat the disk.
+  services.journald.extraConfig = ''
+    SystemMaxUse=2G
+    SystemKeepFree=4G
+  '';
 
   imports = [
     ./hardware-configuration.nix
     ./networking.nix
+    ./ssh-admin.nix # named admin + agent accounts, tailnet-only sshd listener
+    ./choir-ssh-revert.nix # stage-4 dead-man (installed, armed only by hand)
     ../common.nix
     ../../modules/system/dev-tools.nix
     ../../modules/system/cache-trust.nix # trusted-public-keys allow-list (sq099)
+    ../../modules/services/choir-store-gc.nix # generation-count GC (replaces nix.gc)
+    ../../modules/services/choir-tmp-session-reaper.nix # session-aware /tmp reaper (dry-run first)
     ../../modules/services/soc-in-a-box.nix # auditd trail + CrowdSec (sshd), all local
+    ../../modules/services/soc-vigil-alarms.nix # the two root-only SOC alarms, as vigil stamps
     ../../modules/users/root.nix
     ../../modules/services/codex.nix
+    ../../modules/services/host-github-credential.nix
     ../../modules/services/vigil.nix
     ../../modules/services/claude-shared.nix
-    ../../modules/services/herdr.nix
     ../../modules/services/tailscale.nix
     ../../modules/services/sancta-session-scope.nix
     ../../modules/services/open-webui.nix
     # ── Sancta home + live membrane worker ────────────────────────────────
     ./soul-volume.nix # encrypted ~/.claude (LUKS-on-loopback, non-destructive)
+    ./sancta-inbox.nix # acknowledged file inbox on the soul volume
     ./sancta-worker.nix # guarded comm gateway + resumed `claude -p` worker
     ../../modules/services/sancta-soul-mirror.nix # choir-local encrypted soul vault (rpi5 pulls)
     ../../modules/services/sancta-doctrine-guard.nix # assert the authored substrate is present + recoverable
@@ -60,8 +91,11 @@
     ../../modules/services/sancta-transcript-archive.nix # closed transcripts → encrypted objects rpi5 already pulls
     ../../modules/services/sancta-archive-deadman.nix # the one archive watcher that does NOT need the soul mount
     ../../modules/services/sancta-absent-guard.nix # the clock the house's absence guard never had
+    ../../modules/services/sancta-soc-page.nix # rebuild + gate the private SOC page daily
+    ./svc-game.nix # one pinned static file as a Tailscale Service (bytes placed by hand)
     ../../modules/services/claude-code-managed-settings.nix # bar/clock/memory-index hooks a session cannot erase
     ../../modules/services/observation-tools.nix # vnStat + Lynis, observation only
+    ../../modules/services/vulnix-nightly.nix # nightly CVE scan of the running system, report stays local
     ./n8n.nix # studio conductor (sq085); the walls in ./n8n-guard.nix hold even while it is off
   ];
 
@@ -72,14 +106,11 @@
   customModules.codex.enable = true;
   customModules.claudeShared = {
     enable = true;
-    # `herdr` is included so the dedicated herdr user (which runs the herdr
-    # server + agent panes) gets the full Claude Code stack — claude CLI, skills,
-    # agents, commands — under /var/lib/herdr/.claude, not just root.
     # `sancta` is included so the soul volume's skills/agents/commands are
     # built and owned by THIS host's home-manager (clone at
     # /var/lib/sancta/.claude-shared), replacing the 2026-07-21 hand-copied
     # rpi5 store paths that seeded the migrated soul.
-    users = [ "root" "herdr" "sancta" ];
+    users = [ "root" "sancta" ];
   };
 
   # The claude-shared settings activation rewrites ~/.claude/settings.json
@@ -89,7 +120,7 @@
   #
   # spinnerTipsEnabled lives HERE, not in services.claudeCodeManagedSettings
   # (2026-08-20, PR #569 finding P1): that module is machine-wide (root,
-  # herdr, sancta all read the same /etc file), and this key is a PREFERENCE
+  # sancta all read the same /etc file), and this key is a PREFERENCE
   # — a single JSON literal there cannot be scoped to sancta only the way the
   # module's two script-backed commands were (a plain boolean has no runtime
   # identity check available to it). Its loss on a harness rewrite is
@@ -108,6 +139,20 @@
     spinnerTipsEnabled = false;
   };
 
+  # The commit identity of the Sancta agent, declared once for the account
+  # (~/.config/git/config). Repo-local [user] entries override this, so none
+  # should be kept in Sancta's checkouts. GitHub attributes the noreply address
+  # to the Sancta machine account.
+  home-manager.users.sancta.programs.git = {
+    enable = true;
+    # No signing defaults: this file should carry only the identity.
+    signing.format = null;
+    settings.user = {
+      name = "Sancta";
+      email = "249759755+sanioc-code@users.noreply.github.com";
+    };
+  };
+
   # The status bar and the WHOLE hook registry, in the one layer the
   # interactive harness cannot silently erase. Sancta's hooks are deliberately
   # NOT in extraSettings above: on 2026-08-26 they were found erased again,
@@ -118,9 +163,13 @@
   # step (install, or jq-merge) can outlast. See the module's own header for
   # the full evidence, the 2026-08-26 re-litigation of what may live there,
   # and the P1 CROSS-USER SAFETY section (every soul-volume command is guarded
-  # to the sancta identity; herdr/root get an instant no-op, not a permission
+  # to the sancta identity; root gets an instant no-op, not a permission
   # error, from the 0700 soul volume).
   services.claudeCodeManagedSettings.enable = true;
+  services.sancta-inbox.enable = true;
+  # Mac-side writer key for the acknowledged inbox (public half only; the private
+  # half stays on the owner's Mac, ~/.ssh/id_ed25519_sancta_inbox). Owner yes 2026-11-29.
+  services.sancta-inbox.publicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIH36oXo/Bn12KP7vrQRvnoARzL10wRCy22peSwyg+10w sancta-inbox@mac";
 
   # At boot, per-user HM activation must not run before the encrypted soul
   # volume is mounted at ~/.claude — otherwise its symlinks land on the bare
@@ -140,8 +189,7 @@
       toString config.services.sancta-soul-volume.mountPoint;
   };
 
-  # Agent tooling on the system PATH so herdr panes (which inherit the
-  # herdr-server unit's PATH, not a login shell's) can find + launch them.
+  # Agent tooling on the system PATH, for non-login sessions and units.
   #
   # The `sancta` alias is the ONLY pointer from `sancta` / `sancta-session` /
   # `sessions attach sancta` to the live backend, and it is deliberately declarative
@@ -224,28 +272,24 @@
   # Pinned by module-eval `sancta-choir-sancta-user-lingers`.
   users.users.sancta.linger = true;
 
-  # home-manager rewrites herdr's ~/.claude/settings.json on EVERY activation,
-  # which clobbers the claude agent-state hook that `herdr integration install`
-  # wires into it — and a no-change `nixos-rebuild switch` re-runs HM but does
-  # NOT restart herdr-server, so its ExecStartPost wouldn't re-add the hook.
-  # Re-install both integrations at the END of herdr's HM activation (after the
-  # settings file is written), so the hook is present after every deploy, even
-  # no-change ones. (codex stores its hook in its own hooks.json, which HM does
-  # not touch, but we re-run it too for symmetry/idempotence.)
-  home-manager.users.herdr = { lib, ... }: {
-    home.activation.herdrIntegrations = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
-      export PATH="/etc/profiles/per-user/herdr/bin:/run/current-system/sw/bin:$PATH"
-      herdr integration install claude || true
-      herdr integration install codex || true
-    '';
-  };
+  # The private SOC page (rendered as sancta) reads the nightly vulnix report
+  # (modules/services/vulnix-nightly.nix). The report is 0640 vulnix:vulnix in
+  # a 0750 directory, so group membership is the only read path; the scanner
+  # itself gets nothing of sancta's. A running sancta process picks the group
+  # up only after it is restarted.
+  # Pinned by module-eval `vulnix-nightly-choir-shape`.
+  users.users.sancta.extraGroups = [ "vulnix" ];
 
-  # herdr — always-on terminal workspace server for AI coding agents. The server
-  # lives here so long-running sessions survive the Mac sleeping; it runs as a
-  # dedicated unprivileged `herdr` user whose only sudo is a fixed-flake deploy
-  # wrapper (`herdr-deploy`) + GC — no raw nixos-rebuild/systemctl. Attach with
-  # `herdr --remote herdr@sancta-choir-1.tail4249a9.ts.net`.
-  customModules.herdr.enable = true;
+  # herdr (terminal workspace server + its sudo deploy wrapper) was retired
+  # 2026-11-23: unused. Its user's files under /var/lib/herdr are left on disk.
+
+  # Enable at cutover with the ciphertext and its recipient in secrets/secrets.nix.
+  services.host-github-credential = {
+    enable = false;
+    user = "sancta";
+    secretName = "choir-github-pat";
+    file = "${self}/secrets/choir-github-pat.age";
+  };
 
   # Agenix secrets (defaults: owner=root, group=root, mode=0400)
   age.secrets =
@@ -325,12 +369,13 @@
 
   # Soul-mirror producer (PULL design): writes a choir-LOCAL dual-recipient age
   # vault of Sancta's soul and exposes a read-only rrsync endpoint. Makes ZERO
-  # outbound connections — rpi5 dials in over rpi5→choir:22 (ACL-permitted) and
-  # pulls. No sshKeyFile here. pullPubKey stays the module-default placeholder
+  # outbound connections — rpi5 dials OpenSSH over tailnet TCP 2222 and pulls.
+  # No sshKeyFile here. pullPubKey stays the module-default placeholder
   # (endpoint inert) until wired to the real rpi5 pull pubkey below.
   services.sancta-soul-mirror = {
     enable = true;
     user = "sancta";
+    legacyAuthorizedKeys = false; # ssh-admin.nix installs the pull key on port 2222.
     # rpi5's pull public key — authorizes the read-only rrsync pull endpoint.
     # Private half is agenix secrets/soul-mirror-pull-ssh-key.age (rpi5-only).
     pullPubKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIENdU1AjMRcMptUBi/7BGnOFZjTA11Z0pHFpZt0kbeNO rpi5 -> sancta-choir soul-mirror pull";
@@ -399,7 +444,74 @@
     # line stops `auditctl -R` and its ExecStopPost deletes the rest, so this
     # unit's failed state is the only signal that the trail is empty.
     "audit-rules-nixos.service"
+    # The nightly vulnix scan (modules/services/vulnix-nightly.nix). A plain
+    # oneshot like doctrine-guard: a failed scan keeps the previous report, so
+    # without this line a scanner that stopped working would look like a clean
+    # system.
+    "vulnix.service"
+    # soc-vigil-alarms (2026-11-10): the two root oneshots behind the SOC's
+    # audit and ban alarms. Same oneshot reader contract as doctrine-guard
+    # above. A HIT or a blind evaluator leaves the unit failed until its next
+    # clean run, so the bar names which alarm vigil is about to raise.
+    "soc-alarm-audit.service"
+    "soc-alarm-bans.service"
+    # The SOC page's daily rebuild (modules/services/sancta-soc-page.nix). A
+    # oneshot, same is-failed-first reader contract as doctrine-guard. Without
+    # it here a failed rebuild (gh auth gone, the gate refusing the page) shows
+    # only in the journal while the gallery keeps serving yesterday's reading.
+    "sancta-soc-page.service"
   ];
+
+  security.auditd.settings = {
+    # F15: ~4.4 days at the observed ~115 MiB/day. The watchdog checks the
+    # actual oldest record because rotation is size-based.
+    max_log_file = lib.mkForce 64;
+    num_logs = lib.mkForce 8;
+    max_log_file_action = lib.mkForce "ROTATE";
+    space_left = 4096;
+    space_left_action = "syslog";
+    admin_space_left_action = "suspend";
+  };
+
+  # Root evaluators and the audit watchdog publish stamps for Vigil.
+  services.soc-vigil-alarms.enable = true;
+  # Every root exec and every login session of the named OpenSSH accounts
+  # (hosts/sancta-choir/ssh-admin.nix) is a soc-audit hit, report-only like
+  # the rest of soc-audit.
+  # `diag` is deliberately not listed: its sessions are frequent and read-only,
+  # and the root-exec rule already covers anything that runs as root.
+  services.soc-vigil-alarms.namedAccounts = [ "alexandru" "agent" ];
+
+  # Named owner account for OpenSSH on the tailnet (hosts/sancta-choir/ssh-admin.nix).
+  # A hardware-backed key (Secure Enclave, touch required by default):
+  # SHA256:iphq52yTZyoNzXRbOvweUyxSezFwbvwBHuFuf3s+k3g. The module prepends the
+  # tailnet `from=` restriction. Fallback if this key is unavailable: the Hetzner
+  # console (rescue runbook), not a second software key.
+  sancta-choir.adminKeys.owner = [
+    "sk-ecdsa-sha2-nistp256@openssh.com AAAAInNrLWVjZHNhLXNoYTItbmlzdHAyNTZAb3BlbnNzaC5jb20AAAAIbmlzdHAyNTYAAABBBGC1r/qeEQmR39fQdJzssoglt+pAlXWxIZ7bF+Czfk5SDkkwqTpc04fHxtbQJfoVXiTsiwzp/F3kVj3uGrh6uRoAAAAEc3NoOg== owner-se-ssh"
+  ];
+
+  # Stage 3a: the workstation's tailnet addresses, the poll command and the two
+  # public keys (rendered only into /etc/ssh/authorized_keys.sancta-2222, read
+  # for sancta on port 2222 alone):
+  #   poll    SHA256:TK2zx9stmYxzb1KvKdDVxDWw8Z2L7VRDSFGl9XXpPf8
+  #   session SHA256:3bLfqD/NpHleKjpQ43pCW6l6pCNVfJ5kK8T6Hgzeanw
+  sancta-choir.adminKeys.sanctaPoll = [ "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICZpuLu/RYwbo22wqFFEHzUdySSgGSo6e8dBNXoJzAzx sancta-status-poll@mac" ];
+  sancta-choir.adminKeys.sanctaSession = [ "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEqOcF4Euea78mZnq3Yb7hQpfmiQpeOHRxONojQvHaPT sancta-attach@mac" ];
+  # Read-only diag account (forced command choir-diag; port 2222 only).
+  # Owner-generated Mac file key ~/.ssh/id_ed25519_choir_diag:
+  #   diag    SHA256:5MHOvpKfR9Upkbwl+9cZVRQWJMpDw7MSauSagjgQ1r8
+  sancta-choir.adminKeys.diag = [ "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG8d4J9izfwux3wlYMohSatSbH+jEuOSa3EJhpS44LWz choir-diag@mac" ];
+  sancta-choir.adminKeys.macAddresses = [ "100.77.178.43" "fd7a:115c:a1e0::a73a:b22b" ];
+  sancta-choir.adminKeys.sanctaPollCommand = "/var/lib/sancta/.claude/index/bin/sancta-status-line";
+  services.errorflow-alert.enable = false;
+
+  # Rebuild the private SOC page (gallery/soc.html + soc-decide.html) every
+  # morning and promote it only through the PII gate. Until now it was rebuilt
+  # only when a live session happened to run soc.mjs by hand.
+  services.sancta-soc-page.enable = true;
+  # Read-only GitHub token for the SOC page (owner-created 2026-11-29, expires 2026-12-29).
+  services.sancta-soc-page.githubTokenSecret = "sancta-soc-page-gh-token";
 
   # The work queue's heartbeat. Its handlers are what keep the rest of this
   # honest — soul-mirror health, MEMORY.md parity, witness requests rotting past
@@ -457,9 +569,10 @@
     # mtime = now after a clean run, epoch + 1s after any other outcome, so a
     # failed run reads picat on the next tick and a guard that stops running
     # reads picat after 26h. vigil only stats a file; cmdAllow stays empty.
+    # The SOC contracts read the evaluator and independent watchdog stamps.
     # +1 for vigil-contracts-n8n/n8n.toml, which ./n8n.nix adds to
     # contractsDirs only while the studio n8n exists.
-    expectedContracts = 10 + (if config.sancta.studio.n8n.enable then 1 else 0);
+    expectedContracts = 16 + (if config.sancta.studio.n8n.enable then 1 else 0);
     telegramEnvFile = config.age.secrets.backup-telegram-env.path;
     listenAddress = "100.94.191.54";
   };
@@ -486,6 +599,15 @@
     group = "sancta";
     bind = "100.94.191.54";
     requiresMount = "/var/lib/sancta/.claude";
+    onFailureUnit = "sancta-soul-mirror-alert@%N.service";
+  };
+
+  # A pinned static file served as the Tailscale Service svc:game (its own origin).
+  # The bytes are not in this repo; only their pin. See svc-game.nix.
+  sancta.svcGame = {
+    enable = true;
+    sha256 = "d71c2e2fa6007b37d3479cc42c8e4bf2f25c7b12d5d6663159c8b485bb9a79fb";
+    length = 763007;
     onFailureUnit = "sancta-soul-mirror-alert@%N.service";
   };
 
@@ -657,11 +779,9 @@
 
   networking.hostName = "sancta-choir";
 
-  # SSH authorized keys for remote access
-  users.users.root.openssh.authorizedKeys.keys = [
-    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPw5RFrFfZQUWlyfGSU1Q8BlEHnvIdBtcnCn+uYtEzal nixos-sancta-choir"
-    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIL2btaYomBlcKG+snrIrBuTXcEaBKEGQoAaF59YWwkal nixos@rpi5"
-  ];
+  # No OpenSSH keys for root. Admin access is the named `alexandru` account on
+  # the tailnet-only 2222 listener (hosts/sancta-choir/ssh-admin.nix); rescue
+  # is the Hetzner console/rescue system.
 
   # Fresh install — NixOS 25.05
   system.stateVersion = "25.05";

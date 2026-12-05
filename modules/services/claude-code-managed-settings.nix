@@ -251,6 +251,9 @@
 #                      here (same public-repo reason as key 9).
 #
 # HERDR COLLISION — WHY SessionStart/SessionEnd ARE NOT HERE
+# (herdr was retired from sancta-choir on 2026-11-23. The reasoning below is
+# kept as history; whether SessionStart/SessionEnd may now be claimed here
+# is a separate decision, not made by that removal.)
 # ------------------------------------------------------------
 # (2026-08-26, PR #584 review finding MEDIUM.) This file is machine-wide, and
 # widening it from 3 hook events to nearly every event type raises a question
@@ -406,6 +409,9 @@
 # for managed-settings.json is UNDOCUMENTED upstream as of 2026-08-20; this is
 # a conservative default — every account on the box can read it (matching
 # `~/.claude/settings.json`'s own 0644), nothing but root/Nix can write it.
+# 2026-11-29: herdr is retired on this host. Sancta's inbox can opt into
+# SessionStart for startup/resume. The command checks uid before reading the
+# inbox, and excludes the headless membrane child. SessionEnd stays absent.
 { config, lib, pkgs, ... }:
 
 let
@@ -541,7 +547,10 @@ let
     # independently, so an entry that exits non-zero (evidence-gate nudging,
     # a soul volume that is not mounted) cannot take the unrelated procstate
     # update down with it. Ordering within an array is not depended on.
-    hooks = {
+    hooks = lib.optionalAttrs (cfg.sanctaInboxCommand != null)
+      {
+        SessionStart = [ (matchedEntry "startup|resume" cfg.sanctaInboxCommand) ];
+      } // {
       UserPromptSubmit = [
         # Bare `date` — no filesystem path, no soul-volume dependency,
         # confirmed harmless for any account: it prints a timestamp and
@@ -551,7 +560,7 @@ let
         # RE-LITIGATED 2026-08-26 (header key 8): the "SAU Alexandru spune
         # stop/amână" clause. Guarded like every other soul-volume command.
         (hookEntry (guardedSoulCommand cfg.goalSauGuardScript))
-      ];
+      ] ++ lib.optional (cfg.sanctaInboxCommand != null) (hookEntry cfg.sanctaInboxCommand);
       PreToolUse = [
         (preToolUseEntry "Bash" (guardedBlockingCommand cfg.transcriptScanGuardScript))
         # Key 9. Separate array element, not a second command in the entry
@@ -575,10 +584,6 @@ let
         (hookEntry (guardedSoulCommand cfg.evidenceGateScript))
         (hookEntry (procstate "completed --auto-reset"))
       ];
-      # SessionStart / SessionEnd are deliberately ABSENT — see the HERDR
-      # COLLISION section in the header. herdr registers its own SessionStart
-      # hook in its own settings.json, and claiming that event machine-wide
-      # could silently kill it under merge semantics nobody has established.
     };
     # spinnerTipsEnabled deliberately does NOT live here — see finding P1's
     # resolution below: a single /etc file cannot condition a plain JSON
@@ -600,9 +605,7 @@ in
       sancta's hook registry, in the one layer the interactive harness cannot
       silently erase (~/.claude/settings.json is rewritten wholesale from the
       harness's in-memory copy on `/model`; see the header's 2026-08-26
-      evidence). SessionStart/SessionEnd are deliberately excluded because
-      herdr registers its own SessionStart hook on this host — see the
-      header's HERDR COLLISION section. Machine-wide by construction (Claude
+      evidence). Session events are absent by default. Machine-wide by construction (Claude
       Code has no per-user managed-settings location) — every command that
       touches a path under
       /var/lib/sancta is self-guarded to the sancta identity via `id -un` (see
@@ -610,6 +613,12 @@ in
       and root sessions on this same host get an instant no-op instead of a
       permission-denied path under the 0700 soul volume.
     '';
+
+    sanctaInboxCommand = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      description = "Optional Sancta-only inbox hook for prompt submission and session startup/resume.";
+    };
 
     statuslineScript = mkOption {
       type = types.str;

@@ -39,8 +39,11 @@ in
       max_log_file_action = "rotate";
       # Low-disk behaviour (MiB of free space on /var/log/audit's filesystem):
       # warn to syslog first, then stop writing audit records. Never halt or
-      # drop to single-user mode.
-      space_left = 1024;
+      # drop to single-user mode: on a headless VPS that is an outage that
+      # needs the console (halt/single are deliberately not used).
+      # space_left is 4096 MiB so the syslog warning fires well before the
+      # 512 MiB suspend threshold below.
+      space_left = 4096;
       space_left_action = "syslog";
       admin_space_left = 512;
       admin_space_left_action = "suspend";
@@ -53,9 +56,15 @@ in
     enable = true;
     # On audit subsystem errors, log to the kernel ring buffer; never panic.
     failureMode = "printk";
-    backlogLimit = 8192;
-    # Messages per second before the failure mode applies.
-    rateLimit = 200;
+    # Records the kernel queues for auditd before it starts dropping. One
+    # execve is several records, and bursts (builds, deploys) arrive at once;
+    # 32768 is a few tens of MB at worst. A full backlog makes the syscalling
+    # process wait (backlog_wait_time) instead of dropping straight away.
+    backlogLimit = 32768;
+    # No per-second record limit: a rate limit drops records silently (they
+    # only show up in the `lost` counter). The size of the trail on disk is
+    # bounded by auditd's rotation above, not here.
+    rateLimit = 0;
     rules = [
       # 1. agenix-decrypted secrets: any read, write or attribute change.
       #    /run/agenix is a symlink into this directory; watch the real tree.
@@ -82,10 +91,11 @@ in
       "-w /etc/shadow -p wa -k identity"
       "-w /etc/group -p wa -k identity"
 
-      # 5. commands run as root by a real logged-in user (sudo and friends),
-      #    on both syscall ABIs.
-      "-a always,exit -F arch=b64 -S execve -F euid=0 -F auid>=1000 -F auid!=unset -k root-exec"
-      "-a always,exit -F arch=b32 -S execve -F euid=0 -F auid>=1000 -F auid!=unset -k root-exec"
+      # 5. commands run as root from any login session (sudo and friends),
+      #    on both syscall ABIs. "Login session" means auid is set, the same
+      #    definition the other rules and the classifier use; no uid floor.
+      "-a always,exit -F arch=b64 -S execve -F euid=0 -F auid!=unset -k root-exec"
+      "-a always,exit -F arch=b32 -S execve -F euid=0 -F auid!=unset -k root-exec"
     ];
   };
 

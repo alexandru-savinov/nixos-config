@@ -109,15 +109,30 @@ export function mounted(source, target) {
   return lines.some(line => decode(line.split(' ')[4]) === target) ? green() : failed('mount-absent');
 }
 
+const PEER_SKEW = 5000;
+
 function age(timestamp, limit, now) {
-  if (!Number.isFinite(timestamp) || timestamp <= 0 || timestamp > now) return unreadable('age-unreadable');
+  // `now` is a whole-millisecond clock (Date.now() floors real time), while a file's
+  // mtimeMs can carry sub-millisecond precision (multigrain timestamps, Linux >= 6.13).
+  // A file written earlier in the current millisecond is X.5 > X: compare at the
+  // clock's own resolution, or a fresh write reads as a future timestamp.
+  if (!Number.isFinite(timestamp) || timestamp <= 0 || Math.floor(timestamp) > now) return unreadable('age-unreadable');
   return now - timestamp < limit ? green() : failed('age-stale');
 }
 
 export async function check(c, options = {}) {
   const started = performance.now();
   const env = options.env || process.env;
-  const now = options.now ?? Date.now();
+  // Read the clock again after each probe: a timestamp written while the probe was
+  // in flight is fresh, not from the future.
+  const fixed = options.now;
+  const source = fixed != null ? () => fixed : options.clock || Date.now;
+  // A clock that is not a finite number makes every comparison below false; fail closed.
+  const clock = () => {
+    const value = source();
+    if (typeof value !== 'number' || !Number.isFinite(value)) throw new Error('clock-unreadable');
+    return value;
+  };
   const run = options.command || command;
   const get = options.request || request;
   const io = options.fs || fs;
@@ -137,8 +152,11 @@ export async function check(c, options = {}) {
         if (c.astept.prospetime !== undefined) {
           let body;
           try { body = JSON.parse(response.body); } catch { return unreadable('http-freshness'); }
-          if (!body || !validTime(body.la) || Date.parse(body.la) > now) return unreadable('http-freshness');
-          if (now - Date.parse(body.la) >= duration(c.astept.prospetime)) return failed('http-stale');
+          // A peer's `la` comes from its own clock: allow a small skew between the two hosts.
+          const seen = clock();
+          const skew = c.peer === true ? PEER_SKEW : 0;
+          if (!body || !validTime(body.la) || Date.parse(body.la) > seen + skew) return unreadable('http-freshness');
+          if (seen - Date.parse(body.la) >= duration(c.astept.prospetime)) return failed('http-stale');
         }
         return green();
       }
@@ -146,7 +164,7 @@ export async function check(c, options = {}) {
       case 'age': {
         if (c.verifica === 'age' && !c.tinta.startsWith('unit:')) {
           const stat = await read(() => io.stat(c.tinta));
-          return age(stat.mtimeMs, duration(c.prag), now);
+          return age(stat.mtimeMs, duration(c.prag), clock());
         }
         const unit = c.verifica === 'unit' ? c.tinta : c.tinta.slice(5);
         const result = await run([env.VIGIL_SYSTEMCTL || 'systemctl', 'show', unit,
@@ -163,7 +181,7 @@ export async function check(c, options = {}) {
           return properties.ActiveState === 'active' ? green() : failed('unit-inactive');
         }
         if (properties.Result !== 'success') return unreadable('unit-result');
-        return age(Date.parse(properties.ExecMainExitTimestamp), duration(c.prag), now);
+        return age(Date.parse(properties.ExecMainExitTimestamp), duration(c.prag), clock());
       }
       case 'disk': {
         const stat = await read(() => io.statfs(c.tinta));

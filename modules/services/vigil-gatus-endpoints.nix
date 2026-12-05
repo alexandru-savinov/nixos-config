@@ -21,6 +21,7 @@ let
     rpi5-tick = "rpi5 monitoring freshness";
     soul-mirror = "Soul backup freshness";
     soul-mirror-pull = "Soul backup pull freshness";
+    soul-mirror-staleness = "Soul backup archive freshness";
     tailscaled = "Tailscale service";
   };
 in
@@ -28,7 +29,8 @@ lib.listToAttrs (map
   (contract: {
     name = "${group}-vigil-${contract.nume}";
     value = {
-      name = "Vigil: ${labels.${contract.nume} or contract.nume}";
+      # A contract's static `label` (e.g. a coverage note) rides in the tile name.
+      name = "Vigil: ${labels.${contract.nume} or contract.nume}${lib.optionalString (contract ? label) " [${contract.label}]"}";
       inherit group;
       url = "http://${address}:${toString port}/checks/${contract.nume}";
       interval = "1m";

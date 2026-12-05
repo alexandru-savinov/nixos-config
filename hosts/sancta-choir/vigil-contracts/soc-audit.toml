@@ -1,0 +1,14 @@
+[contract]
+nume = "soc-audit"
+ce = "Security: login access to agenix secrets or sudoers"
+driver = "operational"
+verifica = "age"
+tinta = "/var/lib/soc-vigil-alarms/audit-hits-clean"
+picat_dupa = 2
+prag = "20m"
+# Rule hits are report-only. soc-audit-deadman pages on evaluator failures.
+page = false
+label = "coverage: partial; quiet = unverified"
+
+[spune]
+nivel = "incident"

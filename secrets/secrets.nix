@@ -57,10 +57,6 @@ in
   # Format: CALDAV_USER=apple-id@example.com\nCALDAV_PASSWORD=xxxx-xxxx-xxxx-xxxx
   "kuzea-caldav-credentials.age".publicKeys = clawKeys;
 
-  # GitHub fine-grained PAT (Contents+PR read/write on nixos-config only)
-  # Generate: github.com/settings/personal-access-tokens
-  "kuzea-github-token.age".publicKeys = clawKeys;
-
   # Todoist API token for todoist-natural-language skill (PR #295)
   "kuzea-todoist-credentials.age".publicKeys = clawKeys;
 
@@ -129,7 +125,7 @@ in
   # decrypts it at switch time. Until the file exists, do not rebuild rpi5.
   "sancta-selfbackup-push-ssh-key.age".publicKeys = users ++ [ rpi5 ];
 
-  # SSH private key for the soul-mirror PULL (rpi5 → choir:22, ACL-permitted).
+  # SSH private key for the soul-mirror PULL (rpi5 → choir:2222 over the tailnet).
   # rpi5 dials choir and pulls the choir-local encrypted vault via read-only
   # rrsync; only rpi5 needs to decrypt this (it holds the private half). The
   # matching PUBLIC half is authorized on choir via
@@ -207,6 +203,9 @@ in
   # sancta-membrane.service through systemd LoadCredential; the Claude worker
   # cannot read the unit-private credential directory.
   "sancta-membrane-auth.age".publicKeys = [ sancta-choir rpi5 ];
+
+  # Enable with services.sancta-soc-page.githubTokenSecret on choir.
+  "sancta-soc-page-gh-token.age".publicKeys = [ sancta-choir ];
 
   # ── Hermes Agent combined env file (hermes-claw) ─────────────────────
   # KEY=VALUE format for the upstream NixOS module's environmentFiles.

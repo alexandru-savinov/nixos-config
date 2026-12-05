@@ -1,0 +1,12 @@
+[contract]
+nume = "soc-bans-health"
+ce = "Security: ban evaluator health"
+driver = "operational"
+verifica = "age"
+tinta = "/var/lib/soc-vigil-alarms/bans-health-clean"
+picat_dupa = 2
+prag = "20m"
+page = true
+
+[spune]
+nivel = "incident"

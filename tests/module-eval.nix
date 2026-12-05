@@ -90,9 +90,149 @@ let
     else
       builtins.throw "FAIL: ${name} — expected assertion failure but evaluation succeeded";
 
+  socPageTestSecret = "sancta-soc-page-test-credential";
+  socPageChoirWithSecret = name: self.nixosConfigurations.sancta-choir.extendModules {
+    modules = [{ services.sancta-soc-page.githubTokenSecret = nixpkgs.lib.mkForce name; }];
+  };
+  socPageChoirWithTestSecret = socPageChoirWithSecret socPageTestSecret;
+
+  # The SOC page's daily rebuild. Shape only: tests/sancta-soc-page.nix
+  # drives the wrapper's promotion rule in both directions.
+  checkSocPageChoirWiring = host:
+    let
+      inherit (nixpkgs) lib;
+      inherit (host) pkgs;
+      choir = host.config;
+      tokenEnabled = choir.services.sancta-soc-page.githubTokenSecret != null;
+      svc = choir.systemd.services.sancta-soc-page;
+      timer = choir.systemd.timers.sancta-soc-page;
+      soulRoot = toString choir.services.sancta-soul-volume.mountPoint;
+      indexRoot = "${soulRoot}/index";
+      galleryDir = "${indexRoot}/gallery";
+      env = svc.serviceConfig.Environment or [ ];
+      execStart = toString (svc.serviceConfig.ExecStart or "");
+      rw = svc.serviceConfig.ReadWritePaths or [ ];
+      families = svc.serviceConfig.RestrictAddressFamilies or [ ];
+      pathHas = pname: nixpkgs.lib.any (p: (p.pname or "") == pname) (svc.path or [ ]);
+      dirs = lib.splitString ":" (svc.environment.PATH or "");
+      credentialGh = lib.findFirst
+        (p: (p.meta.mainProgram or "") == "gh" && lib.hasInfix "sancta-soc-page-gh.sh" (p.text or ""))
+        null
+        (svc.path or [ ]);
+      profileProbes = lib.findFirst (p: (p.name or "") == "sancta-soc-page-probes") null (svc.path or [ ]);
+      credentialDirs = lib.splitString ":" (lib.makeBinPath [
+        credentialGh
+        pkgs.nodejs
+        choir.systemd.package
+        pkgs.iproute2
+        choir.services.tailscale.package
+        pkgs.util-linux
+        pkgs.jq
+        pkgs.coreutils
+        pkgs.git
+        pkgs.findutils
+        pkgs.gnugrep
+        pkgs.gnused
+        profileProbes
+      ]);
+      checks = {
+        # Every input is on the soul volume: skipped, not red, without it.
+        hasMountCondition = (svc.unitConfig.ConditionPathIsMountPoint or null) == soulRoot;
+        hasMountRequires = builtins.elem "sancta-soul-mount.service" (svc.requires or [ ]);
+        hasMountAfter = builtins.elem "sancta-soul-mount.service" (svc.after or [ ]);
+        alertsOnFailure = (svc.onFailure or [ ]) == [ "sancta-soul-mirror-alert@%N.service" ];
+        runsAsSancta = (svc.serviceConfig.User or "") == "sancta";
+        isOneshot = (svc.serviceConfig.Type or "") == "oneshot";
+
+        # The store-backed wrapper, so unit-script-refs sees it and
+        # tests/sancta-soc-page.nix drives exactly this string.
+        execIsStoreWrapper =
+          nixpkgs.lib.hasPrefix builtins.storeDir execStart
+          && nixpkgs.lib.hasSuffix "sancta-soc-page.sh" execStart;
+
+        # Promotes into the directory the gallery SERVES, not a copy of it.
+        outIsServedGallery =
+          builtins.elem "SANCTA_SOC_OUT_DIR=${galleryDir}" env
+          && toString choir.services.sancta-gallery.galleryDir == galleryDir;
+        indexInEnv = builtins.elem "SANCTA_SOC_INDEX=${indexRoot}" env;
+        # Legacy gh finds its auth under the service user's HOME.
+        homeInEnv =
+          if tokenEnabled then
+            builtins.filter (v: lib.hasPrefix "HOME=" v || lib.hasPrefix "GH_CONFIG_DIR=" v) env == [
+              "HOME=/run/sancta-soc-page"
+              "GH_CONFIG_DIR=/run/sancta-soc-page"
+            ]
+            && (svc.serviceConfig.RuntimeDirectory or "") == "sancta-soc-page::ro"
+            && (svc.serviceConfig.RuntimeDirectoryMode or "") == "0700"
+            && lib.all (home: builtins.elem "-${home}/.config/gh" (svc.serviceConfig.InaccessiblePaths or [ ])) [
+              (builtins.dirOf soulRoot)
+              choir.users.users.${svc.serviceConfig.User}.home
+            ]
+          else
+            builtins.elem "HOME=${builtins.dirOf soulRoot}" env;
+
+        # Writable: the gallery (stage + rename) and the history file, and
+        # nothing wider. The soul root or index/ itself must never appear.
+        writableExact = rw == [ galleryDir "-${indexRoot}/soc-history.jsonl" ];
+        strictSystem = (svc.serviceConfig.ProtectSystem or null) == "strict";
+
+        # gh needs INET; `ss` needs NETLINK. Without NETLINK the listener
+        # panel reads "unread" and the unit still exits 0.
+        hasNetwork = builtins.elem "AF_INET" families && builtins.elem "AF_INET6" families;
+        hasNetlink = builtins.elem "AF_NETLINK" families;
+
+        # Credential PATH admits only the pinned packages and probe directory.
+        pathHasTools =
+          if tokenEnabled then
+            credentialGh != null && profileProbes != null
+            && builtins.head dirs == "${credentialGh}/bin"
+            && lib.sort builtins.lessThan dirs == lib.sort builtins.lessThan credentialDirs
+          else
+            pathHas "nodejs" && pathHas "gh" && pathHas "iproute2" && pathHas "jq" && pathHas "util-linux";
+        # The installed-tools probe in soc.mjs reads $PATH. The profile entries
+        # follow the pinned tools. Credential mode exposes only the probe links.
+        # Check the rendered PATH because NixOS appends defaults to `path`.
+        systemProfileAfterPinned =
+          if tokenEnabled then
+            profileProbes != null && lib.last dirs == "${profileProbes}/bin"
+            && lib.hasInfix "for tool in lynis aide nmap; do" (profileProbes.buildCommand or "")
+            && lib.hasInfix ''ln -s "/run/current-system/sw/bin/$tool" "$out/bin/$tool"'' (profileProbes.buildCommand or "")
+          else
+            let
+              # Index of the first entry matching pred, or null.
+              at =
+                pred:
+                let
+                  m = nixpkgs.lib.findFirst (x: pred x.v) null (nixpkgs.lib.imap0 (i: v: { inherit i v; }) dirs);
+                in
+                if m == null then null else m.i;
+              sys = at (d: d == "/run/current-system/sw/bin");
+              node = at (d: nixpkgs.lib.hasInfix "-nodejs-" d && nixpkgs.lib.hasSuffix "/bin" d);
+              gh = at (d: nixpkgs.lib.hasInfix "-gh-" d && nixpkgs.lib.hasSuffix "/bin" d);
+            in
+            sys != null && node != null && gh != null && node < sys && gh < sys;
+
+        dailyCatchUp =
+          (timer.timerConfig.Persistent or false) == true
+          && (timer.timerConfig.RandomizedDelaySec or null) != null
+          && builtins.elem "timers.target" (timer.wantedBy or [ ]);
+
+        statuslineSurfaced = builtins.elem "sancta-soc-page.service" choir.services.sancta-statusline-refresh.units;
+      };
+      failed = builtins.attrNames (nixpkgs.lib.filterAttrs (_: v: !v) checks);
+    in
+    if failed == [ ] then
+      true
+    else
+      builtins.throw "FAIL: sancta-choir soc-page wiring — failed checks: ${builtins.toJSON failed}";
+
   # ── Test definitions ──────────────────────────────────────────────
 
   tests = {
+    unifi-syslog = import ./unifi-syslog-module.nix {
+      inherit self;
+      lib = nixpkgs.lib;
+    };
     vigil-module = import ./vigil-module.nix {
       inherit evalConfig shouldFail self;
       lib = nixpkgs.lib;
@@ -664,7 +804,15 @@ let
             # audit-rules-nixos.service joined on 2026-11-02: auditd can be
             # active with no rules loaded, and only this oneshot's failed
             # state says so.
-            && (svc.environment.SANCTA_STATUSLINE_UNITS or "") == "sancta-gallery.service sancta-doctrine-guard.service sancta-soul-mirror.timer sancta-wq-tick.service sancta-archive-deadman.service sancta-absent-guard.service auditd.service crowdsec.service audit-rules-nixos.service";
+            # vulnix.service joined on 2026-11-10: a failed nightly scan keeps
+            # the previous report, so only its failed state says the scanner
+            # stopped.
+            # soc-alarm-audit / soc-alarm-bans joined on 2026-11-10: the
+            # oneshots behind vigil's soc-audit / soc-bans contracts.
+            # sancta-soc-page.service joined on 2026-11-10: the SOC page's
+            # daily rebuild. A red rebuild must reach the bar, not only the
+            # journal, or the gallery serves a stale reading in silence.
+            && (svc.environment.SANCTA_STATUSLINE_UNITS or "") == "sancta-gallery.service sancta-doctrine-guard.service sancta-soul-mirror.timer sancta-wq-tick.service sancta-archive-deadman.service sancta-absent-guard.service auditd.service crowdsec.service audit-rules-nixos.service vulnix.service soc-alarm-audit.service soc-alarm-bans.service sancta-soc-page.service";
 
           # The units value has spaces, so the RENDERED unit must quote it:
           # unquoted, systemd keeps only the first unit (live on choir until
@@ -692,6 +840,132 @@ let
       if cfg.services.crowdsec.enable && !(cfg.systemd.services ? crowdsec-firewall-bouncer)
       then true
       else builtins.throw "FAIL: sancta-choir has a crowdsec-firewall-bouncer unit (or crowdsec is off); bans wait for a council-gated step";
+
+    # Disk-pressure policy on sancta-choir: generation-count GC (not nix.gc),
+    # min/max-free, weekly optimise, journald caps, auditd margin.
+    choir-disk-policy =
+      let
+        cfg = self.nixosConfigurations.sancta-choir.config;
+        svc = cfg.systemd.services.choir-store-gc;
+        gib = n: n * 1024 * 1024 * 1024;
+        checks = {
+          timerExists = cfg.systemd.timers ? choir-store-gc;
+          timerDaily0230 = (cfg.systemd.timers.choir-store-gc.timerConfig.OnCalendar or "") == "*-*-* 02:30:00";
+          deadmanCondition = (svc.unitConfig.ConditionPathExists or "") == "!/run/deploy-deadman-armed";
+          keepsTen = cfg.choirStoreGc.keepGenerations == 10;
+          scriptKeepsTen = nixpkgs.lib.hasInfix "export KEEP=10\n" cfg.choirStoreGc.scriptText;
+          scriptProtectsBooted = nixpkgs.lib.hasInfix "/run/booted-system" cfg.choirStoreGc.scriptText
+            && nixpkgs.lib.hasInfix "--delete-generations $del" cfg.choirStoreGc.scriptText
+            && !(nixpkgs.lib.hasInfix "+$KEEP" cfg.choirStoreGc.scriptText);
+          execIsGcScript = nixpkgs.lib.hasSuffix "-choir-store-gc" (toString svc.serviceConfig.ExecStart);
+          scriptCollects = nixpkgs.lib.hasInfix "\n$NIX_GC\n" cfg.choirStoreGc.scriptText;
+          gcAutomaticOff = cfg.nix.gc.automatic == false;
+          minFree = cfg.nix.settings.min-free == gib 5;
+          maxFree = cfg.nix.settings.max-free == gib 15;
+          optimiseOn = cfg.nix.optimise.automatic == true;
+          journaldMax = nixpkgs.lib.hasInfix "SystemMaxUse=2G" cfg.services.journald.extraConfig;
+          journaldFree = nixpkgs.lib.hasInfix "SystemKeepFree=4G" cfg.services.journald.extraConfig;
+          auditSpaceLeft = cfg.security.auditd.settings.space_left == 4096;
+          auditSpaceLeftAction = cfg.security.auditd.settings.space_left_action == "syslog";
+          auditAdminSuspend = cfg.security.auditd.settings.admin_space_left_action == "suspend";
+        };
+        failed = builtins.attrNames (nixpkgs.lib.filterAttrs (_: v: !v) checks);
+      in
+      if failed == [ ] then true
+      else builtins.throw "FAIL: sancta-choir disk policy — failed checks: ${builtins.toJSON failed}";
+
+    # /tmp policy on sancta-choir: the session-aware reaper ships in dry-run
+    # mode, runs on its own timer, and /tmp/claude-* is exempt from file aging.
+    choir-tmp-reaper =
+      let
+        cfg = self.nixosConfigurations.sancta-choir.config;
+        checks = {
+          timerExists = cfg.systemd.timers ? choir-tmp-session-reaper;
+          timerDaily0145 = (cfg.systemd.timers.choir-tmp-session-reaper.timerConfig.OnCalendar or "") == "*-*-* 01:45:00";
+          dryRunDefault = cfg.choirTmpReaper.dryRun == true;
+          excludesSession = cfg.choirTmpReaper.excludeSessions == [ "666bcb25" ];
+          excludePassed = nixpkgs.lib.hasInfix "export EXCLUDE_SESSIONS=666bcb25\n" cfg.choirTmpReaper.scriptText;
+          noRmRf = !(nixpkgs.lib.hasInfix "rm -rf" cfg.choirTmpReaper.scriptText);
+          deletesWithFind = nixpkgs.lib.hasInfix "-xdev -delete" cfg.choirTmpReaper.scriptText;
+          scriptDry = nixpkgs.lib.hasInfix "export DRY_RUN=1\n" cfg.choirTmpReaper.scriptText;
+          noRootDelete = nixpkgs.lib.hasInfix "setpriv --reuid" cfg.choirTmpReaper.scriptText;
+          # While dry-run, stock /tmp aging stays in force for claude trees;
+          # the exemption comes only with an armed reaper.
+          # The script resolves homes and groups with getent; it is glibc's own
+          # `getent` output, not part of glibc.bin (the first live dry-run
+          # logged "getent: command not found" and could never reap).
+          getentOnPath = nixpkgs.lib.hasInfix (builtins.unsafeDiscardStringContext "${self.nixosConfigurations.sancta-choir.pkgs.getent}/bin") (builtins.unsafeDiscardStringContext cfg.choirTmpReaper.scriptText);
+          agingExemptOnlyWhenArmed = !(builtins.elem "x /tmp/claude-*" cfg.systemd.tmpfiles.rules)
+            && builtins.elem "x /tmp/claude-*"
+            (self.nixosConfigurations.sancta-choir.extendModules {
+              modules = [{ choirTmpReaper.dryRun = false; }];
+            }).config.systemd.tmpfiles.rules;
+        };
+        failed = builtins.attrNames (nixpkgs.lib.filterAttrs (_: v: !v) checks);
+      in
+      if failed == [ ] then true
+      else builtins.throw "FAIL: sancta-choir tmp reaper — failed checks: ${builtins.toJSON failed}";
+
+    # vulnix nightly (modules/services/vulnix-nightly.nix, SOC layer 2). The
+    # SOC page asks `systemctl is-active vulnix.timer`, so the unit names are
+    # a contract; the report must stay group-only (sancta reads it through
+    # the vulnix group, nobody else can); and the scan runs under a hard
+    # memory cap and a dedicated non-root user.
+    vulnix-nightly-choir-shape =
+      let
+        cfg = self.nixosConfigurations.sancta-choir.config;
+        svc = cfg.systemd.services.vulnix or { };
+        sc = svc.serviceConfig or { };
+        timer = cfg.systemd.timers.vulnix or { };
+        tc = timer.timerConfig or { };
+        checks = {
+          timerExists = cfg.systemd.timers ? vulnix;
+          timerWanted = builtins.elem "timers.target" (timer.wantedBy or [ ]);
+          timerPersistent = (tc.Persistent or false) == true;
+          oneshot = (sc.Type or null) == "oneshot";
+          dedicatedUser = (sc.User or null) == "vulnix" && (sc.DynamicUser or false) == false;
+          stateDir = (sc.StateDirectory or null) == "vulnix" && (sc.StateDirectoryMode or null) == "0750";
+          umask = (sc.UMask or null) == "0027";
+          strict = (sc.ProtectSystem or null) == "strict" && (sc.ProtectHome or false) == true;
+          noNewPrivs = (sc.NoNewPrivileges or false) == true;
+          memoryCapped = (sc.MemoryMax or null) != null;
+          sanctaReads = builtins.elem "vulnix" (cfg.users.users.sancta.extraGroups or [ ]);
+        };
+        failed = builtins.attrNames (nixpkgs.lib.filterAttrs (_: ok: !ok) checks);
+      in
+      if failed == [ ] then
+        true
+      else
+        builtins.throw "FAIL: sancta-choir vulnix nightly shape — failed checks: ${builtins.toJSON failed}";
+
+    # The kernel audit queue must not drop records under bursts: no rate
+    # limit, and a backlog large enough for build/deploy bursts.
+    soc-in-a-box-audit-limits =
+      let
+        a = self.nixosConfigurations.sancta-choir.config.security.audit;
+      in
+      if a.rateLimit == 0 && a.backlogLimit >= 32768 && a.failureMode == "printk"
+      then true
+      else builtins.throw "FAIL: sancta-choir audit limits: rateLimit=${toString a.rateLimit} backlogLimit=${toString a.backlogLimit} failureMode=${a.failureMode}";
+    # root-exec uses one definition of a login session: auid is set. A uid
+    # floor on auid would quietly narrow which logins the rule records.
+    soc-in-a-box-root-exec-login-filter =
+      let
+        rules = self.nixosConfigurations.sancta-choir.config.security.audit.rules;
+        rootExec = builtins.filter (nixpkgs.lib.hasInfix "-k root-exec") rules;
+        ok = r: nixpkgs.lib.hasInfix "-F auid!=unset" r && !(nixpkgs.lib.hasInfix "-F auid>" r) && !(nixpkgs.lib.hasInfix "-F auid<" r);
+      in
+      if builtins.length rootExec == 2 && builtins.all ok rootExec
+      then true
+      else builtins.throw "FAIL: sancta-choir root-exec audit rules must filter on auid!=unset only: ${builtins.toJSON rootExec}";
+
+    # sancta-choir records its flake revision, so a deployed generation can be
+    # traced to a commit (nixos-version --configuration-revision, GC log).
+    sancta-choir-configuration-revision =
+      let rev = self.nixosConfigurations.sancta-choir.config.system.configurationRevision;
+      in
+      if rev != null && rev == (self.rev or self.dirtyRev or null) then true
+      else builtins.throw "FAIL: sancta-choir configurationRevision is ${builtins.toJSON rev}";
 
     # An empty `units` list makes a host with dead services render identically
     # to a healthy one: the bar's "down" field can never populate. That is the
@@ -1186,6 +1460,234 @@ let
       else
         builtins.throw "FAIL: sancta-choir doctrine-guard vigil stamp — failed checks: ${builtins.toJSON failed}";
 
+    # The two SOC alarms (modules/services/soc-vigil-alarms.nix) hold only as
+    # RELATIONS: contract tinta == module stamp path, the evaluator's argv ==
+    # the facts it filters on (soc-in-a-box's
+    # neverBan), and the absences (no OnFailure, no cmd grant, no pre-made
+    # stamp). Each can break while every unit still evaluates and vigil still
+    # reports something, so each is pinned here. The rules themselves are
+    # exercised by tests/test_soc_vigil_alarms.py (flake check soc-vigil-alarms).
+    soc-vigil-alarms-choir =
+      let
+        choir = self.nixosConfigurations.sancta-choir.config;
+        lib = nixpkgs.lib;
+        alarms = choir.services.soc-vigil-alarms;
+        schema = import ../modules/services/vigil-schema.nix { inherit lib; };
+        audit = schema.parse ../hosts/sancta-choir/vigil-contracts/soc-audit.toml;
+        bans = schema.parse ../hosts/sancta-choir/vigil-contracts/soc-bans.toml;
+        bansHealth = schema.parse ../hosts/sancta-choir/vigil-contracts/soc-bans-health.toml;
+        watchdog = choir.systemd.services.soc-audit-watchdog;
+        watchdogTimer = choir.systemd.timers.soc-audit-watchdog;
+        auditTimer = choir.systemd.timers.soc-alarm-audit.timerConfig;
+        auditBootGrace = seconds auditTimer.OnBootSec + seconds auditTimer.AccuracySec
+          + seconds aSvc.serviceConfig.TimeoutStartSec;
+        publicContracts = lib.concatMap
+          (dir: map (name: schema.parse (dir + "/${name}"))
+            (lib.filter (lib.hasSuffix ".toml") (builtins.attrNames (builtins.readDir dir))))
+          (lib.filter builtins.isPath choir.services.vigil.contractsDirs);
+        contracts = lib.listToAttrs (map (c: lib.nameValuePair c.nume c) publicContracts);
+        reportOnly = lib.filterAttrs (_: c: (c.page or true) == false) contracts;
+        watchdogContract = name: stamp:
+          let c = contracts.${name};
+          in c.verifica == "age" && c.tinta == "/var/lib/${watchdog.serviceConfig.StateDirectory}/${stamp}"
+            && c.nivel == "incident" && c.page && c.picat_dupa == 1 && c.prag == "15m";
+        # Every report-only contract needs an explicit evaluator-to-pager
+        # mapping. Adding another suppressed row must extend this wiring.
+        pagingHealth = {
+          soc-audit = audit.tinta == alarms.auditStampPath
+            && lib.hasSuffix " audit-stamp" aSvc.serviceConfig.ExecStopPost
+            && lib.hasSuffix " audit-watchdog --boot-grace-seconds ${toString auditBootGrace}" watchdog.serviceConfig.ExecStart
+            && watchdogContract "soc-audit-deadman" "audit-deadman-clean"
+            && builtins.elem "timers.target" watchdogTimer.wantedBy
+            && !(watchdogTimer.timerConfig ? Unit)
+            && watchdogTimer.timerConfig.OnUnitActiveSec == "5min"
+            && watchdog.requires == [ ] && watchdog.wants == [ ]
+            && watchdog.bindsTo == [ ] && watchdog.partOf == [ ];
+        };
+        aSvc = choir.systemd.services.soc-alarm-audit;
+        bSvc = choir.systemd.services.soc-alarm-bans;
+        argv = svc: svc.serviceConfig.ExecStart;
+        chattr = builtins.unsafeDiscardStringContext "${self.nixosConfigurations.sancta-choir.pkgs.e2fsprogs}/bin/chattr";
+        envOf = svc: svc.serviceConfig.Environment or [ ];
+        whitelist = (builtins.head choir.services.crowdsec.localConfig.parsers.s02Enrich).whitelist.cidr;
+        ignoreIP = choir.services.fail2ban.ignoreIP;
+        shape = c: path: c.verifica == "age" && c.tinta == path && c.nivel == "incident"
+          && c.picat_dupa == 2 && c.prag == "20m";
+        stampWired = svc: path: stampScript:
+          lib.hasSuffix stampScript (svc.serviceConfig.ExecStopPost or "")
+          && builtins.elem "SANCTA_DOCTRINE_STAMP=${path}" (envOf svc)
+          && lib.hasPrefix "/var/lib/${svc.serviceConfig.StateDirectory or "<none>"}/" path
+          && (svc.serviceConfig.StateDirectoryMode or null) == "0755"
+          && (svc.serviceConfig.UMask or null) == "0077";
+        names = builtins.fromJSON choir.systemd.services.vigil.environment.VIGIL_PUBLIC_NAMES;
+        # "5min" / "2m" / "30s" -> seconds.
+        seconds = str:
+          let parts = builtins.match "([0-9]+) ?(min|m|s)" str;
+          in lib.toInt (builtins.elemAt parts 0) * (if builtins.elemAt parts 1 == "s" then 1 else 60);
+        startBound = timerName: svc:
+          let t = choir.systemd.timers.${timerName}.timerConfig;
+          in lib.max (seconds t.OnUnitActiveSec) (seconds svc.serviceConfig.TimeoutStartSec)
+            + seconds t.AccuracySec;
+        units = choir.services.sancta-statusline-refresh.units;
+
+        checks = {
+          enabled = alarms.enable;
+          auditContract = shape audit alarms.auditStampPath;
+          bansContract = shape bans alarms.bansStampPath;
+          publicNames = builtins.elem "soc-audit" names && builtins.elem "soc-bans" names
+            && builtins.elem "soc-bans-health" names
+            && builtins.elem "disk-root" names;
+          # Paging: the option is the declared intent, the contract carries it.
+          # Initial report-only rollout: audit off, bans on; the audit tile
+          # carries a static coverage label.
+          pagingPinned = (audit.page or true) == alarms.paging.audit
+            && (bans.page or true) == alarms.paging.bans
+            && alarms.paging.audit == false && alarms.paging.bans == true;
+          auditLabel = (audit.label or "") == "coverage: partial; quiet = unverified" && !(bans ? label);
+          auditStamp = stampWired aSvc alarms.auditStampPath " audit-stamp";
+          reportOnlyHealthPages = choir.systemd.services.vigil.environment.VIGIL_SAY == "1"
+            && lib.all (name: pagingHealth.${name} or false) (builtins.attrNames reportOnly);
+          coverageAndRetentionPage =
+            watchdogContract "soc-audit-coverage-gap" "audit-gap-clean"
+            && watchdogContract "soc-audit-retention" "audit-retention-clean";
+          watchdogBeforeVigil = builtins.elem "vigil.service" watchdog.wantedBy
+            && builtins.elem "vigil.service" watchdog.before;
+          auditRetention = with choir.security.auditd.settings;
+            max_log_file == 64 && num_logs == 8 && max_log_file_action == "ROTATE"
+            && space_left == 4096 && space_left_action == "syslog" && admin_space_left_action == "suspend";
+          bansStamp = stampWired bSvc alarms.bansStampPath "soc-bans-stamp.sh"
+            && builtins.elem "SOC_HEALTH_STAMP=${alarms.bansHealthStampPath}" (envOf bSvc);
+          bansHealthContract = shape bansHealth alarms.bansHealthStampPath && bansHealth.page
+            && lib.hasPrefix "/var/lib/${bSvc.serviceConfig.StateDirectory}/" alarms.bansHealthStampPath;
+
+          # No audit exemption for any key read: the council options, flags
+          # and secrets-path environment are gone.
+          noCouncilExemption = !(alarms ? councilKey)
+            && !(lib.hasInfix "--council" (argv aSvc))
+            && !(lib.any (e: lib.hasPrefix "SOC_SECRETS_" e) (envOf aSvc));
+
+          # Trail health expects exactly the watches soc-in-a-box declares.
+          expectedWatches =
+            lib.hasInfix "--expect-watch ${choir.age.secretsMountPoint}:rwa:agenix-secrets" (argv aSvc)
+            && lib.hasInfix "--expect-watch /etc/sudoers:wa:sudoers" (argv aSvc)
+            && lib.hasInfix "--auditctl " (argv aSvc);
+
+          # Free-space floors for the audit log filesystem, from options.
+          auditDiskFloors = alarms.auditDisk.warnGiB == 10 && alarms.auditDisk.failGiB == 5
+            && alarms.auditDisk.inodeFailPercent == 5
+            && lib.hasInfix "--disk-warn-bytes 10737418240 --disk-fail-bytes 5368709120 --inode-fail-percent 5" (argv aSvc);
+
+          # A quiet window counts only while the trail is live: both the
+          # daemon and the rules unit must be required active by the script.
+          trailLivenessGate =
+            lib.hasInfix "--require-active auditd.service --require-active audit-rules-nixos.service" (argv aSvc)
+            && lib.hasInfix "/bin/systemctl " (argv aSvc);
+
+          # Home = the exact neverBan list both engines exempt.
+          neverBanIsBothEngines =
+            lib.hasInfix "--cidrs ${lib.concatStringsSep "," ignoreIP}" (argv bSvc)
+            && lib.all (cidr: builtins.elem cidr ignoreIP) whitelist
+            && lib.all (cidr: builtins.elem cidr whitelist) ignoreIP
+            && builtins.elem "100.64.0.0/10" whitelist;
+
+          # A stamp is freshened only by a clean run's ExecStopPost and nothing
+          # invalidates it before a run, so a hung or failing writer is bounded by
+          # age alone. Allow for a full run and the longest interval between
+          # two starts, including the timer's accuracy window.
+          stampAgeBound = lib.all
+            (u: startBound u.timer u.svc + seconds u.svc.serviceConfig.TimeoutStartSec < seconds u.contract.prag)
+            [
+              { timer = "soc-alarm-audit"; svc = aSvc; contract = audit; }
+              { timer = "soc-alarm-bans"; svc = bSvc; contract = bans; }
+              { timer = "soc-alarm-bans"; svc = bSvc; contract = bansHealth; }
+            ];
+
+          # One failed run between two good ones is normal (picat_dupa = 2 absorbs
+          # it), so the coverage-gap limit must exceed two start intervals,
+          # including when a timeout overruns the scheduled tick.
+          maxGapAboveTwoPeriods =
+            let m = builtins.match ".*--max-gap ([0-9]+).*" (argv aSvc);
+            in m != null
+              && lib.toInt (builtins.head m) > 2 * startBound "soc-alarm-audit" aSvc;
+
+          # Both run every 5 minutes from timers.target, as root oneshots.
+          timers = lib.all
+            (n: (choir.systemd.timers.${n}.timerConfig.OnUnitActiveSec or null) == "5min"
+              && builtins.elem "timers.target" choir.systemd.timers.${n}.wantedBy)
+            [ "soc-alarm-audit" "soc-alarm-bans" ];
+          oneshotRoot = lib.all (svc: svc.serviceConfig.Type == "oneshot" && !(svc.serviceConfig ? User)) [ aSvc bSvc ];
+          # MemoryDenyWriteExecute is off ONLY for the bans unit (cscli's
+          # WebAssembly compiler needs executable memory); the audit unit keeps it.
+          mdweScoped = aSvc.serviceConfig.MemoryDenyWriteExecute == true
+            && bSvc.serviceConfig.MemoryDenyWriteExecute == false;
+
+          # The audit evaluator needs no network. The ban
+          # evaluator only loopback (LAPI) and one read capability.
+          auditSandbox = (aSvc.serviceConfig.PrivateNetwork or false)
+            && lib.hasInfix "--chattr ${chattr}" (argv aSvc)
+            && aSvc.serviceConfig.CapabilityBoundingSet == [ "CAP_AUDIT_CONTROL" "CAP_DAC_OVERRIDE" "CAP_LINUX_IMMUTABLE" ]
+            && aSvc.serviceConfig.ProtectSystem == "strict";
+          bansSandbox = bSvc.serviceConfig.IPAddressDeny == "any"
+            && bSvc.serviceConfig.IPAddressAllow == "localhost"
+            && bSvc.serviceConfig.CapabilityBoundingSet == [ "CAP_DAC_READ_SEARCH" ]
+            && bSvc.serviceConfig.ProtectSystem == "strict"
+            && builtins.elem "USER=${choir.services.crowdsec.user}" (envOf bSvc);
+
+          # Zero other notifications: vigil is the only voice.
+          noOnFailure = (aSvc.onFailure or [ ]) == [ ] && (bSvc.onFailure or [ ]) == [ ]
+            && !(aSvc.unitConfig ? OnFailure) && !(bSvc.unitConfig ? OnFailure);
+          noCommandGrant = choir.services.vigil.cmdAllow == [ ];
+          noFabricatedStamp = builtins.all
+            (rule: !(lib.hasInfix "soc-vigil-alarms" rule))
+            (choir.systemd.tmpfiles.rules or [ ]);
+          onStatusBar = builtins.elem "soc-alarm-audit.service" units
+            && builtins.elem "soc-alarm-bans.service" units;
+        };
+
+        failed = builtins.attrNames (lib.filterAttrs (_: v: !v) checks);
+      in
+      if failed == [ ] then
+        true
+      else
+        builtins.throw "FAIL: sancta-choir soc-vigil-alarms wiring — failed checks: ${builtins.toJSON failed}";
+
+    # Negative arm: without soc-in-a-box's engines the alarms refuse to
+    # evaluate, by THEIR assertion (not by some unrelated eval error, which a
+    # bare shouldFail could not tell apart). Positive arm: choir, above.
+    # namedAccounts must name declared users: a typo fails at eval, not as a
+    # permanently erroring audit evaluator on the host.
+    soc-vigil-alarms-named-accounts-declared =
+      let
+        cfg = evalConfig {
+          modules = [
+            ../modules/services/soc-vigil-alarms.nix
+            { services.soc-vigil-alarms = { enable = true; namedAccounts = [ "no-such-user" ]; }; }
+          ];
+        };
+        prefix = "services.soc-vigil-alarms.namedAccounts: every name must be a declared user";
+        fires = nixpkgs.lib.any (a: !a.assertion && nixpkgs.lib.hasPrefix prefix a.message) cfg.assertions;
+        heldOnChoir = nixpkgs.lib.any (a: a.assertion && nixpkgs.lib.hasPrefix prefix a.message)
+          self.nixosConfigurations.sancta-choir.config.assertions;
+      in
+      if fires && heldOnChoir then true
+      else builtins.throw "FAIL: soc-vigil-alarms namedAccounts assertion (fires=${toString fires}, heldOnChoir=${toString heldOnChoir})";
+
+    soc-vigil-alarms-requires-soc-in-a-box =
+      let
+        cfg = evalConfig {
+          modules = [
+            ../modules/services/soc-vigil-alarms.nix
+            { services.soc-vigil-alarms.enable = true; }
+          ];
+        };
+        prefix = "services.soc-vigil-alarms evaluates soc-in-a-box's engines";
+        fires = nixpkgs.lib.any (a: !a.assertion && nixpkgs.lib.hasPrefix prefix a.message) cfg.assertions;
+        heldOnChoir = nixpkgs.lib.any (a: a.assertion && nixpkgs.lib.hasPrefix prefix a.message)
+          self.nixosConfigurations.sancta-choir.config.assertions;
+      in
+      if fires && heldOnChoir then true
+      else builtins.throw "FAIL: soc-vigil-alarms soc-in-a-box assertion (fires=${toString fires}, heldOnChoir=${toString heldOnChoir})";
+
     # Negative arm 1 — the length check the mirror's own assertion cannot make.
     # services.sancta-soul-mirror asserts only that every entry LOOKS like a key
     # (`builtins.all` over a prefix test), which passes on a one-entry list and
@@ -1665,6 +2167,203 @@ let
       else
         builtins.throw "FAIL: sancta-choir absent-guard wiring — failed checks: ${builtins.toJSON failed}";
 
+    # ── Host GitHub credential ───────────────────────────────────
+    host-github-credential =
+      let
+        inherit (nixpkgs) lib;
+        user = "github-test";
+        group = "github-test-group";
+        secretName = "github-test-pat";
+        file = "/var/lib/github-test/ciphertext.age";
+        runtimePath = "/var/lib/github-test/runtime-pat";
+        etcPath = "host-github-credential/${user}/gh";
+        existingInclude = pkgs.writeText "existing.gitconfig" ''
+          [core]
+            autocrlf = false
+        '';
+        fixture = modules: evalConfig {
+          modules = [
+            self.inputs.agenix.nixosModules.default
+            self.inputs.home-manager.nixosModules.home-manager
+            ../modules/services/host-github-credential.nix
+            {
+              users.groups.${group} = { };
+              users.users.${user} = { inherit group; isNormalUser = true; };
+              home-manager.useGlobalPkgs = true;
+              home-manager.users.${user} = {
+                home.stateVersion = "25.11";
+                programs.git = {
+                  enable = true;
+                  settings.user.name = "Test Account";
+                  includes = [{ path = existingInclude; }];
+                };
+              };
+              services.host-github-credential = { inherit user secretName file; };
+            }
+          ] ++ modules;
+        };
+        off = fixture [ ];
+        on = fixture [{
+          services.host-github-credential.enable = true;
+          age.identityPaths = [ "/var/lib/github-test/host-key" ];
+          age.secrets.${secretName}.path = runtimePath;
+        }];
+        secret = on.age.secrets.${secretName};
+        hm = on.home-manager.users.${user};
+        offHome = off.home-manager.users.${user};
+        inherit (on.services.host-github-credential) launcherPath;
+        launcher = lib.findFirst (p: (p.meta.mainProgram or "") == "gh") null hm.home.packages;
+        include = (lib.last hm.programs.git.includes).path;
+        gitConfig = hm.xdg.configFile."git/config".text;
+        gitINI = lib.generators.toGitINI;
+        checks = {
+          disabledIsInert = !off.services.host-github-credential.enable
+            && off.services.host-github-credential.launcherPath == null
+            && off.age.secrets == { }
+            && !(builtins.hasAttr etcPath off.environment.etc)
+            && builtins.length offHome.programs.git.includes == 1
+            && lib.all (p: (p.meta.mainProgram or "") != "gh") offHome.home.packages;
+          ageFilePermissions = secret.file == file && secret.owner == user
+            && secret.group == group && secret.mode == "0400";
+          launcherPinned = launcher != null && launcherPath == "/etc/${etcPath}"
+            && on.environment.etc.${etcPath}.source == lib.getExe launcher
+            && launcher.gh == lib.getExe launcher.managedGh
+            && launcher.credential == runtimePath;
+          onlyDeclaredHelper = gitConfig == lib.concatStringsSep "\n" [
+            (gitINI { user.name = "Test Account"; })
+            (gitINI { include.path = toString existingInclude; })
+            (gitINI { include.path = toString include; })
+          ] && include.text == ''
+            # ~/.gitconfig and repository-local config can add helpers after this reset.
+            [credential "https://github.com"]
+              helper =
+              helper = ${launcherPath} auth git-credential
+          '';
+          noTokenInGeneratedText = lib.all (s: !lib.hasInfix "GH_TOKEN" s) [
+            launcher.buildPhase
+            include.text
+            gitConfig
+          ] && !(on.environment.variables ? GH_TOKEN)
+          && lib.all
+            (unit: !lib.hasInfix "GH_TOKEN" (builtins.toJSON [
+              unit.environment
+              (unit.serviceConfig.Environment or [ ])
+              (unit.serviceConfig.EnvironmentFile or [ ])
+            ]))
+            (builtins.attrValues on.systemd.services);
+        };
+        failed = builtins.attrNames (lib.filterAttrs (_: v: !v) checks);
+      in
+      if failed == [ ] then forceEval on && forceEval off
+      else builtins.throw "FAIL: host GitHub credential — failed checks: ${builtins.toJSON failed}";
+
+    # ── sancta-soc-page ───────────────────────────────────────────
+    sancta-soc-page-choir-wiring = checkSocPageChoirWiring self.nixosConfigurations.sancta-choir;
+
+    sancta-soc-page-choir-wiring-with-credential = checkSocPageChoirWiring socPageChoirWithTestSecret;
+
+    sancta-soc-page-github-credential =
+      let
+        lib = nixpkgs.lib;
+        choir = self.nixosConfigurations.sancta-choir;
+        testSecret = socPageTestSecret;
+        off =
+          if choir.config.services.sancta-soc-page.githubTokenSecret == null then choir.config
+          else (socPageChoirWithSecret null).config;
+        on = socPageChoirWithTestSecret.config;
+        offSvc = off.systemd.services.sancta-soc-page;
+        onSvc = on.systemd.services.sancta-soc-page;
+        ageSecret = on.age.secrets.${testSecret};
+        ghShim = builtins.head onSvc.path;
+        offEnv = offSvc.serviceConfig.Environment;
+        onEnv = onSvc.serviceConfig.Environment;
+        onPath = lib.splitString ":" onSvc.environment.PATH;
+        unsetEnv = onSvc.serviceConfig.UnsetEnvironment;
+        checks = {
+          defaultOff = choir.options.services.sancta-soc-page.githubTokenSecret.default == null;
+          noDefaultCredential = !(offSvc.serviceConfig ? LoadCredential);
+          onlyOneSecretAdded = builtins.attrNames (builtins.removeAttrs on.age.secrets [ testSecret ])
+            == builtins.attrNames off.age.secrets && !(builtins.hasAttr testSecret off.age.secrets);
+          execStartUnchanged = offSvc.serviceConfig.ExecStart
+            == "${choir.pkgs.bash}/bin/bash ${../modules/services/sancta-soc-page.sh}"
+            && onSvc.serviceConfig.ExecStart == offSvc.serviceConfig.ExecStart;
+          rootOnlySecret = ageSecret.owner == "root" && ageSecret.mode == "0400"
+            && toString ageSecret.file == "${self}/secrets/${testSecret}.age";
+          loadedBySystemd = onSvc.serviceConfig.LoadCredential == "github-token:${ageSecret.path}";
+          noCoreOrSwap = onSvc.serviceConfig.LimitCORE == 0 && onSvc.serviceConfig.MemorySwapMax == 0
+            && !(offSvc.serviceConfig ? LimitCORE) && !(offSvc.serviceConfig ? MemorySwapMax);
+          hostStateReadable = !(onSvc.serviceConfig ? ProtectProc) && !(onSvc.serviceConfig ? ProcSubset);
+          wrapperOnUnitPath = ghShim.meta.mainProgram == "gh"
+            && builtins.head onPath == "${ghShim}/bin"
+            && builtins.elem "${choir.pkgs.gh}/bin" (lib.splitString ":" offSvc.environment.PATH)
+            && !lib.any (d: builtins.match ".*-gh-[0-9].*" d != null || lib.hasPrefix "/run/" d) onPath;
+          readsRuntimeCredential = lib.hasInfix
+            (builtins.unsafeDiscardStringContext "${../modules/services/sancta-soc-page-gh.sh} ${choir.pkgs.gh}/bin/gh /run/credentials/sancta-soc-page.service/github-token ")
+            ghShim.text;
+          noAmbientGhConfig = onSvc.serviceConfig.RuntimeDirectory == "sancta-soc-page::ro"
+            && onSvc.serviceConfig.RuntimeDirectoryMode == "0700"
+            && onEnv == (builtins.filter (v: !(lib.hasPrefix "HOME=" v)) offEnv) ++ [
+            "HOME=/run/sancta-soc-page"
+            "GH_CONFIG_DIR=/run/sancta-soc-page"
+          ]
+            && builtins.elem "-/var/lib/sancta/.config/gh" onSvc.serviceConfig.InaccessiblePaths;
+          noTokenInUnitEnvironment = !(onSvc.serviceConfig ? EnvironmentFile)
+            && lib.all (v: builtins.elem v unsetEnv && !(builtins.hasAttr v onSvc.environment)) [
+            "CREDENTIALS_DIRECTORY"
+            "GH_TOKEN"
+            "GITHUB_TOKEN"
+            "GH_ENTERPRISE_TOKEN"
+            "GITHUB_ENTERPRISE_TOKEN"
+          ];
+        };
+        failed = builtins.attrNames (lib.filterAttrs (_: v: !v) checks);
+      in
+      if failed == [ ] then
+        true
+      else
+        builtins.throw "FAIL: sancta-choir soc-page GitHub credential — failed checks: ${builtins.toJSON failed}";
+
+    sancta-soc-page-null-without-agenix = shouldEval "soc-page enabled without agenix" {
+      modules = [
+        ../modules/services/sancta-soc-page.nix
+        ({ lib, ... }: {
+          options.services.sancta-soul-volume = lib.mkOption { type = lib.types.attrs; };
+          options.services.sancta-soul-mirror = lib.mkOption { type = lib.types.attrs; };
+          config = {
+            services.sancta-soc-page.enable = true;
+            services.sancta-soul-volume = { enable = true; mountPoint = "/var/lib/sancta/.claude"; };
+            services.sancta-soul-mirror = { enable = true; };
+          };
+        })
+      ];
+    };
+
+    # Negative arm for the galleryDir assertion, matched by MESSAGE so the arm
+    # cannot pass on an unrelated eval error (bare shouldFail would): point the
+    # gallery somewhere else and this module's own assertion must be the one
+    # that fails — and on the unmodified host it must not.
+    sancta-soc-page-gallery-mismatch-rejected =
+      let
+        failing =
+          cfg:
+          builtins.filter
+            (
+              a: !a.assertion && nixpkgs.lib.hasInfix "services.sancta-soc-page promotes into" a.message
+            )
+            cfg.assertions;
+        moved =
+          (self.nixosConfigurations.sancta-choir.extendModules {
+            modules = [{ services.sancta-gallery.galleryDir = nixpkgs.lib.mkForce "/var/lib/sancta/elsewhere"; }];
+          }).config;
+      in
+      if
+        builtins.length (failing moved) == 1
+        && failing self.nixosConfigurations.sancta-choir.config == [ ]
+      then
+        true
+      else
+        builtins.throw "FAIL: soc-page galleryDir assertion did not fire exactly when the gallery moved";
+
     # Negative arm for the module's own assertion: inputs moved OFF the soul
     # volume must be refused. ConditionPathIsMountPoint is a SKIP, not a
     # failure, so a unit gated on the mount whose real inputs live elsewhere
@@ -1774,8 +2473,8 @@ let
     # three UserPromptSubmit entries.
     claude-code-managed-settings-choir-wiring =
       let
-        etcEntry =
-          self.nixosConfigurations.sancta-choir.config.environment.etc."claude-code/managed-settings.json";
+        cfg = self.nixosConfigurations.sancta-choir.config;
+        etcEntry = cfg.environment.etc."claude-code/managed-settings.json";
         # The rendered text carries string context since the PreToolUse guard
         # embeds a coreutils store path; builtins.fromJSON refuses a string
         # with context, and discarding it is safe here because nothing in this
@@ -1832,6 +2531,7 @@ let
               (entry "date '+Now: %A %Y-%m-%d %H:%M %Z'")
               (entry (procstate "active --blink"))
               (entry (guarded "/var/lib/sancta/.claude/hooks/goal-sau-guard.mjs"))
+              (entry cfg.services.claudeCodeManagedSettings.sanctaInboxCommand)
             ];
 
           hasMemoryIndexHook =
@@ -1913,13 +2613,11 @@ let
             (rendered.hooks.Notification or [ ])
             == [ (matched "permission_prompt" (procstate "blocked")) ];
 
-          # 2026-08-26, PR #584 review finding MEDIUM: herdr registers its own
-          # SessionStart hook in /var/lib/herdr/.claude/.  Claiming that event
-          # in this machine-wide file could silently kill it under merge
-          # semantics nobody has established, and no herdr reinstall could
-          # repair it. Pin the absence so a later "just add the idle reset"
-          # has to read the header's HERDR COLLISION section first.
-          noSessionEventsClaimed = !(rendered.hooks ? SessionStart) && !(rendered.hooks ? SessionEnd);
+          # The historical herdr account is retired. The only SessionStart
+          # entry now present is the identity-guarded Sancta inbox hook.
+          inboxSessionStart = rendered.hooks.SessionStart == [
+            (matched "startup|resume" cfg.services.claudeCodeManagedSettings.sanctaInboxCommand)
+          ] && !(rendered.hooks ? SessionEnd);
 
           # Belt-and-braces against the exact P1 regression this all exists to
           # prevent: a soul-volume path silently degrading back into a bare
@@ -1950,8 +2648,7 @@ let
           # updating this assertion — the reviewing human, not a rebuild.
           # Top level is THREE attrs since 2026-09-03 (env joined hooks and
           # statusLine — header key 10); the agreed hook events are exactly
-          # these five since 2026-08-26 (attrNames sorts alphabetically) — the two
-          # Session* events are excluded on purpose, see noSessionEventsClaimed.
+          # these six (attrNames sorts alphabetically). See inboxSessionStart.
           # Widening this list is the deliberate, reviewable act of applying
           # the header's test to a new key — never a formality.
           exactlyAgreedKeys =
@@ -1964,6 +2661,7 @@ let
               "Notification"
               "PostToolUse"
               "PreToolUse"
+              "SessionStart"
               "Stop"
               "UserPromptSubmit"
             ];
@@ -2026,7 +2724,7 @@ let
             !off.sancta.studio.n8n.enable
             && !off.services.n8n-tailscale.enable
             && !off.services.n8n.enable
-            && off.services.vigil.expectedContracts == 10
+            && off.services.vigil.expectedContracts == 16
             && !(builtins.elem "n8n" (builtins.fromJSON off.systemd.services.vigil.environment.VIGIL_PUBLIC_NAMES));
           wallsPresentWhileOff = holds off modelWall && holds off bindWall;
 
@@ -2043,7 +2741,7 @@ let
             && n8nCfg.communityPackages == [ ]
             && n8nCfg.allowBuiltinModules == [ ]
             && n8nCfg.blockEnvAccessInCode
-            && onCfg.services.vigil.expectedContracts == 11
+            && onCfg.services.vigil.expectedContracts == 17
             && builtins.elem "n8n" (builtins.fromJSON onCfg.systemd.services.vigil.environment.VIGIL_PUBLIC_NAMES)
             && holds onCfg modelWall && holds onCfg bindWall && holds onCfg keyGate;
 
@@ -2253,6 +2951,922 @@ let
       ];
     };
 
+    # ── sancta-choir: named admin + agent accounts over OpenSSH (tailnet) ──
+    # A test-only override supplies dummy keys; the shipped default is empty.
+    sancta-choir-ssh-admin-accounts =
+      let
+        cfg = self.nixosConfigurations.sancta-choir.config;
+        failed = nixpkgs.lib.filter (c: !c.ok) [
+          { ok = cfg.users.users.alexandru.isNormalUser; what = "alexandru is a normal user"; }
+          { ok = cfg.users.users.alexandru.extraGroups == [ "wheel" ]; what = "alexandru is in wheel only"; }
+          { ok = cfg.users.users.agent.isNormalUser; what = "agent is a normal user"; }
+          { ok = cfg.users.users.agent.extraGroups == [ ]; what = "agent has no extra groups"; }
+          {
+            ok = !(builtins.any (r: builtins.elem "agent" (r.users or [ ])) cfg.security.sudo.extraRules);
+            what = "agent has no sudo rule";
+          }
+          {
+            ok = builtins.any (r: r.users or [ ] == [ "alexandru" ]) cfg.security.sudo.extraRules;
+            what = "alexandru has its scoped sudo rule";
+          }
+          # Owner: exactly the one hardware-backed key (pinned in detail by
+          # sancta-choir-ssh-admin-owner-key); agent: still no key shipped.
+          { ok = builtins.length cfg.sancta-choir.adminKeys.owner == 1 && cfg.sancta-choir.adminKeys.agent == [ ]; what = "shipped keys: one owner key, no agent key"; }
+        ];
+      in
+      if failed == [ ] then true
+      else builtins.throw "FAIL: sancta-choir ssh admin accounts — failed checks: ${builtins.toJSON (map (c: c.what) failed)}";
+
+    sancta-choir-ssh-admin-from-restriction =
+      let
+        cfg =
+          (self.nixosConfigurations.sancta-choir.extendModules {
+            modules = [
+              {
+                sancta-choir.adminKeys.owner = [ "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDUMMYDUMMYDUMMYDUMMYDUMMYDUMMYDUMMYDUMMYDUMM owner-test" ];
+                sancta-choir.adminKeys.agent = [ "sk-ssh-ed25519@openssh.com AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29tAAAADUMMY agent-test" ];
+              }
+            ];
+          }).config;
+        want = "from=\"100.64.0.0/10,fd7a:115c:a1e0::/48\" ";
+        rendered = cfg.users.users.alexandru.openssh.authorizedKeys.keys ++ cfg.users.users.agent.openssh.authorizedKeys.keys;
+      in
+      # The host's own owner key plus the two test keys: every one restricted.
+      if builtins.length rendered == 3 && nixpkgs.lib.all (k: nixpkgs.lib.hasPrefix want k) rendered then true
+      else builtins.throw "FAIL: sancta-choir admin keys missing from= restriction — rendered: ${builtins.toJSON rendered}";
+
+    # The owner's one key is the hardware-backed sk key, rendered with the
+    # tailnet from= restriction; the agent account has no key yet.
+    sancta-choir-ssh-admin-owner-key =
+      let
+        cfg = self.nixosConfigurations.sancta-choir.config;
+        owner = cfg.users.users.alexandru.openssh.authorizedKeys.keys;
+        agent = cfg.users.users.agent.openssh.authorizedKeys.keys;
+        k = builtins.head owner;
+      in
+      if builtins.length owner == 1 && agent == [ ]
+        && nixpkgs.lib.hasPrefix "from=\"100.64.0.0/10,fd7a:115c:a1e0::/48\" sk-ecdsa-sha2-nistp256@openssh.com " k
+        && nixpkgs.lib.hasSuffix " owner-se-ssh" k
+      then true
+      else builtins.throw "FAIL: sancta-choir owner key: ${builtins.toJSON owner} agent: ${builtins.toJSON agent}";
+
+    # The named OpenSSH accounts are watched by soc-audit from the same deploy
+    # that creates them (rendered as --named-account args).
+    sancta-choir-ssh-admin-accounts-watched =
+      let
+        cfg = self.nixosConfigurations.sancta-choir.config;
+        argv = cfg.systemd.services.soc-alarm-audit.serviceConfig.ExecStart;
+      in
+      if cfg.services.soc-vigil-alarms.namedAccounts == [ "alexandru" "agent" ]
+        && nixpkgs.lib.hasInfix "--named-account alexandru" argv
+        && nixpkgs.lib.hasInfix "--named-account agent" argv
+        # NOPASSWD condition (advisor): the owner account runs nothing long-lived.
+        && (cfg.users.users.alexandru.linger or null) != true
+        && (cfg.users.users.agent.linger or null) != true
+      then true
+      else builtins.throw "FAIL: sancta-choir named accounts not watched by soc-audit";
+
+    sancta-choir-ssh-admin-multiline-key-rejected = shouldFail "sancta-choir: a key string carrying a second line rejected" {
+      modules = [
+        ../hosts/sancta-choir/ssh-admin.nix
+        {
+          sancta-choir.adminKeys.agent = [ "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDUMMYDUMMYDUMMYDUMMYDUMMYDUMMYDUMMYDUMMYDUMM a\nssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBUMMYDUMMYDUMMYDUMMYDUMMYDUMMYDUMMYDUMMYDUMM b" ];
+        }
+      ];
+    };
+
+    sancta-choir-ssh-admin-option-key-rejected = shouldFail "sancta-choir: key already carrying options rejected" {
+      modules = [
+        ../hosts/sancta-choir/ssh-admin.nix
+        {
+          sancta-choir.adminKeys.owner = [ "command=\"/bin/sh\" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDUMMYDUMMYDUMMYDUMMYDUMMYDUMMYDUMMYDUMMYDUMM evil" ];
+        }
+      ];
+    };
+
+    sancta-choir-ssh-admin-listener =
+      let
+        cfg = self.nixosConfigurations.sancta-choir.config;
+        extra = nixpkgs.lib.trim cfg.services.openssh.extraConfig;
+        failed = nixpkgs.lib.filter (c: !c.ok) [
+          { ok = !(builtins.elem 22 cfg.networking.firewall.allowedTCPPorts); what = "22 not in public allowedTCPPorts"; }
+          { ok = !(builtins.elem 2222 cfg.networking.firewall.allowedTCPPorts); what = "2222 not in public allowedTCPPorts"; }
+          { ok = cfg.services.openssh.ports == [ 22 ]; what = "sshd ports unchanged (22)"; }
+          { ok = cfg.networking.firewall.interfaces ? "eth0" -> !(builtins.elem 2222 cfg.networking.firewall.interfaces.eth0.allowedTCPPorts); what = "2222 not opened on eth0"; }
+          { ok = builtins.elem "tailscale0" cfg.networking.firewall.trustedInterfaces; what = "tailscale0 is trusted"; }
+          { ok = cfg.services.openssh.settings.KbdInteractiveAuthentication == false; what = "KbdInteractiveAuthentication false"; }
+          { ok = cfg.services.openssh.settings.LogLevel == "VERBOSE"; what = "LogLevel VERBOSE"; }
+          { ok = nixpkgs.lib.hasInfix "\nPort 2222\n" "\n${cfg.services.openssh.extraConfig}"; what = "Port 2222 declared"; }
+          # Match must be the last thing in the file and restrict 2222.
+          {
+            ok = nixpkgs.lib.hasSuffix "Match LocalPort 2222\n  AllowUsers alexandru agent sancta diag sancta-inbox\n  PermitRootLogin no" extra;
+            what = "trailing Match LocalPort 2222 block allows the named non-root accounts";
+          }
+          { ok = nixpkgs.lib.hasInfix "Match User alexandru,agent\n  AuthorizedKeysFile /etc/ssh/authorized_keys.d/%u\n" extra; what = "alexandru+agent read only the declarative key file"; }
+          { ok = nixpkgs.lib.hasInfix "Match LocalPort 22\n  DenyUsers alexandru agent diag sancta sancta-inbox\n" extra; what = "named accounts, sancta and the inbox writer denied on port 22"; }
+          # Root never logs in over OpenSSH, and has no OpenSSH keys.
+          { ok = cfg.services.openssh.settings.PermitRootLogin == "no"; what = "PermitRootLogin no globally"; }
+          { ok = cfg.users.users.root.openssh.authorizedKeys.keys == [ ] && cfg.users.users.root.openssh.authorizedKeys.keyFiles == [ ]; what = "root has no OpenSSH keys"; }
+          # herdr is retired: no user, no unit, no sudo rule for it.
+          { ok = !(cfg.users.users ? herdr); what = "no herdr user"; }
+          { ok = !(cfg.systemd.services ? herdr-server); what = "no herdr-server unit"; }
+          { ok = !(builtins.any (r: builtins.elem "herdr" (r.users or [ ])) cfg.security.sudo.extraRules); what = "no sudo rule for herdr"; }
+          { ok = !(nixpkgs.lib.hasInfix "herdr" cfg.security.sudo.extraConfig); what = "no herdr in sudoers extraConfig"; }
+          { ok = !(builtins.elem "herdr" cfg.customModules.claudeShared.users); what = "claude-shared not installed for herdr"; }
+          { ok = builtins.elem "--ssh" cfg.services.tailscale.extraUpFlags; what = "Tailscale SSH still enabled"; }
+        ];
+      in
+      if failed == [ ] then true
+      else builtins.throw "FAIL: sancta-choir ssh listener — failed checks: ${builtins.toJSON (map (c: c.what) failed)}";
+
+    # ── stage 3a: sancta keys on 2222 only ──
+    sancta-choir-ssh-sancta-keyfile =
+      let
+        pollKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPOLLPOLLPOLLPOLLPOLLPOLLPOLLPOLLPOLLPOLL poll-test";
+        sessKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAISESSSESSSESSSESSSESSSESSSESSSESSSESSSESSS sess-test";
+        cfg = (self.nixosConfigurations.sancta-choir.extendModules {
+          modules = [{
+            sancta-choir.adminKeys.sanctaPoll = nixpkgs.lib.mkForce [ pollKey ];
+            sancta-choir.adminKeys.sanctaSession = nixpkgs.lib.mkForce [ sessKey ];
+            sancta-choir.adminKeys.macAddresses = nixpkgs.lib.mkForce [ "100.64.0.9" "fd7a:115c:a1e0::9" ];
+            services.sancta-soul-mirror.pullPubKey = nixpkgs.lib.mkForce "SOUL_MIRROR_PULL_PUBKEY_PLACEHOLDER";
+          }];
+        }).config;
+        e = cfg.environment.etc."ssh/authorized_keys.sancta-2222";
+        text = e.text;
+        lines = nixpkgs.lib.splitString "\n" (nixpkgs.lib.removeSuffix "\n" text);
+        from = "from=\"100.64.0.9,fd7a:115c:a1e0::9\"";
+      in
+      if lines == [
+        "restrict,command=\"/var/lib/sancta/.claude/index/bin/sancta-status-line\",${from} ${pollKey}"
+        "restrict,pty,port-forwarding,permitlisten=\"127.0.0.1:*\",${from} ${sessKey}"
+      ] && e.mode == "0444" && e.user == "root" && !(nixpkgs.lib.hasInfix "permitopen" text)
+      then true
+      else builtins.throw "FAIL: sancta-2222 key file: ${builtins.toJSON lines}";
+
+    sancta-choir-firewall-trusted-interfaces =
+      let
+        inherit (nixpkgs) lib;
+        choir = self.nixosConfigurations.sancta-choir;
+        firewallFailures = interfaces:
+          let
+            cfg = (choir.extendModules {
+              modules = [{ networking.firewall.trustedInterfaces = lib.mkForce interfaces; }];
+            }).config;
+          in
+          lib.filter (a: !a.assertion && lib.hasPrefix "sancta-choir firewall must " a.message) cfg.assertions;
+        cases = [
+          { interfaces = [ ]; allowed = true; }
+          { interfaces = [ "lo" ]; allowed = true; }
+          { interfaces = [ "tailscale0" ]; allowed = true; }
+          { interfaces = [ "lo" "tailscale0" ]; allowed = true; }
+          { interfaces = [ "lo" "tailscale0" "eth+" ]; allowed = false; }
+          { interfaces = [ "lo" "tailscale0" "ens3" ]; allowed = false; }
+        ];
+        failed = lib.filter (c: builtins.length (firewallFailures c.interfaces) != (if c.allowed then 0 else 2)) cases;
+      in
+      if failed == [ ]
+      then true
+      else builtins.throw "FAIL: choir firewall trust must be limited to lo and tailscale0: ${builtins.toJSON failed}";
+
+    sancta-choir-ssh-sancta-global-file-absent =
+      let
+        cfg = self.nixosConfigurations.sancta-choir.config;
+      in
+      if !(cfg.environment.etc ? "ssh/authorized_keys.d/sancta")
+      then true
+      else builtins.throw "FAIL: choir still renders /etc/ssh/authorized_keys.d/sancta";
+
+    sancta-soul-mirror-standalone-authorized-key =
+      let
+        pullPubKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDUMMYDUMMYDUMMYDUMMYDUMMYDUMMYDUMMYDUMMYDUMM pull-test";
+        cfg = evalConfig {
+          modules = [
+            ../hosts/sancta-choir/soul-volume.nix
+            ../modules/services/sancta-soul-mirror.nix
+            {
+              services.openssh.enable = true;
+              services.sancta-soul-mirror = { enable = true; inherit pullPubKey; };
+              users.users.sancta.isNormalUser = true;
+            }
+          ];
+        };
+        mirror = cfg.services.sancta-soul-mirror;
+      in
+      if cfg.users.users.sancta.openssh.authorizedKeys.keys == [ ''restrict,command="${mirror.pullCommand}" ${pullPubKey}'' ]
+        && cfg.environment.etc ? "ssh/authorized_keys.d/sancta"
+      then true
+      else builtins.throw "FAIL: standalone soul mirror must still render the restricted pull key by default";
+
+    sancta-choir-ssh-sancta-match-block =
+      let
+        extra = self.nixosConfigurations.sancta-choir.config.services.openssh.extraConfig;
+        block = "Match User sancta LocalPort 2222\n  AuthorizedKeysFile /etc/ssh/authorized_keys.sancta-2222\n  AllowTcpForwarding remote\n  AllowStreamLocalForwarding no\n  GatewayPorts no\n  PermitListen 127.0.0.1:*\n";
+        before = builtins.head (nixpkgs.lib.splitString "Match User sancta LocalPort 2222" extra);
+        afterParts = nixpkgs.lib.splitString "\nMatch LocalPort 2222\n" extra;
+      in
+      if nixpkgs.lib.hasInfix block extra
+        && !(nixpkgs.lib.hasInfix "Match LocalPort 2222" before)
+        && builtins.length afterParts == 2
+        # Match blocks stay last: nothing but indented lines follows the first Match.
+        && nixpkgs.lib.hasInfix "Match LocalPort 2222\n  AllowUsers alexandru agent sancta diag sancta-inbox\n  PermitRootLogin no" extra
+      then true
+      else builtins.throw "FAIL: sancta Match block missing/misordered:\n${extra}";
+
+    sancta-choir-ssh-sancta-allowusers =
+      let
+        extra = self.nixosConfigurations.sancta-choir.config.services.openssh.extraConfig;
+        allow = builtins.filter (l: nixpkgs.lib.hasPrefix "  AllowUsers" l) (nixpkgs.lib.splitString "\n" extra);
+        words = nixpkgs.lib.splitString " " (nixpkgs.lib.removePrefix "  AllowUsers " (builtins.head allow));
+      in
+      if builtins.length allow == 1 && builtins.elem "sancta" words && !(builtins.elem "root" words)
+      then true
+      else builtins.throw "FAIL: 2222 AllowUsers: ${builtins.toJSON allow}";
+
+    sancta-choir-ssh-sancta-nonplain-key-rejected = shouldFail "sancta-choir: option-bearing sancta key rejected" {
+      modules = [
+        ../hosts/sancta-choir/ssh-admin.nix
+        {
+          sancta-choir.adminKeys.sanctaSession = [ "command=\"/bin/sh\" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDUMMYDUMMYDUMMYDUMMYDUMMYDUMMYDUMMYDUMMYDUMM evil" ];
+          sancta-choir.adminKeys.macAddresses = [ "100.64.0.9" ];
+        }
+      ];
+    };
+
+    sancta-choir-ssh-sancta-poll-multiline-rejected = shouldFail "sancta-choir: multiline sancta poll key rejected" {
+      modules = [
+        ../hosts/sancta-choir/ssh-admin.nix
+        {
+          sancta-choir.adminKeys.sanctaPoll = [ "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDUMMYDUMMYDUMMYDUMMYDUMMYDUMMYDUMMYDUMMYDUMM a\nssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBUMMYDUMMYDUMMYDUMMYDUMMYDUMMYDUMMYDUMMYDUMM b" ];
+          sancta-choir.adminKeys.macAddresses = [ "100.64.0.9" ];
+        }
+      ];
+    };
+
+    sancta-choir-ssh-sancta-no-addresses-rejected = shouldFail "sancta-choir: sancta keys without macAddresses rejected" {
+      modules = [
+        ../hosts/sancta-choir/ssh-admin.nix
+        {
+          sancta-choir.adminKeys.sanctaPoll = [ "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDUMMYDUMMYDUMMYDUMMYDUMMYDUMMYDUMMYDUMMYDUMM a" ];
+        }
+      ];
+    };
+
+    # As shipped: the real workstation keys and the rpi5 pull key on 2222.
+    # Remote forwarding in the Match block still requires the key-level
+    # port-forwarding opt-in after restrict. Only the session key has it.
+    sancta-choir-ssh-sancta-shipped-keyfile =
+      let
+        choir = self.nixosConfigurations.sancta-choir;
+        cfg = choir.config;
+        k = cfg.sancta-choir.adminKeys;
+        mirror = cfg.services.sancta-soul-mirror;
+        pullCommand = mirror.pullCommand;
+        e = cfg.environment.etc."ssh/authorized_keys.sancta-2222";
+        from = "from=\"100.77.178.43,fd7a:115c:a1e0::a73a:b22b\"";
+        lines = nixpkgs.lib.splitString "\n" (nixpkgs.lib.removeSuffix "\n" e.text);
+      in
+      if k.macAddresses == [ "100.77.178.43" "fd7a:115c:a1e0::a73a:b22b" ]
+        && k.sanctaPollCommand == "/var/lib/sancta/.claude/index/bin/sancta-status-line"
+        && lines == [
+        "restrict,command=\"/var/lib/sancta/.claude/index/bin/sancta-status-line\",${from} ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICZpuLu/RYwbo22wqFFEHzUdySSgGSo6e8dBNXoJzAzx sancta-status-poll@mac"
+        "restrict,pty,port-forwarding,permitlisten=\"127.0.0.1:*\",${from} ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEqOcF4Euea78mZnq3Yb7hQpfmiQpeOHRxONojQvHaPT sancta-attach@mac"
+        ''restrict,from="100.106.93.87,fd7a:115c:a1e0::3c37:5d57",command="${pullCommand}" ${mirror.pullPubKey}''
+      ]
+        && e.mode == "0444" && e.user == "root"
+      then true
+      else builtins.throw "FAIL: shipped sancta 2222 key file: ${builtins.toJSON lines}";
+
+    sancta-choir-soul-mirror-rrsync-version =
+      let
+        command = self.nixosConfigurations.sancta-choir.config.services.sancta-soul-mirror.pullCommand;
+        version = builtins.match "/nix/store/[^/]+-rrsync-([^/]+)/bin/rrsync -ro .+" command;
+      in
+      if version != null && nixpkgs.lib.versionAtLeast (builtins.head version) "3.5.2"
+      then true
+      else builtins.throw "FAIL: soul-mirror pull command must use rrsync >= 3.5.2, got ${command}";
+
+    rpi5-soul-mirror-tailnet-pull =
+      let
+        rpi5 = self.nixosConfigurations.rpi5-full;
+        cfg = rpi5.config;
+        script = cfg.systemd.services.soul-mirror-pull.serviceConfig.ExecStart.drvAttrs.text;
+        pin = cfg.environment.etc."soul-mirror-pull/known_hosts".text or "";
+      in
+      if nixpkgs.lib.hasInfix ''REMOTE_HOST=100.94.191.54'' script
+        && nixpkgs.lib.hasInfix ''REMOTE=sancta@$REMOTE_HOST'' script
+        && nixpkgs.lib.hasInfix "/bin/ssh -p 2222 -i " script
+        && nixpkgs.lib.hasInfix "-o StrictHostKeyChecking=yes -o UserKnownHostsFile=/etc/soul-mirror-pull/known_hosts" script
+        && nixpkgs.lib.hasPrefix "[100.94.191.54]:2222 ssh-ed25519 " pin
+        && rpi5.options.services.soul-mirror-pull.remotePort.default == 22
+      then true
+      else builtins.throw "FAIL: rpi5 soul-mirror pull must use pinned OpenSSH at 100.94.191.54:2222 and keep the default remote port 22";
+
+    rpi5-soul-mirror-staging-exclude =
+      let
+        svc = self.nixosConfigurations.rpi5-full.config.systemd.services.soul-mirror-pull;
+        script = svc.serviceConfig.ExecStart.drvAttrs.text;
+        exclude = "--exclude='/sancta-soul-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].tar.gz.age.tmp'";
+      in
+      if nixpkgs.lib.hasInfix ("/bin/rsync -az \\\n  ${exclude} \\\n  -e ") script
+        && !(nixpkgs.lib.hasInfix "--delete" script)
+      then true
+      else builtins.throw "FAIL: rpi5 soul-mirror pull must exclude staging files at the vault root and preserve destination-only files";
+
+    rpi5-soul-mirror-exclusive-pin =
+      let
+        svc = self.nixosConfigurations.rpi5-full.config.systemd.services.soul-mirror-pull;
+        script = svc.serviceConfig.ExecStart.drvAttrs.text;
+      in
+      if nixpkgs.lib.hasInfix " -F /dev/null " script
+        && nixpkgs.lib.hasInfix " -o GlobalKnownHostsFile=/dev/null " script
+      then true
+      else builtins.throw "FAIL: rpi5 soul-mirror pull must ignore implicit SSH config and global known hosts";
+
+    rpi5-soul-mirror-tailnet-readiness =
+      let
+        rpi5 = self.nixosConfigurations.rpi5-full;
+        svc = rpi5.config.systemd.services.soul-mirror-pull;
+        script = svc.serviceConfig.ExecStart.drvAttrs.text;
+        probe = builtins.unsafeDiscardStringContext ''${rpi5.pkgs.coreutils}/bin/timeout -k 1s 8s ${rpi5.config.services.tailscale.package}/bin/tailscale ping --c 1 --timeout 5s --until-direct=false "$REMOTE_HOST"'';
+      in
+      if builtins.elem "tailscaled.service" svc.after
+        && builtins.elem "tailscaled.service" svc.wants
+        && nixpkgs.lib.hasInfix probe script
+        && !(nixpkgs.lib.hasInfix "nc -z" script)
+        && nixpkgs.lib.hasInfix "tailnet endpoint $REMOTE_HOST is unreachable after $attempt attempts" script
+      then true
+      else builtins.throw "FAIL: rpi5 soul-mirror pull must wait for tailscaled and probe the tailnet peer with tailscale ping before transferring";
+
+
+    # ── diag: read-only forced-command account on 2222 ──
+    # The vscode-server watcher user unit runs only for root and the owner,
+    # never in a diag/agent/sancta user manager.
+    sancta-choir-vscode-user-unit-scoped =
+      let
+        cfg = self.nixosConfigurations.sancta-choir.config;
+        u = cfg.systemd.user.services.auto-fix-vscode-server;
+        unit = cfg.systemd.user.units."auto-fix-vscode-server.service".text;
+      in
+      if u.unitConfig.ConditionUser == [ "|root" "|alexandru" ]
+        && nixpkgs.lib.hasInfix "ConditionUser=|root\n" unit
+        && nixpkgs.lib.hasInfix "ConditionUser=|alexandru\n" unit
+        && builtins.length (builtins.filter (nixpkgs.lib.hasPrefix "ConditionUser=") (nixpkgs.lib.splitString "\n" unit)) == 2
+      then true
+      else builtins.throw "FAIL: auto-fix-vscode-server not scoped:\n${unit}";
+
+    # The pinned-file service on choir clears first, retries on failure, and stays
+    # loaded on success. The stop hooks clear the mapping on stop or failed start.
+    # Boot and verify share one lock and use the same pin. A timer re-verifies,
+    # failures alert, and tailscaled keeps its independent lifecycle.
+    sancta-choir-svc-game =
+      let
+        cfg = self.nixosConfigurations.sancta-choir.config;
+        g = cfg.sancta.svcGame;
+        b = cfg.systemd.services.svc-game;
+        v = cfg.systemd.services.svc-game-verify;
+        t = cfg.systemd.timers.svc-game-verify;
+        coupled = s: (s.requires or [ ]) != [ ] || (s.bindsTo or [ ]) != [ ] || (s.partOf or [ ]) != [ ];
+      in
+      if g.enable && g.service == "svc:game"
+        && nixpkgs.lib.hasSuffix " boot" b.serviceConfig.ExecStart
+        && nixpkgs.lib.hasSuffix " verify" v.serviceConfig.ExecStart
+        && b.serviceConfig.RemainAfterExit
+        && b.serviceConfig.Restart == "on-failure"
+        && nixpkgs.lib.hasSuffix " stop" b.serviceConfig.ExecStop
+        && nixpkgs.lib.hasSuffix " stop-post" b.serviceConfig.ExecStopPost
+        && builtins.elem "sancta-membrane-serve.service" b.after
+        && !(builtins.elem "sancta-membrane-serve.service" b.wants)
+        && b.environment.LOCK == v.environment.LOCK
+        && !(b.environment ? EXPECT_OWNER) && !(v.environment ? EXPECT_OWNER)
+        && b.environment.SHA == g.sha256 && b.environment.LEN == toString g.length
+        && v.environment.SHA == g.sha256
+        && g.verifyStatusFailureThreshold == 3
+        && v.environment.VERIFY_STATUS_FAILURE_THRESHOLD == toString g.verifyStatusFailureThreshold
+        && v.serviceConfig.RuntimeDirectory == "svc-game-verify"
+        && v.serviceConfig.RuntimeDirectoryMode == "0700"
+        && v.serviceConfig.RuntimeDirectoryPreserve == "yes"
+        && nixpkgs.lib.hasPrefix "/nix/store/" b.environment.TS
+        && b.onFailure == [ "sancta-soul-mirror-alert@%N.service" ]
+        && v.onFailure == b.onFailure
+        && !(coupled b) && !(coupled v)
+        && builtins.elem "timers.target" t.wantedBy
+        && builtins.elem "d ${g.dir} 0700 root root -" cfg.systemd.tmpfiles.rules
+        && !(nixpkgs.lib.hasInfix "serve reset" (builtins.readFile ../hosts/sancta-choir/svc-game.sh))
+      then true
+      else builtins.throw "FAIL: svc-game units not as reviewed";
+
+    # The svc-game dir option accepts only one canonical level under /var/lib.
+    sancta-choir-svc-game-dir-type =
+      let
+        t = self.nixosConfigurations.sancta-choir.options.sancta.svcGame.dir.type;
+        bad = [ "/var/lib//x" "/var/lib/./x" "/var/lib/../x" "/var/lib/x/" "/var/lib/x/y" "/tmp/x" "var/lib/x" "/var/lib/X" "/var/lib/" ];
+      in
+      if t.check "/var/lib/svc-game" && !(builtins.any t.check bad)
+      then true
+      else builtins.throw "FAIL: svc-game dir type accepts a non-canonical path";
+
+    rpi5-serve-alert-identity =
+      let
+        units = self.nixosConfigurations.rpi5-full.config.systemd.services;
+        allowlist = units.rpi5-serve-allowlist;
+        reset = allowlist.serviceConfig.ExecStartPost;
+        inherit (nixpkgs.lib) hasInfix hasPrefix hasSuffix;
+      in
+      if allowlist.onFailure == [ "vigil-failed@rpi5-serve-allowlist.service" ]
+        && units.vigil.onFailure == [ "vigil-failed.service" ]
+        && hasSuffix "/bin/vigil failed %i" units."vigil-failed@".serviceConfig.ExecStart
+        && hasSuffix "/bin/vigil failed" units.vigil-failed.serviceConfig.ExecStart
+        && builtins.length reset == 1
+        && hasPrefix "/nix/store/" (builtins.head reset)
+        && hasSuffix "/bin/rpi5-serve-allowlist-post-start" (builtins.head reset)
+        && hasInfix "/bin/setpriv --reuid vigil --regid vigil --clear-groups -- " allowlist.postStart
+        && hasSuffix "/bin/rm -f /var/lib/vigil/nota-sent/rpi5-serve-allowlist\n" allowlist.postStart
+      then true
+      else builtins.throw "FAIL: rpi5 Serve allowlist must use a distinct alert identity from Vigil";
+
+    rpi5-serve-and-kindle =
+      let
+        base = self.nixosConfigurations.rpi5-full;
+        cfg = base.config;
+        inherit (cfg.systemd) services sockets timers;
+        tidy = services.rpi5-serve-tidy;
+        allowlist = services.rpi5-serve-allowlist;
+        kindleService = services.kindle-stub;
+        kindle = kindleService.serviceConfig;
+        listener = sockets.kindle-stub.socketConfig;
+        restartTrigger = c: c.systemd.services.kindle-stub.unitConfig.X-Restart-Triggers;
+        withListener = settings: (base.extendModules {
+          modules = [{ customModules.kindleStub = settings; }];
+        }).config;
+        firewallRule = "-p tcp -s 192.168.30.0/24 -d 192.168.1.37 --dport 80 -j nixos-fw-accept";
+        inherit (nixpkgs.lib) hasInfix hasSuffix;
+      in
+      if tidy.serviceConfig.Type == "oneshot" && tidy.serviceConfig.RemainAfterExit
+        && builtins.elem "multi-user.target" tidy.wantedBy
+        && builtins.elem "tailscaled.service" tidy.after
+        && hasSuffix " tidy" tidy.serviceConfig.ExecStart
+        && allowlist.serviceConfig.Type == "oneshot" && allowlist.wantedBy == [ ]
+        && hasSuffix " allowlist" allowlist.serviceConfig.ExecStart
+        && allowlist.environment.ALLOWED_PORTS == "[3001,5678,8123]"
+        && allowlist.environment.ALLOWED_SERVICES == "[]"
+        && builtins.elem "rpi5-serve-tidy.service" allowlist.after
+        && builtins.elem "timers.target" timers.rpi5-serve-allowlist.wantedBy
+        && timers.rpi5-serve-allowlist.timerConfig.OnUnitActiveSec == "15min"
+        && kindle.DynamicUser && kindle.NoNewPrivileges && kindle.ProtectHome && kindle.PrivateTmp
+        && kindle.ProtectSystem == "strict" && kindle.CapabilityBoundingSet == ""
+        && !(kindle ? AmbientCapabilities)
+        && kindle.Sockets == "kindle-stub.socket"
+        && kindleService.notSocketActivated
+        && kindleService.restartTriggers == [ cfg.systemd.units."kindle-stub.socket".unit ]
+        && restartTrigger cfg != restartTrigger (withListener { bindAddress = nixpkgs.lib.mkForce "192.168.1.38"; })
+        && restartTrigger cfg != restartTrigger (withListener { port = 8080; })
+        && listener.ListenStream == "192.168.1.37:80"
+        && listener.IPAddressAllow == [ "192.168.30.0/24" ] && listener.IPAddressDeny == "any"
+        && kindle.IPAddressAllow == listener.IPAddressAllow && kindle.IPAddressDeny == listener.IPAddressDeny
+        && hasInfix "iptables -I nixos-fw ${firewallRule}" cfg.networking.firewall.extraCommands
+        && hasInfix "iptables -D nixos-fw ${firewallRule}" cfg.networking.firewall.extraStopCommands
+      then true
+      else builtins.throw "FAIL: rpi5 Serve cleanup, allowlist, or Kindle listener wiring";
+
+    # The stage-4 dead-man is installed, its wrapper sets every tool as an
+    # absolute store path, and the config never schedules it (no unit or timer
+    # by name, and no service runs it); it is armed by hand as a transient timer.
+    sancta-choir-ssh-revert-installed =
+      let
+        cfg = self.nixosConfigurations.sancta-choir.config;
+        pkg = nixpkgs.lib.findFirst (p: (p.name or "") == "choir-ssh-revert") null cfg.environment.systemPackages;
+        names = builtins.attrNames cfg.systemd.services ++ builtins.attrNames cfg.systemd.timers;
+        absolute = v: nixpkgs.lib.hasInfix "\nexport ${v}=/nix/store/" "\n${pkg.text}";
+        runsIt = n:
+          let s = cfg.systemd.services.${n}; in
+          nixpkgs.lib.hasInfix "choir-ssh-revert" ((s.script or "") + toString (s.serviceConfig.ExecStart or ""));
+      in
+      if pkg != null
+        && builtins.all absolute [ "TS" "SYSTEMCTL" "JQ" "LOGGER" "SLEEP" "TIMEOUT" ]
+        && nixpkgs.lib.hasInfix "\nexport TRIES=10\n" pkg.text && nixpkgs.lib.hasInfix "\nexport TS_LIMIT=20\n" pkg.text
+        && !(builtins.any (n: nixpkgs.lib.hasInfix "ssh-revert" n) names)
+        && !(builtins.any runsIt (builtins.attrNames cfg.systemd.services))
+      then true
+      else builtins.throw "FAIL: choir-ssh-revert missing, a tool path not absolute, or scheduled by the config";
+
+    sancta-choir-acked-inbox =
+      let
+        host = self.nixosConfigurations.sancta-choir;
+        inherit (nixpkgs.lib) hasInfix hasPrefix hasSuffix;
+        cfg = host.config;
+        file = "ssh/authorized_keys.sancta-inbox-2222";
+        key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDUMMYDUMMYDUMMYDUMMYDUMMYDUMMYDUMMYDUMMYDUMM inbox-fixture";
+        withKey = (host.extendModules {
+          modules = [{ services.sancta-inbox.publicKey = nixpkgs.lib.mkForce key; }];
+        }).config;
+        # The module's own default is "no writer key": evaluate it with the host's key removed.
+        noKey = (host.extendModules {
+          modules = [{ services.sancta-inbox.publicKey = nixpkgs.lib.mkForce null; }];
+        }).config;
+        writer = withKey.users.users.sancta-inbox;
+        line = withKey.environment.etc.${file}.text;
+        command = withKey.services.sancta-inbox.writerCommand;
+        extra = withKey.services.openssh.extraConfig;
+        watcher = cfg.systemd.paths.sancta-inbox-mark;
+        soul = "/var/lib/sancta/.claude";
+        soulService = "sancta-soul-mount.service";
+        inbox = "${soul}/index/inbox";
+        mount = builtins.head (builtins.filter (m: m.where == "/run/sancta-inbox-writer") cfg.systemd.mounts);
+        socket = cfg.systemd.sockets.sancta-inbox-status.socketConfig;
+        hasNoStartDependencies = unit: builtins.all
+          (dependency: !(builtins.hasAttr dependency unit.unitConfig))
+          [ "Requires" "Wants" "BindsTo" "RequiresMountsFor" "WantsMountsFor" ];
+        timersSkipUnmountedSoul = name:
+          let
+            service = cfg.systemd.services.${name};
+            timer = cfg.systemd.timers.${name};
+          in
+          hasNoStartDependencies timer && hasNoStartDependencies service
+          && builtins.elem "sancta-inbox-setup.service" service.after
+          && (service.unitConfig.ConditionPathIsMountPoint or null) == soul
+          && (service.unitConfig.ConditionPathExists or null) == inbox
+          && !(service.unitConfig ? AssertPathIsMountPoint);
+        checks = {
+          noWriterKeyByDefault = host.options.services.sancta-inbox.publicKey.default == null
+            && noKey.services.sancta-inbox.publicKey == null
+            && !(builtins.hasAttr file noKey.environment.etc)
+            && noKey.users.users.sancta-inbox.openssh.authorizedKeys.keys == [ ];
+          hostWriterKeyIsTheMacKey = cfg.services.sancta-inbox.publicKey
+            == "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIH36oXo/Bn12KP7vrQRvnoARzL10wRCy22peSwyg+10w sancta-inbox@mac";
+          restricted = line == ''
+            restrict,command="${command}",from="100.77.178.43,fd7a:115c:a1e0::a73a:b22b" ${key}
+          '' && withKey.environment.etc.${file}.mode == "0444";
+          noShell = writer.isSystemUser && writer.shell == command
+            && hasPrefix "/nix/store/" command && hasSuffix "/bin/sancta-inbox-write" command
+            && writer.extraGroups == [ ];
+          onlyTailnetListener = hasInfix "Match User sancta-inbox LocalPort 2222\n  AuthorizedKeysFile /etc/${file}\n  AuthenticationMethods publickey\n  DisableForwarding yes\n  PermitTTY no\n  PermitUserRC no\n  SetEnv SANCTA_INBOX_OPENSSH=1" extra;
+          pathMarker = watcher.pathConfig.PathChanged == inbox
+            && cfg.systemd.services.sancta-inbox-mark.serviceConfig.User == "sancta"
+            && hasSuffix "/bin/sancta-inbox-mark" cfg.systemd.services.sancta-inbox-mark.serviceConfig.ExecStart;
+          periodicMarker = (cfg.systemd.timers.sancta-inbox-mark.timerConfig.OnCalendar or null) == "minutely"
+            && builtins.elem "timers.target" cfg.systemd.timers.sancta-inbox-mark.wantedBy;
+          periodicCleanup = (cfg.systemd.timers.sancta-inbox-cleanup.timerConfig.OnCalendar or null) == "daily"
+            && cfg.systemd.timers.sancta-inbox-cleanup.timerConfig.Persistent
+            && builtins.elem "timers.target" cfg.systemd.timers.sancta-inbox-cleanup.wantedBy
+            && hasSuffix "/bin/sancta-inbox-cleanup" cfg.systemd.services.sancta-inbox-cleanup.serviceConfig.ExecStart;
+          markerSkipsUnmountedSoul = timersSkipUnmountedSoul "sancta-inbox-mark";
+          cleanupSkipsUnmountedSoul = timersSkipUnmountedSoul "sancta-inbox-cleanup";
+          isolatedMount = mount.what == inbox
+            && mount.options == "bind,nosuid,nodev,noexec"
+            && mount.mountConfig.DirectoryMode == "0700"
+            && mount.unitConfig.AssertPathIsMountPoint == soul;
+          writerStopsBeforeSoulUnmount = builtins.all (builtins.elem soulService)
+            [ mount.requires mount.after mount.bindsTo mount.partOf ]
+          && builtins.elem "sancta-soul-open.service" cfg.systemd.services.sancta-soul-mount.after
+          && builtins.elem "sancta-soul-open.service" cfg.systemd.services.sancta-soul-mount.requires;
+          readOnlyStatus = socket.ListenStream == "/run/sancta-inbox-status.sock"
+            && socket.SocketMode == "0660" && socket.SocketGroup == "sancta-inbox-status"
+            && cfg.systemd.services."sancta-inbox-status@".serviceConfig.ProtectSystem == "strict";
+          membraneSkipsHook = cfg.systemd.services.sancta-worker.environment.SANCTA_INBOX_SKIP_HOOK == "1";
+        };
+        failed = builtins.attrNames (nixpkgs.lib.filterAttrs (_: ok: !ok) checks);
+      in
+      if failed == [ ] then true
+      else builtins.throw "FAIL: Sancta inbox wiring — ${builtins.toJSON failed}";
+
+    sancta-choir-ssh-diag-account =
+      let
+        cfg = self.nixosConfigurations.sancta-choir.config;
+        u = cfg.users.users.diag;
+        failed = nixpkgs.lib.filter (c: !c.ok) [
+          { ok = u.isNormalUser; what = "diag is a normal user"; }
+          { ok = nixpkgs.lib.sort builtins.lessThan u.extraGroups == [ "sancta-inbox-status" "systemd-journal" ]; what = "diag can read journals and query the inbox status socket"; }
+          { ok = !(builtins.any (r: builtins.elem "diag" (r.users or [ ]) || builtins.elem "diag" (r.groups or [ ])) cfg.security.sudo.extraRules); what = "diag has no sudo rule"; }
+          { ok = (u.linger or null) != true; what = "diag has no linger"; }
+          { ok = u.password == null && u.hashedPassword == null && u.hashedPasswordFile == null && u.initialPassword == null && u.initialHashedPassword == null; what = "diag has no password"; }
+          { ok = !(builtins.elem "diag" cfg.services.soc-vigil-alarms.namedAccounts); what = "diag is not a soc-audit named account"; }
+        ];
+      in
+      if failed == [ ] then true
+      else builtins.throw "FAIL: diag account — failed checks: ${builtins.toJSON (map (c: c.what) failed)}";
+
+    sancta-choir-ssh-diag-keyfile =
+      let
+        key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDIAGDIAGDIAGDIAGDIAGDIAGDIAGDIAGDIAGDIAG diag-test";
+        cfg = (self.nixosConfigurations.sancta-choir.extendModules {
+          modules = [{
+            sancta-choir.adminKeys.diag = nixpkgs.lib.mkForce [ key ];
+            sancta-choir.adminKeys.macAddresses = nixpkgs.lib.mkForce [ "100.64.0.9" "fd7a:115c:a1e0::9" ];
+          }];
+        }).config;
+        e = cfg.environment.etc."ssh/authorized_keys.diag-2222";
+        lines = nixpkgs.lib.splitString "\n" (nixpkgs.lib.removeSuffix "\n" e.text);
+        line = builtins.head lines;
+        prefix = "restrict,command=\"";
+        suffix = "/bin/choir-diag\",from=\"100.64.0.9,fd7a:115c:a1e0::9\" ${key}";
+        mid = nixpkgs.lib.removeSuffix suffix (nixpkgs.lib.removePrefix prefix line);
+      in
+      if builtins.length lines == 1
+        && nixpkgs.lib.hasPrefix prefix line && nixpkgs.lib.hasSuffix suffix line
+        && nixpkgs.lib.hasPrefix "/nix/store/" mid && nixpkgs.lib.hasSuffix "-choir-diag" mid
+        && !(nixpkgs.lib.hasInfix "/" (nixpkgs.lib.removePrefix "/nix/store/" mid))
+        && e.mode == "0444" && e.user == "root" && e.group == "root"
+        # The key is not also in the global (port 22) key file.
+        && cfg.users.users.diag.openssh.authorizedKeys.keys == [ ]
+        && !(cfg.environment.etc ? "ssh/authorized_keys.d/diag" && nixpkgs.lib.hasInfix "diag-test" (cfg.environment.etc."ssh/authorized_keys.d/diag".text or ""))
+      then true
+      else builtins.throw "FAIL: diag key file: ${builtins.toJSON lines}";
+
+    sancta-choir-ssh-diag-match-block =
+      let
+        extra = self.nixosConfigurations.sancta-choir.config.services.openssh.extraConfig;
+        block = "Match User diag LocalPort 2222\n  AuthorizedKeysFile /etc/ssh/authorized_keys.diag-2222\n  AllowTcpForwarding no\n  AllowStreamLocalForwarding no\n  AllowAgentForwarding no\n  PermitTTY no\n  X11Forwarding no\n";
+        before = builtins.head (nixpkgs.lib.splitString "Match User diag LocalPort 2222" extra);
+        allow = builtins.filter (l: nixpkgs.lib.hasPrefix "  AllowUsers" l) (nixpkgs.lib.splitString "\n" extra);
+        words = nixpkgs.lib.splitString " " (nixpkgs.lib.removePrefix "  AllowUsers " (builtins.head allow));
+      in
+      if nixpkgs.lib.hasInfix block extra
+        && !(nixpkgs.lib.hasInfix "Match LocalPort 2222" before)
+        && builtins.length (nixpkgs.lib.splitString "\nMatch LocalPort 2222\n" extra) == 2
+        && builtins.length allow == 1 && builtins.elem "diag" words && !(builtins.elem "root" words)
+        && nixpkgs.lib.hasInfix "Match LocalPort 22\n  DenyUsers alexandru agent diag sancta sancta-inbox\n" extra
+        # diag is not named in the alexandru,agent block that reads authorized_keys.d.
+        && nixpkgs.lib.hasInfix "Match User alexandru,agent\n  AuthorizedKeysFile /etc/ssh/authorized_keys.d/%u\n" extra
+      then true
+      else builtins.throw "FAIL: diag Match block missing/misordered:\n${extra}";
+
+    sancta-choir-errorflow-alert =
+      let
+        inherit (nixpkgs) lib;
+        choir = self.nixosConfigurations.sancta-choir;
+        base = choir.config;
+        key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI${lib.concatStrings (lib.replicate 43 "A")} relay-test";
+        addresses = [ "100.64.0.9" "fd7a:115c:a1e0::9" ];
+        extend = enable: publicKey: macAddresses: extra: (choir.extendModules {
+          modules = [
+            {
+              services.errorflow-alert.enable = lib.mkForce enable;
+              services.errorflow-alert.publicKey = publicKey;
+              services.errorflow-alert.tailscaleSshAclChecked = lib.mkDefault true;
+              sancta-choir.adminKeys.macAddresses = lib.mkForce macAddresses;
+            }
+            extra
+          ];
+        }).config;
+        cfg = extend true key addresses { };
+        unprovisioned = extend true null addresses { };
+        disabledWithKey = extend false key addresses { };
+        # Choir's rendered extraConfig on origin/main at bbcf96a3c, with only the
+        # SFTP server's package path normalized so OpenSSH upgrades can change it.
+        inactiveSshHash = "d1868f36392f90c630025cb09c665f7e4428ab675610045f663069a85320e41a";
+        sameInactiveSsh = c:
+          let
+            ssh = c.services.openssh;
+            text = lib.replaceStrings
+              [ "${ssh.package}/libexec/sftp-server" ]
+              [ "/libexec/sftp-server" ]
+              ssh.extraConfig;
+          in
+          builtins.hashString "sha256" text == inactiveSshHash;
+        keyFile = "ssh/authorized_keys.errorflow-alert-2223";
+        sshdConfigFile = "ssh/errorflow-alert-sshd_config";
+        absent = c:
+          !(c.users.users ? errorflow-alert || c.users.users ? errorflow-send
+            || c.users.groups ? errorflow-alert || c.users.groups ? errorflow-send
+            || c.environment.etc ? ${keyFile} || c.environment.etc ? ${sshdConfigFile}
+            || c.systemd.sockets ? errorflow-alert || c.systemd.services ? errorflow-alert-sshd
+            || c.environment.etc ? "pam.d/errorflow-alert-sshd" || c.systemd.services ? errorflow-alert-ledger
+            || c.systemd.services ? errorflow-alert-send || c.systemd.services ? errorflow-alert-overflow
+            || c.systemd.timers ? errorflow-alert-overflow
+            || lib.any (lib.hasInfix "errorflow-alert") c.systemd.tmpfiles.rules
+            || lib.hasInfix "errorflow-alert" c.services.openssh.extraConfig);
+        rejects = c: lib.any
+          (a: !a.assertion && lib.hasPrefix "errorflow-alert requires" a.message)
+          c.assertions;
+        keyEntry = cfg.environment.etc.${keyFile};
+        account = cfg.users.users.errorflow-alert;
+        sendUser = cfg.users.users.errorflow-send;
+        privateAccount = user: group:
+          user.isSystemUser && user.group == group && user.extraGroups == [ ]
+          && !user.createHome && user.home == "/var/empty" && user.linger != true
+          && user.password == null && user.hashedPassword == null && user.hashedPasswordFile == null
+          && user.initialPassword == null && user.initialHashedPassword == null
+          && user.openssh.authorizedKeys.keys == [ ] && user.openssh.authorizedKeys.keyFiles == [ ];
+        package = lib.removeSuffix "/bin/errorflow-alert-gate" account.shell;
+        ssh = cfg.services.openssh.extraConfig;
+        genericMatch = "Match LocalPort 2222";
+        sshdUnit = cfg.systemd.services.errorflow-alert-sshd;
+        sshdText = cfg.systemd.units."errorflow-alert-sshd.service".text;
+        sshdPreStart = sshdUnit.serviceConfig.ExecStartPre or "";
+        rejectsRenderedUnit = text:
+          let
+            overridden = extend true key addresses {
+              systemd.units."errorflow-alert-sshd.service".text = lib.mkForce text;
+            };
+          in
+          lib.any (a: !a.assertion && lib.hasPrefix "errorflow-alert requires the dedicated sshd" a.message)
+            overridden.assertions
+          && !(builtins.tryEval (forceEval overridden)).success;
+        relaySsh = cfg.environment.etc.${sshdConfigFile}.text;
+        socketUnit = cfg.systemd.sockets.errorflow-alert;
+        sendUnit = cfg.systemd.services.errorflow-alert-send;
+        overflowUnit = cfg.systemd.services.errorflow-alert-overflow;
+        socket = socketUnit.socketConfig;
+        send = sendUnit.serviceConfig;
+        overflow = overflowUnit.serviceConfig;
+        ledgerUnitName = "errorflow-alert-ledger.service";
+        requiresLedger = unit: lib.elem ledgerUnitName unit.requires && lib.elem ledgerUnitName unit.after;
+        timer = cfg.systemd.timers.errorflow-alert-overflow;
+        credentialPath = cfg.age.secrets.backup-telegram-env.path;
+        dedicated = extend true key addresses {
+          services.errorflow-alert.telegramSecret = "relay-test";
+          age.secrets.relay-test = {
+            # Eval-only metadata. There is no secret material in this fixture.
+            file = base.age.secrets.backup-telegram-env.file;
+            path = "/run/agenix/relay-test";
+          };
+        };
+        sandbox = service:
+          service.User == "errorflow-send" && service.Group == "errorflow-send"
+          && service.NoNewPrivileges && service.ProtectSystem == "strict" && service.ProtectHome
+          && service.PrivateTmp && service.PrivateDevices && service.UMask == "0077"
+          && service.CapabilityBoundingSet == "" && service.AmbientCapabilities == ""
+          && service.RestrictAddressFamilies == [ "AF_UNIX" "AF_INET" "AF_INET6" ]
+          && service.StateDirectory == "errorflow-alert" && service.StateDirectoryMode == "0700";
+        cleanUnit = name:
+          let unit = cfg.systemd.units."${name}.service".text;
+          in lib.hasInfix "LoadCredential=telegram-env:${credentialPath}\n" unit
+            && lib.hasInfix "SetCredential=telegram-env:unavailable\n" unit
+            && lib.all (value: !(lib.hasInfix value unit))
+            [ "EnvironmentFile=" "TELEGRAM_BOT_TOKEN" "TELEGRAM_CHAT_ID" "backup-telegram-env.age" ];
+        checks = {
+          disabled = !base.services.errorflow-alert.enable && base.services.errorflow-alert.publicKey == null
+            && !base.services.errorflow-alert.tailscaleSshAclChecked
+            && absent base && absent unprovisioned && absent disabledWithKey;
+          inactiveSsh = lib.all sameInactiveSsh [ base unprovisioned disabledWithKey ];
+          enabled = !rejects cfg;
+          activationGates = lib.all (override: rejects (extend true key addresses override)) [
+            { services.errorflow-alert.tailscaleSshAclChecked = false; }
+            { systemd.services.errorflow-alert-sshd.enable = false; }
+            { systemd.services.errorflow-alert-sshd.serviceConfig.TasksMax = lib.mkForce "infinity"; }
+            { systemd.services.errorflow-alert-sshd.serviceConfig.MemoryMax = lib.mkForce "infinity"; }
+            { environment.etc.${sshdConfigFile}.text = lib.mkForce "Port 2223\n"; }
+            { security.pam.services.errorflow-alert-sshd.startSession = lib.mkForce true; }
+            { networking.firewall.allowedTCPPorts = [ 2223 ]; }
+            { networking.firewall.interfaces.eth0.allowedTCPPortRanges = [{ from = 2200; to = 2300; }]; }
+          ];
+          renderedLimits = lib.all rejectsRenderedUnit [
+            (lib.replaceStrings [ "TasksMax=32\n" ] [ "" ] sshdText)
+            (lib.replaceStrings [ "MemoryMax=128M\n" ] [ "" ] sshdText)
+            (lib.replaceStrings [ "TasksMax=32\n" ] [ "TasksMax=32\nTasksMax = infinity\n" ] sshdText)
+          ];
+          runtimeLimits = lib.hasSuffix "-errorflow-alert-listen-addresses" sshdPreStart
+            && lib.all (line: lib.elem line (lib.splitString "\n" sshdText)) [
+            "ExecStartPre=${sshdPreStart}"
+            "MemorySwapMax=0"
+          ];
+          invalidKeys = lib.all (bad: rejects (extend true bad addresses { })) [
+            "restrict ${key}"
+            "${key}\n${key}"
+            "${key}\r"
+            "${key} extra"
+            "${key}\textra"
+            (lib.replaceStrings [ "ssh-ed25519" ] [ "ssh-rsa" ] key)
+            "ssh-ed25519 AAAA"
+          ];
+          invalidAddresses = lib.all (bad: rejects (extend true key bad { })) [
+            [ ]
+            [ "100.64.0.9" ]
+            [ "100.64.0.9" "fd7a:115c:a1e0::9" "::1" ]
+            [ "100.64.0.9/32" "fd7a:115c:a1e0::9" ]
+            [ "100.64.0.256" "fd7a:115c:a1e0::9" ]
+            [ "100.63.0.9" "fd7a:115c:a1e0::9" ]
+            [ "100.64.0.9" "fd7a:115c:a1e0::9/128" ]
+            [ "100.64.0.9" "fd7a:115c:a1e0:::9" ]
+            [ "100.64.0.9" "fd7a:115c:a1e0:1:2:3:4:5:6" ]
+            [ "100.64.0.9" "fd7a:115c:a1e1::9" ]
+            [ "100.64.0.9,127.0.0.1" "fd7a:115c:a1e0::9" ]
+          ];
+          accounts = privateAccount account "errorflow-alert" && privateAccount sendUser "errorflow-send"
+            && cfg.users.groups ? errorflow-alert && cfg.users.groups ? errorflow-send
+            && lib.hasPrefix "/nix/store/" package && lib.hasSuffix "-errorflow-alert" package
+            && lib.all
+            (rule: lib.intersectLists [ "errorflow-alert" "errorflow-send" ]
+              ((rule.users or [ ]) ++ (rule.groups or [ ])) == [ ])
+            cfg.security.sudo.extraRules;
+          key = keyEntry.text == ''restrict,from="100.64.0.9,fd7a:115c:a1e0::9",command="${package}/bin/errorflow-alert-submit" ${key}'' + "\n"
+            && keyEntry.mode == "0444" && keyEntry.user == "root" && keyEntry.group == "root";
+          ssh = lib.hasInfix "Match LocalPort 22\n  DenyUsers alexandru agent diag sancta sancta-inbox errorflow-alert\n" ssh
+            && lib.hasInfix "${genericMatch}\n  AllowUsers alexandru agent sancta diag sancta-inbox\n" ssh
+            && !(lib.hasInfix keyFile ssh)
+            && lib.all (line: lib.elem line (lib.splitString "\n" relaySsh)) [
+            "Port 2223"
+            "ListenAddress 127.0.0.1"
+            "ListenAddress ::1"
+            "Include /run/errorflow-alert-sshd/tailnet.conf"
+            "AllowUsers errorflow-alert"
+            "AuthorizedKeysFile /etc/${keyFile}"
+            "AuthorizedKeysCommand none"
+            "TrustedUserCAKeys none"
+            "AuthenticationMethods publickey"
+            "DisableForwarding yes"
+            "PermitTTY no"
+            "PermitUserRC no"
+            "PAMServiceName errorflow-alert-sshd"
+            "MaxSessions 1"
+            "PerSourcePenalties crash:30s max:30s"
+            "UnusedConnectionTimeout 15s"
+            "ChannelTimeout session:*=20s"
+            "ClientAliveInterval 5s"
+            "ClientAliveCountMax 2"
+          ]
+            && sshdUnit.serviceConfig.TasksMax == 32 && sshdUnit.serviceConfig.MemoryMax == "128M"
+            && lib.elem "firewall.service" sshdUnit.bindsTo && lib.elem "firewall.service" sshdUnit.after
+            && !cfg.security.pam.services.errorflow-alert-sshd.startSession;
+          transport = !cfg.services.openssh.openFirewall && cfg.networking.firewall.enable
+            && builtins.elem "tailscale0" cfg.networking.firewall.trustedInterfaces
+            && builtins.elem "--ssh" cfg.services.tailscale.extraUpFlags
+            && cfg.networking.firewall.allowedTCPPorts == base.networking.firewall.allowedTCPPorts
+            && cfg.networking.firewall.allowedTCPPortRanges == base.networking.firewall.allowedTCPPortRanges
+            && cfg.networking.firewall.trustedInterfaces == base.networking.firewall.trustedInterfaces
+            && cfg.networking.firewall.interfaces == base.networking.firewall.interfaces;
+          socket = socket.ListenStream == "/run/errorflow-alert.sock" && socket.SocketMode == "0600"
+            && socket.SocketUser == "errorflow-alert" && socket.SocketGroup == "errorflow-alert"
+            && socket.Service == "errorflow-alert-send.service" && !socket.Accept && socket.Backlog == 8
+            && socketUnit.wantedBy == [ "multi-user.target" ] && !socketUnit.unitConfig.DefaultDependencies;
+          ledgerDependencies = lib.all requiresLedger [ socketUnit sendUnit overflowUnit ]
+            && lib.elem "errorflow-alert.socket" cfg.systemd.services.errorflow-alert-ledger.wants;
+          services = sandbox send && sandbox overflow && timer.timerConfig.OnCalendar == "minutely"
+            && timer.wantedBy == [ "timers.target" ] && overflow.Type == "oneshot"
+            && send.ExecStart == "${package}/bin/errorflow-alert-send"
+            && overflow.ExecStart == send.ExecStart + " --overflow";
+          credential = send.LoadCredential == [ "telegram-env:${credentialPath}" ]
+            && overflow.LoadCredential == send.LoadCredential
+            && !rejects dedicated
+            && dedicated.systemd.services.errorflow-alert-send.serviceConfig.LoadCredential == [ "telegram-env:/run/agenix/relay-test" ]
+            && rejects (extend true key addresses { services.errorflow-alert.telegramSecret = "absent"; })
+            && lib.all
+            (path: rejects (extend true key addresses {
+              age.secrets.backup-telegram-env.path = lib.mkForce path;
+            }))
+            [ "/nix/store/relay-test" "/run/../nix/store/relay-test" ]
+            && cleanUnit "errorflow-alert-send" && cleanUnit "errorflow-alert-overflow";
+        };
+        failed = builtins.attrNames (lib.filterAttrs (_: ok: !ok) checks);
+      in
+      if failed == [ ] then forceEval cfg
+      else builtins.throw "FAIL: choir urgent alert relay — ${builtins.toJSON failed}";
+
+    # The Sancta agent commits under a declared noreply identity.
+    sancta-choir-git-identity =
+      let
+        hm = self.nixosConfigurations.sancta-choir.config.home-manager.users.sancta;
+        git = hm.programs.git;
+        text = hm.xdg.configFile."git/config".text;
+      in
+      if git.enable
+        && !(nixpkgs.lib.hasInfix "[gpg" text)
+        && git.settings.user.name == "Sancta"
+        && git.settings.user.email == "249759755+sanioc-code@users.noreply.github.com"
+      then true
+      else builtins.throw "FAIL: Sancta's git identity: ${builtins.toJSON git.settings.user}";
+
+    # As shipped: exactly the owner's Mac diag key, rendered only into the
+    # 2222-only key file with the forced dispatcher and the Mac's tailnet
+    # addresses; nothing for diag in the global (port 22) key files.
+    sancta-choir-ssh-diag-shipped =
+      let
+        cfg = self.nixosConfigurations.sancta-choir.config;
+        key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG8d4J9izfwux3wlYMohSatSbH+jEuOSa3EJhpS44LWz choir-diag@mac";
+        e = cfg.environment.etc."ssh/authorized_keys.diag-2222";
+        lines = nixpkgs.lib.splitString "\n" (nixpkgs.lib.removeSuffix "\n" e.text);
+        line = builtins.head lines;
+      in
+      if cfg.sancta-choir.adminKeys.diag == [ key ]
+        && builtins.length lines == 1
+        && nixpkgs.lib.hasPrefix "restrict,command=\"/nix/store/" line
+        && nixpkgs.lib.hasSuffix "-choir-diag/bin/choir-diag\",from=\"100.77.178.43,fd7a:115c:a1e0::a73a:b22b\" ${key}" line
+        && cfg.users.users.diag.openssh.authorizedKeys.keys == [ ]
+        && cfg.users.users.diag.openssh.authorizedKeys.keyFiles == [ ]
+        && !(cfg.environment.etc ? "ssh/authorized_keys.d/diag")
+      then true
+      else builtins.throw "FAIL: shipped diag key file: ${builtins.toJSON (e.text or null)}";
+
+    sancta-choir-ssh-diag-nonplain-key-rejected = shouldFail "sancta-choir: option-bearing diag key rejected" {
+      modules = [
+        ../hosts/sancta-choir/ssh-admin.nix
+        {
+          sancta-choir.adminKeys.diag = [ "command=\"/bin/sh\" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDUMMYDUMMYDUMMYDUMMYDUMMYDUMMYDUMMYDUMMYDUMM evil" ];
+          sancta-choir.adminKeys.macAddresses = [ "100.64.0.9" ];
+        }
+      ];
+    };
+
+    sancta-choir-ssh-diag-no-addresses-rejected = shouldFail "sancta-choir: diag keys without macAddresses rejected" {
+      modules = [
+        ../hosts/sancta-choir/ssh-admin.nix
+        {
+          sancta-choir.adminKeys.diag = [ "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDUMMYDUMMYDUMMYDUMMYDUMMYDUMMYDUMMYDUMMYDUMM a" ];
+        }
+      ];
+    };
+
   };
 
   # ── Build the check derivation ──────────────────────────────────
@@ -2277,7 +3891,7 @@ let
 in
 pkgs.runCommand "module-eval-tests"
 {
-  nativeBuildInputs = [ pkgs.gnugrep ];
+  nativeBuildInputs = [ pkgs.git pkgs.gnugrep ];
   passthru = { inherit tests; };
 }
   # deepSeq ensures all test thunks are forced before the builder runs.
