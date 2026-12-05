@@ -4,6 +4,8 @@ The relay ships disabled. Before enabling it with a key, verify that the effecti
 
 Use tailnet TCP **2223** for the relay account. The dedicated `errorflow-alert-sshd.service` admits only the relay account and its key is restricted to the configured Mac tailnet addresses. Its cgroup allows 32 tasks and 128 MiB with no swap. The owner continues to use TCP **2222**. Keep 2223 out of public firewall rules.
 
+At startup, the service checks `pids.max`, `memory.max`, and `memory.swap.max`. It refuses to start if any of these files is missing or has an unexpected value.
+
 ## Owner activation
 
 1. Restrict access to choir's TCP 2223 in the effective tailnet ACL to the Mac. Check broader grants for overlapping access. Any peer that can reach the port can occupy pre-authentication slots before the key's `from=` restriction applies.
@@ -19,7 +21,7 @@ Update the Mac client to use port 2223, pin the verified choir Ed25519 host key 
 
 Before activation, verify that persistent SSH exit `255` appears as a relay failure in the Mac digest. Stopping the firewall stops the relay listener. After starting the firewall again, run `sudo systemctl start errorflow-alert-sshd.service` on choir and verify the relay probe from the Mac.
 
-The relay's `PerSourcePenalties max:30s` caps accumulated penalties from a source address. After a flood from the Mac's source address, new relay connections from that address can still fail before the SSH banner for about 30 seconds after the last penalty is recorded. Continued traffic that incurs penalties can renew the block. OpenSSH also retains its default 90-second penalty for a pre-authentication crash when creating a fresh penalty entry. Check for penalty messages with `sudo journalctl -b -u errorflow-alert-sshd.service --grep='[Pp]enalt'` if the Mac cannot reconnect.
+With `PerSourcePenalties crash:30s max:30s`, a flood or pre-authentication crash can block new relay connections from the Mac's source address. The block can last up to about 30 seconds after the last penalty. Continued traffic that incurs penalties renews the block. If the Mac cannot reconnect, check for penalties with `sudo journalctl -b -u errorflow-alert-sshd.service --grep='[Pp]enalt'`.
 
 `I-relay-probe tool relay:probe` checks local readiness without consuming quota or calling Telegram. Exit `75` defers the request before admission. Exit `4` means an attempt may have been reserved or delivered. Retry that outcome at most once using the same ID. An unconfirmed overflow summary is eligible for one retry after one hour, subject to both quota windows. Every attempt spends quota. After the retry, the next summary is eligible 24 hours after that retry's reservation.
 

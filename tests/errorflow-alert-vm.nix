@@ -257,6 +257,7 @@ pkgs.testers.runNixOSTest {
         for prop, limit, expected in (
             ("TasksMax", "pids.max", "32"),
             ("MemoryMax", "memory.max", "134217728"),
+            ("MemorySwapMax", "memory.swap.max", "0"),
         ):
             try:
                 choir.succeed(f"printf '[Service]\\n{prop}=infinity\\n' > {dropin} && systemctl daemon-reload")
