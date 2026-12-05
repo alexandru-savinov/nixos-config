@@ -219,7 +219,17 @@ cp "$config" "$r/.gitleaks.toml"
 printf '\n# %s\n' "$LINE" >>"$r/.gitleaks.toml"
 git -C "$r" add -A && git -C "$r" commit -q -m relative-config
 scan "$script" "$r" "$b" HEAD "$work/empty-policy" .gitleaks.toml
-expect_caught "r2/#2 relative .gitleaks.toml is scanned" "$RULE" "$VALUE" $?
+rc_r2=$?
+expect_caught "r2/#2 relative .gitleaks.toml is scanned" "$RULE" "$VALUE" "$rc_r2"
+if [ "$rc_r2" -ne 1 ]; then
+    # Diagnostics only (synthetic value; no matched text is printed): which
+    # gitleaks code path dropped the candidate in this environment.
+    echo "diag r2/#2: scanner output:"; sed 's/^/  | /' "$work/out"
+    echo "diag r2/#2: gitleaks trace (skip/allow lines only):"
+    (cd "$r" && gitleaks git --log-opts="$b..HEAD" --config "$r/.gitleaks.toml" --log-level trace --no-banner --redact=100 . 2>&1) \
+        | grep -iE 'skip|allow|config|baseline|fragment' | grep -viE 'sk-or|secret=' | head -20 | sed 's/^/  | /'
+    echo "diag r2/#2: pwd -P in repo: $(cd "$r" && pwd -P)"
+fi
 
 r=$(newrepo) || exit 1
 b=$(git -C "$r" rev-parse HEAD)
