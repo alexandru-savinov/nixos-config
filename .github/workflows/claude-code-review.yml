@@ -25,9 +25,83 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
-          fetch-depth: 1
+          fetch-depth: 0
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@08dcb3a5e62fa31e2da3d490afc4176ef55ecd72 # v30
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      # This pull_request workflow itself can still be changed by the PR.
+      - name: Secret gate
+        id: secretgate
+        continue-on-error: true
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          umask 077
+          result=error
+          gate_dir=
+          finish() {
+            if [[ -n $gate_dir ]]; then
+              rm -rf -- "$gate_dir" || result=error
+            fi
+            printf 'result=%s\n' "$result" >> "$GITHUB_OUTPUT"
+          }
+          trap finish EXIT
+
+          gate_dir=$(mktemp -d "$RUNNER_TEMP/review-secret-gate.XXXXXX")
+          base=$(git merge-base "$BASE_SHA" "$HEAD_SHA")
+          script=scripts/ci/review-secret-gate.sh
+          script_mode=$(git ls-tree --format='%(objectmode)' "$BASE_SHA" -- "$script")
+          if [[ -z $script_mode ]]; then
+            # Bootstrap only: the introducing PR must supply the script until it lands on base.
+            git show "$HEAD_SHA:$script" > "$gate_dir/gate.sh"
+          else
+            [[ $script_mode == 100644 || $script_mode == 100755 ]]
+            git show "$BASE_SHA:$script" > "$gate_dir/gate.sh"
+          fi
+
+          config_mode=$(git ls-tree --format='%(objectmode)' "$BASE_SHA" -- .gitleaks.toml)
+          if [[ -n $config_mode ]]; then
+            [[ $config_mode == 100644 || $config_mode == 100755 ]]
+            git show "$BASE_SHA:.gitleaks.toml" > "$gate_dir/gitleaks.toml"
+          fi
+
+          # Resolve Gitleaks with the base commit's Nix inputs as well.
+          mkdir "$gate_dir/flake"
+          git show "$BASE_SHA:flake.nix" > "$gate_dir/flake/flake.nix"
+          git show "$BASE_SHA:flake.lock" > "$gate_dir/flake/flake.lock"
+          scan_status=0
+          scan_result=$(nix shell --no-update-lock-file --inputs-from "path:$gate_dir/flake" nixpkgs#gitleaks \
+            --command bash "$gate_dir/gate.sh" "$base" "$HEAD_SHA" "$gate_dir/gitleaks.toml" \
+            2>/dev/null) || scan_status=$?
+          case "$scan_status:$scan_result" in
+            0:clean) result=clean ;;
+            1:found) result=found ;;
+          esac
+
+      - name: Post secret-gate notice
+        if: ${{ !cancelled() && steps.secretgate.outputs.result != 'clean' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          notice='Automated review skipped: the secret scan flagged this change (or could not complete). No scan details are posted here. A maintainer should check the change locally.'
+          existing=$(gh api --paginate "repos/$REPO/issues/$PR/comments" \
+            --jq '.[] | (.body // "") | split("\n")[0]') || exit 1
+          if ! grep -Fqx -- "$notice" <<< "$existing"; then
+            gh pr comment "$PR" --repo "$REPO" --body "$notice" > /dev/null || exit 1
+          fi
+          exit 1
 
       - name: Run Claude Code Review
+        if: steps.secretgate.outputs.result == 'clean'
         id: claude-review
         uses: anthropics/claude-code-action@4fa93a88de49bbef68b10eb15aabedf28ca0e1ed # v1.0.271
         with:
@@ -40,12 +114,12 @@ jobs:
             You are a code reviewer. Review this pull request thoroughly.
 
             ## Step 1: Read the PR diff
-            Run: gh pr diff ${{ github.event.pull_request.number }}
+            Run: git diff --no-ext-diff --no-textconv ${{ github.event.pull_request.base.sha }}...${{ github.event.pull_request.head.sha }} --
 
             Run that as a single Bash command, without pipes, redirects, shell
-            substitutions, environment prefixes, or additional commands. Only
-            the explicitly allowed gh read commands are available; use their
-            built-in --json/--jq options when you need filtered metadata.
+            substitutions, environment prefixes, or additional commands. Use
+            the allowed gh read commands with their built-in --json/--jq options
+            when you need filtered metadata.
             Do not keep retrying denied shell variants. Use Read, Grep and Glob
             to inspect repository files. Return the required structured result
             instead of writing files or using shell redirection. If unavailable evidence
@@ -198,13 +272,15 @@ jobs:
           # one that does not depend on the model choosing to use it correctly.
           # Pinned reviewer: Claude Fable 5.2, newest Fable per the models
           # overview (2026-11-10). Unset, the action picks its own default.
+          # Pin the diff command to the event SHAs so a new push cannot change
+          # the diff after the scan has passed.
           claude_args: >-
             --model claude-fable-5-2
-            --allowed-tools "Bash(gh issue view:*),Bash(gh search:*),Bash(gh issue list:*),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr list:*),Read,Grep,Glob"
+            --allowed-tools "Bash(gh issue view:*),Bash(gh search:*),Bash(gh issue list:*),Bash(git diff --no-ext-diff --no-textconv ${{ github.event.pull_request.base.sha }}...${{ github.event.pull_request.head.sha }} --),Bash(gh pr view:*),Bash(gh pr list:*),Read,Grep,Glob"
             --json-schema '{"type":"object","additionalProperties":false,"properties":{"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"properties":{"severity":{"type":"string","enum":["CRITICAL","HIGH","MEDIUM","LOW"]},"path":{"type":"string","minLength":1},"line":{"type":"integer","minimum":1},"side":{"type":"string","enum":["LEFT","RIGHT"]},"body":{"type":"string","minLength":1}},"required":["severity","path","line","side","body"]}}},"required":["findings"]}'
 
       - name: Materialize review report
-        if: always()
+        if: always() && steps.secretgate.outputs.result == 'clean'
         env:
           REVIEW_ACTION_OUTCOME: ${{ steps.claude-review.outcome }}
           REVIEW_OUTPUT: ${{ steps.claude-review.outputs.structured_output }}
@@ -238,7 +314,7 @@ jobs:
           mv "$report" review-findings.json
 
       - name: Diagnose missing review report
-        if: always()
+        if: always() && steps.secretgate.outputs.result == 'clean'
         continue-on-error: true
         env:
           REVIEW_EXECUTION_FILE: ${{ steps.claude-review.outputs.execution_file }}
@@ -251,7 +327,7 @@ jobs:
             def bash_kind:
               . as $command |
               ["pwd", "git branch", "git status", "git diff", "git show",
-               "cat", "sed", "rg", "head", "tail", "gh pr diff", "gh pr view"] |
+               "cat", "sed", "rg", "head", "tail", "gh pr view"] |
               map(. as $prefix | select($command == $prefix or ($command | startswith($prefix + " ")))) |
               "Bash/" + (first // "other");
             [.[] | .. | objects | .permission_denials? // empty | .[]? |
@@ -266,7 +342,7 @@ jobs:
       # LOW findings into one advisory comment. Runs before the verdict gate so
       # findings still reach the PR when the verdict is CRITICAL.
       - name: Post findings as review threads
-        if: always()
+        if: always() && steps.secretgate.outputs.result == 'clean'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR: ${{ github.event.pull_request.number }}
@@ -434,7 +510,7 @@ jobs:
           fi
 
       - name: Check review verdict
-        if: always()
+        if: always() && steps.secretgate.outputs.result == 'clean'
         run: |
           # Derive the verdict from review-findings.json — the file the review
           # step is already REQUIRED to write and that the earlier "validate"

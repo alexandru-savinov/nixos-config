@@ -419,6 +419,9 @@
           # The report must come from successful schema-validated action output.
           claude-review-report = import ./tests/claude-review-report.nix { inherit pkgs; };
 
+          # Keep commits with detected secrets away from the automated reviewer.
+          review-secret-gate = import ./tests/review-secret-gate.nix { inherit pkgs; };
+
           # Heartbeat membrane-reflection guard (#519): runs the shared
           # trusted-context jq against fractional-second (…NNN Z) fixtures —
           # the real new Date().toISOString() form — and asserts the parsed
