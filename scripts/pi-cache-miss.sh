@@ -9,8 +9,8 @@
 #   (nixos-raspberrypi.cachix.org) already holds. That only holds while the
 #   vendor cache still HAS those paths. A lock bump to an uncached rev, or an
 #   eviction on the vendor side, turns `nixos-rebuild` on the 4 GB Pi into a
-#   multi-hour kernel build. This script catches that in the flake-update PR,
-#   not on the device.
+#   multi-hour kernel build. Run it on any lock-update PR to catch that
+#   before it reaches the device.
 #
 # What it does (evaluation only, nothing is built or downloaded):
 #   1. `nix build --dry-run` on each host's system.build.toplevel and parses
