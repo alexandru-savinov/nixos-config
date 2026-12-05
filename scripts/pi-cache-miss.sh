@@ -18,11 +18,10 @@ usage() {
 # Disable import-from-derivation so evaluation cannot start a build.
 build_cmd() {
   local store=$1 attr=$2 substituters=$3 keys=$4
+  # Evaluate into the checked store too, so the planned .drv files exist
+  # there. With a separate eval store a remote store cannot see them and the
+  # dry run lists them as unknown paths.
   BUILD_CMD=(nix build --dry-run --log-format raw --store "$store")
-  case "$store" in
-    local://*|unix://*|file://*|local-overlay://*) ;;
-    *://*) BUILD_CMD+=(--eval-store auto) ;;
-  esac
   BUILD_CMD+=(
     --option allow-import-from-derivation false
     --option narinfo-cache-positive-ttl 0

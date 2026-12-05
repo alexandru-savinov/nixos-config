@@ -140,8 +140,8 @@ substituters='https://nixos-raspberrypi.cachix.org https://cache.nixos.org'
 keys='vendor.example-1:Zml4dHVyZQ== cache.nixos.org-1:Zml4dHVyZQ=='
 attr='/fixture/checkout#nixosConfigurations.rpi5.config.system.build.toplevel'
 for store in '/tmp/fresh store' 'ssh-ng://root@rpi5' auto; do
+  # No separate eval store: the planned .drv files must exist in the checked store.
   eval_store=no
-  if [[ $store == ssh-ng:* ]]; then eval_store=yes; fi
   build_cmd "$store" "$attr" "$substituters" "$keys"
   assert_argv "$store" "$eval_store" "$attr" "${BUILD_CMD[@]}"
   pass "rows 1 and 7: build argv for $store"
@@ -239,7 +239,7 @@ grep -Fq 'paths already present in the target store are omitted' "$work/markdown
 [[ $(cat "$work/github") == $'miss=false\nfailed=false' ]] || fail 'OK GitHub outputs'
 argv=()
 while IFS= read -r arg; do argv+=("$arg"); done <"$FIXTURE_CALLS.argv"
-assert_argv ssh-ng://root@rpi5 yes "$attr" "${argv[@]}"
+assert_argv ssh-ng://root@rpi5 no "$attr" "${argv[@]}"
 pass 'trusted group caller and default remote target'
 
 FIXTURE_UID=1000 run_cli 2
