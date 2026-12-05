@@ -3770,7 +3770,7 @@ let
             "PermitUserRC no"
             "PAMServiceName errorflow-alert-sshd"
             "MaxSessions 1"
-            "PerSourcePenalties max:30s"
+            "PerSourcePenalties crash:30s max:30s"
             "UnusedConnectionTimeout 15s"
             "ChannelTimeout session:*=20s"
             "ClientAliveInterval 5s"

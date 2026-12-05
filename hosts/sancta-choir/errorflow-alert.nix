@@ -42,6 +42,7 @@ let
     }
     check_limit pids.max ${toString sshdTasksMax}
     check_limit memory.max ${toString (sshdMemoryMiB * 1024 * 1024)}
+    check_limit memory.swap.max 0
 
     listen_addresses() {
       family="$1"
@@ -86,7 +87,7 @@ let
     PermitUserRC no
     MaxSessions 1
     MaxStartups 8:30:16
-    PerSourcePenalties max:30s
+    PerSourcePenalties crash:30s max:30s
     LoginGraceTime 10s
     UnusedConnectionTimeout 15s
     ChannelTimeout session:*=20s
