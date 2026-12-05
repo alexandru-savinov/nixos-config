@@ -85,6 +85,20 @@ check_plan_status 'heavy kernel with allowlisted warnings' 1 0 fresh "$work/heav
 [[ ${HEAVY_BUILDS[*]} == linux_rpi-bcm2712-6.12.47 ]] || fail 'heavy build names'
 check_plan_status 'non-zero dry-run exit with otherwise clean text' 2 17 fresh "$work/assembly"
 
+# Fresh mode evaluates into the empty store, so source copies precede the plan
+# (seen live on the build host). Accepted only before the first plan header.
+{
+  printf '%s\n' "copying path '/nix/store/ahajgxi30y3bzc56cz1j7jv5lkncqy96-source' from 'https://cache.nixos.org'..."
+  printf '%s\n' "copying path '/nix/store/ql4j44rlvj25p1dbpxx29bpclw0r8xlg-source' from 'https://nixos-raspberrypi.cachix.org'..."
+  cat "$work/heavy"
+} >"$work/eval-copies"
+check_plan_status 'eval-time source copies before the plan' 1 0 fresh "$work/eval-copies"
+{
+  cat "$work/heavy"
+  printf '%s\n' "copying path '/nix/store/ahajgxi30y3bzc56cz1j7jv5lkncqy96-source' from 'https://cache.nixos.org'..."
+} >"$work/late-copy"
+check_plan_status 'source copy after a plan header' 2 0 fresh "$work/late-copy"
+
 cat >"$work/count" <<'EOF'
 this derivation will be built:
   /nix/store/xcd409svjdd7ymvk0s4c2w66hwm242vj-linux_rpi-bcm2712-6.12.47.drv

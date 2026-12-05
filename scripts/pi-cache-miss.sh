@@ -57,11 +57,16 @@ classify() {
   local fetch_one="^this path $fetched$"
   local fetch_many="^these $plural paths $fetched$"
   local path_line='^[[:blank:]]+/nix/store/[0-9abcdfghijklmnpqrsvwxyz]{32}-([a-zA-Z0-9+._?=-]+)$'
+  # In fresh mode evaluation copies flake sources into the empty store first;
+  # those copies are accepted only before the first plan header.
+  local eval_copy="^copying path '/nix/store/[0-9abcdfghijklmnpqrsvwxyz]{32}-[a-zA-Z0-9+._?=-]+' from 'https://[A-Za-z0-9.-]+(/[A-Za-z0-9._/-]*)?'\\.\\.\\.$"
 
   HEAVY_BUILDS=()
   [[ $nix_rc == 0 ]] || return 2
   while IFS= read -r line || [[ -n $line ]]; do
     if harmless_line "$line"; then
+      continue
+    elif [[ $block == 0 && $line =~ $eval_copy ]]; then
       continue
     elif [[ $line =~ $path_line ]]; then
       name=${BASH_REMATCH[1]}
