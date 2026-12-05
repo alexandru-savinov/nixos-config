@@ -3636,9 +3636,10 @@ let
         # Choir's rendered extraConfig on origin/main at bbcf96a3c, with only the
         # SFTP server's package path normalized so OpenSSH upgrades can change it.
         # NixOS 26.11 (OpenSSH 10.6p2): the rendered config drops "Banner none"
-        # (now the default) and adds HostKey /etc/ssh/ssh_host_mldsa44_ed25519_key.
-        # No other line changed against 25.11 (hash d1868f36...).
-        inactiveSshHash = "a3d90a08219418ea1cc0d9b73246fa38b59be29019d0b3401d00d2e44e8c20b0";
+        # (now the default). Host keys stay pinned to rsa and ed25519
+        # (networking.nix), so no new HostKey line. No other line changed
+        # against 25.11 (hash d1868f36...).
+        inactiveSshHash = "ba927647c56f3bd71a67c10b855c8926ce8aba081d526e9610a15071665fe5f1";
         sameInactiveSsh = c:
           let
             ssh = c.services.openssh;
