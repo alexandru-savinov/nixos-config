@@ -3635,7 +3635,10 @@ let
         disabledWithKey = extend false key addresses { };
         # Choir's rendered extraConfig on origin/main at bbcf96a3c, with only the
         # SFTP server's package path normalized so OpenSSH upgrades can change it.
-        inactiveSshHash = "d1868f36392f90c630025cb09c665f7e4428ab675610045f663069a85320e41a";
+        # NixOS 26.11 (OpenSSH 10.6p2): the rendered config drops "Banner none"
+        # (now the default) and adds HostKey /etc/ssh/ssh_host_mldsa44_ed25519_key.
+        # No other line changed against 25.11 (hash d1868f36...).
+        inactiveSshHash = "a3d90a08219418ea1cc0d9b73246fa38b59be29019d0b3401d00d2e44e8c20b0";
         sameInactiveSsh = c:
           let
             ssh = c.services.openssh;
