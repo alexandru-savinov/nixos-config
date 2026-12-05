@@ -164,7 +164,6 @@ in
         share_custom = false;
         share_tainted = false;
         share_context = false;
-        console_management = false;
       };
     };
   };

@@ -841,6 +841,26 @@ let
       then true
       else builtins.throw "FAIL: sancta-choir has a crowdsec-firewall-bouncer unit (or crowdsec is off); bans wait for a council-gated step";
 
+    sancta-choir-firewall-ports =
+      let
+        firewall = self.nixosConfigurations.sancta-choir.config.networking.firewall;
+        actual = {
+          inherit (firewall) allowedTCPPorts allowedTCPPortRanges allowedUDPPorts allowedUDPPortRanges interfaces;
+        };
+        # origin/main (ed7bed8): OpenSSH and CrowdSec opt out. Tailscale
+        # opens UDP 41641, and no module adds per-interface port rules.
+        expected = {
+          allowedTCPPorts = [ ];
+          allowedTCPPortRanges = [ ];
+          allowedUDPPorts = [ 41641 ];
+          allowedUDPPortRanges = [ ];
+          interfaces = { };
+        };
+      in
+      if actual == expected
+      then true
+      else builtins.throw "FAIL: sancta-choir firewall ports: expected ${builtins.toJSON expected}, got ${builtins.toJSON actual}";
+
     # Disk-pressure policy on sancta-choir: generation-count GC (not nix.gc),
     # min/max-free, weekly optimise, journald caps, auditd margin.
     choir-disk-policy =

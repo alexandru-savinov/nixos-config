@@ -4,8 +4,7 @@
   inputs = {
     # Upgraded from nixos-25.05 to fix CVE-2025-68613 (n8n RCE, CVSS 9.9)
     # nixos-25.05 has n8n 1.91.3 (vulnerable); nixos-25.11 has n8n 1.123.23 (patched)
-    # Also resolves Home Manager version mismatch (#264): nixos-raspberrypi
-    # already uses nixpkgs 25.11, so this aligns all hosts.
+    # Choir tracks the root release. The Pi keeps the vendor's 25.11 base.
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
     nixpkgs-unstable.url = "github:NixOS/nixpkgs/nixos-unstable";
     # Codex CLI only (customModules.codex). Tracks the nixpkgs-unstable
@@ -17,6 +16,10 @@
     home-manager = {
       url = "github:nix-community/home-manager/release-26.11";
       inputs.nixpkgs.follows = "nixpkgs";
+    };
+    home-manager-pi = {
+      url = "github:nix-community/home-manager/release-25.11";
+      inputs.nixpkgs.follows = "nixos-raspberrypi/nixpkgs";
     };
     # First upstream revision that limits flake outputs to Linux (#101).
     vscode-server.url = "github:nix-community/nixos-vscode-server/2f984dfbe7e5271b5c413d3e734374cc1306c921";
@@ -35,10 +38,8 @@
     # nixos-raspberrypi binary cache (kernel, firmware) is built against ITS
     # pinned nixpkgs. Following our nixpkgs would change the kernel derivation
     # hash and force multi-hour from-source kernel builds on the 4GB Pi.
-    # Consequence: rpi5/rpi5-full track nixos-raspberrypi's nixpkgs pin while
-    # the other hosts track the root `nixpkgs` input — both on the same
-    # nixos-25.11 branch since the 25.11 upgrade, but at slightly different
-    # revisions (days apart). Keep both fresh with `nix flake update`.
+    # Both Pi configurations and their Home Manager input follow the
+    # vendor's nixpkgs pin.
     nixos-raspberrypi = {
       url = "github:nvmd/nixos-raspberrypi";
     };
@@ -221,7 +222,7 @@
           modules = [
             nixos-raspberrypi.nixosModules.raspberry-pi-5.base
             ./hosts/rpi5/configuration.nix
-            home-manager.nixosModules.home-manager
+            inputs.home-manager-pi.nixosModules.home-manager
             vscode-server.nixosModules.default
             agenix.nixosModules.default
             agenixModule
@@ -242,7 +243,7 @@
           modules = [
             nixos-raspberrypi.nixosModules.raspberry-pi-5.base
             ./hosts/rpi5-full/configuration.nix
-            home-manager.nixosModules.home-manager
+            inputs.home-manager-pi.nixosModules.home-manager
             vscode-server.nixosModules.default
             agenix.nixosModules.default
             agenixModule
@@ -404,6 +405,10 @@
           # Read-only diag account dispatcher: fixed verbs, validated args, no eval.
           choir-diag = import ./tests/choir-diag.nix { inherit pkgs; };
           errorflow-alert-vm = import ./tests/errorflow-alert-vm.nix { inherit pkgs; };
+          crowdsec-2611-vm = import ./tests/crowdsec-2611-vm.nix {
+            inherit pkgs;
+            legacyCrowdsec = nixos-raspberrypi.inputs.nixpkgs.legacyPackages.x86_64-linux.crowdsec;
+          };
           sancta-inbox = import ./tests/sancta-inbox.nix { inherit pkgs; };
 
           # Stage-4 dead-man: restores Tailscale SSH, restarting tailscaled if it is down.
