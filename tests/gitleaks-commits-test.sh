@@ -229,7 +229,7 @@ if [ "$rc_r2" -ne 1 ]; then
         echo "diag r2/#2: scanner output:"; sed 's/^/  | /' "$work/out"
         echo "diag r2/#2: gitleaks trace (skip/allow lines only):"
         (cd "$r" && gitleaks git --log-opts="$b..HEAD" --config "$r/.gitleaks.toml" --log-level trace --no-banner --redact=100 . 2>&1) \
-            | grep -iE 'skip|allow|config|baseline|fragment' | grep -viE 'sk-or|secret=' | head -12 | sed 's/^/  | /'
+            | grep -iE 'openrouter|allowlist|fragment|max|size|chunk|timeout|warn|err' | grep -viE 'generic-api-key|secret=' | head -15 | sed 's/^/  | /'
         echo "diag r2/#2: pwd -P in repo: $(cd "$r" && pwd -P)"
     })
 fi
