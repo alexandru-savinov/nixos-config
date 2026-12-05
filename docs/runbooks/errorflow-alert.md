@@ -21,7 +21,7 @@ Update the Mac client to use port 2223, pin the verified choir Ed25519 host key 
 
 Before activation, verify that persistent SSH exit `255` appears as a relay failure in the Mac digest. Stopping the firewall stops the relay listener. After starting the firewall again, run `sudo systemctl start errorflow-alert-sshd.service` on choir and verify the relay probe from the Mac.
 
-With `PerSourcePenalties crash:30s max:30s`, a flood or pre-authentication crash can block new relay connections from the Mac's source address. The block lasts about 30 seconds after the last penalty. Continued traffic that incurs penalties renews the block. If the Mac cannot reconnect, check for penalties with `sudo journalctl -b -u errorflow-alert-sshd.service --grep='[Pp]enalt'`.
+With `PerSourcePenalties crash:30s max:30s`, a flood or pre-authentication crash can block new relay connections from the Mac's source address. The block can last up to about 30 seconds after the last penalty. Continued traffic that incurs penalties renews the block. If the Mac cannot reconnect, check for penalties with `sudo journalctl -b -u errorflow-alert-sshd.service --grep='[Pp]enalt'`.
 
 `I-relay-probe tool relay:probe` checks local readiness without consuming quota or calling Telegram. Exit `75` defers the request before admission. Exit `4` means an attempt may have been reserved or delivered. Retry that outcome at most once using the same ID. An unconfirmed overflow summary is eligible for one retry after one hour, subject to both quota windows. Every attempt spends quota. After the retry, the next summary is eligible 24 hours after that retry's reservation.
 
