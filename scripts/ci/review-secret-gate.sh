@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: review-secret-gate.sh BASE HEAD [CONFIG], inside the repository.
+# Usage: review-secret-gate.sh BASE HEAD CONFIG, inside the repository.
 set -eu
 umask 077
 
@@ -21,13 +21,16 @@ finish() {
 trap finish EXIT
 trap 'result=error; exit 2' HUP INT TERM
 
-[[ $# -eq 2 || $# -eq 3 ]] || exit 2
+[[ $# -eq 3 ]] || exit 2
 base=$1
 head=$2
-config=${3-}
+config=$3
+[[ -f $config && -r $config && -s $config ]] || exit 2
+case "$config" in
+    /*) ;;
+    *) config=$PWD/$config ;;
+esac
 
-export GIT_NO_REPLACE_OBJECTS=1 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
-export GIT_ATTR_NOSYSTEM=1
 case $(git rev-parse --show-object-format) in
     sha1) oid_length=40 ;;
     sha256) oid_length=64 ;;
@@ -41,45 +44,60 @@ done
 count=$(git rev-list --count "$base..$head")
 [[ $count -gt 0 ]] || exit 2
 
-config_args=()
-if [[ -n $config ]]; then
-    case "$config" in
-        /*) ;;
-        *) config=$PWD/$config ;;
-    esac
-    if [[ -e $config || -L $config ]]; then
-        [[ -f $config && -r $config ]] || exit 2
-        config_args=(--config "$config")
-    else
-        # A path hidden by directory permissions is an error, too.
-        parent=${config%/*}
-        while [[ -n $parent && ! -e $parent && ! -L $parent ]]; do
-            parent=${parent%/*}
-        done
-        [[ -d ${parent:-/} && -x ${parent:-/} ]] || exit 2
-    fi
-fi
-
-# Gitleaks also looks for .gitleaksignore in its source directory. Give it an
-# empty worktree while retaining access to the original Git objects.
-GIT_DIR=$(git rev-parse --absolute-git-dir)
+git_dir=$(git rev-parse --absolute-git-dir)
 tmp=$(mktemp -d)
-cd "$tmp"
-export GIT_DIR GIT_WORK_TREE=$PWD
-export GIT_INDEX_FILE=$PWD/index
-unset GITLEAKS_CONFIG GITLEAKS_CONFIG_TOML
+# Capture the reviewer's diff from the checkout, including headers, deletions
+# and context. Use the checkout's Git settings for this command.
+git diff --no-ext-diff --no-textconv "$base...$head" -- >"$tmp/review.diff" 2>"$tmp/diff-stderr"
+[[ ! -s $tmp/diff-stderr ]] || exit 2
 
-# Include patches from merge commits and force text diffs for tracked content.
-log_opts="--full-history --diff-merges=first-parent --text --no-textconv --no-ext-diff $base..$head"
-scan_status=0
-gitleaks git --log-opts="$log_opts" ${config_args[@]+"${config_args[@]}"} \
-    --ignore-gitleaks-allow --redact=100 --no-banner --log-level=error \
-    --report-format=json --report-path="$tmp/report.json" --exit-code=10 \
-    2>"$tmp/diagnostics" || scan_status=$?
+# Gitleaks also loads a native ignore file from the source directory, even
+# with an explicit ignore path. Keep both sources of native ignores empty.
+mkdir "$tmp/source"
+: >"$tmp/native-ignore"
+cd "$tmp/source"
+export GIT_DIR=$git_dir GIT_WORK_TREE=$PWD GIT_INDEX_FILE=$tmp/index
+export GIT_NO_REPLACE_OBJECTS=1 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+export LC_ALL=C GIT_ATTR_NOSYSTEM=1
+unset GIT_CONFIG_PARAMETERS GITLEAKS_CONFIG GITLEAKS_CONFIG_TOML
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.attributesFile GIT_CONFIG_VALUE_0=/dev/null
 
-# Some Gitleaks versions log Git scan errors even when returning success.
-[[ -s $tmp/report.json && ! -s $tmp/diagnostics ]] || exit 2
-case "$scan_status" in
-    0) result=clean ;;
-    10) result=found ;;
-esac
+# Keep the patch options aligned with gitleaks-commits.sh. Gitleaks does not
+# reliably propagate the Git subprocess status, so pre-flight its command.
+log_args=(--text --no-textconv --no-ext-diff --diff-merges=first-parent --no-renames "$base..$head")
+git -C "$tmp/source" log -p -U0 "${log_args[@]}" 2>"$tmp/log-stderr"
+[[ ! -s $tmp/log-stderr ]] || exit 2
+
+found=0
+scan() {
+    local source=$1 scan_status=0 report=$tmp/$1.json diagnostics=$tmp/$1.stderr
+    local findings_summary='^[0-9]{1,2}:[0-9]{2}(AM|PM) WRN leaks found: [1-9][0-9]*$'
+    shift
+    gitleaks "$source" "$@" --config "$config" --ignore-gitleaks-allow \
+        --gitleaks-ignore-path "$tmp/native-ignore" --redact=100 --no-banner --no-color --log-level=warn \
+        --report-format=json --report-path="$report" --exit-code=10 \
+        2>"$diagnostics" || scan_status=$?
+
+    # The findings summary is expected at warn level. Other diagnostics can
+    # indicate an incomplete scan even when the scanner exits successfully.
+    [[ -s $report ]] || exit 2
+    if [[ -s $diagnostics ]] && {
+        [[ $scan_status -ne 10 || $(wc -l <"$diagnostics") -ne 1 ]] ||
+            [[ ! $(<"$diagnostics") =~ $findings_summary ]];
+    }; then
+        exit 2
+    fi
+    case "$scan_status" in
+        0) ;;
+        10) found=1 ;;
+        *) exit 2 ;;
+    esac
+}
+
+scan git --log-opts="${log_args[*]}" "$tmp/source" </dev/null
+scan stdin <"$tmp/review.diff"
+if [[ $found -eq 1 ]]; then
+    result=found
+else
+    result=clean
+fi
