@@ -223,12 +223,15 @@ rc_r2=$?
 expect_caught "r2/#2 relative .gitleaks.toml is scanned" "$RULE" "$VALUE" "$rc_r2"
 if [ "$rc_r2" -ne 1 ]; then
     # Diagnostics only (synthetic value; no matched text is printed): which
-    # gitleaks code path dropped the candidate in this environment.
-    echo "diag r2/#2: scanner output:"; sed 's/^/  | /' "$work/out"
-    echo "diag r2/#2: gitleaks trace (skip/allow lines only):"
-    (cd "$r" && gitleaks git --log-opts="$b..HEAD" --config "$r/.gitleaks.toml" --log-level trace --no-banner --redact=100 . 2>&1) \
-        | grep -iE 'skip|allow|config|baseline|fragment' | grep -viE 'sk-or|secret=' | head -20 | sed 's/^/  | /'
-    echo "diag r2/#2: pwd -P in repo: $(cd "$r" && pwd -P)"
+    # gitleaks code path dropped the candidate in this environment. Printed at
+    # the end, because build logs keep only the tail.
+    diag_r2=$({
+        echo "diag r2/#2: scanner output:"; sed 's/^/  | /' "$work/out"
+        echo "diag r2/#2: gitleaks trace (skip/allow lines only):"
+        (cd "$r" && gitleaks git --log-opts="$b..HEAD" --config "$r/.gitleaks.toml" --log-level trace --no-banner --redact=100 . 2>&1) \
+            | grep -iE 'skip|allow|config|baseline|fragment' | grep -viE 'sk-or|secret=' | head -12 | sed 's/^/  | /'
+        echo "diag r2/#2: pwd -P in repo: $(cd "$r" && pwd -P)"
+    })
 fi
 
 r=$(newrepo) || exit 1
@@ -713,6 +716,7 @@ done
 
 echo
 # Repeat the failures last: build logs often keep only the tail.
+[ -z "${diag_r2:-}" ] || printf '%s\n' "$diag_r2"
 for name in "${failed_names[@]}"; do echo "FAILED: $name"; done
 echo "passed=$pass failed=$fail"
 [ "$fail" -eq 0 ]
