@@ -10,8 +10,8 @@
 # Exit codes: 0 clean, 1 findings or invalid exception, 2 unusable input
 # (including an empty range), anything else is a gitleaks failure.
 #
-# Output never contains matched values, matched lines or commit messages: only
-# rule id, commit, path and line of each finding, sanitised.
+# Findings print only the rule ID, commit, hashed file ID and line number.
+# Raw paths stay private for exception matching.
 #
 # Exceptions live in TRUSTED_DIR/.gitleaksignore, one per line, in the form
 # <path>:<rule-id>:sha256=<64-hex digest of the captured value>.
@@ -23,6 +23,10 @@
 #
 # The Git pre-flight and Gitleaks diagnostics catch reported failures. A
 # silent stop inside Gitleaks' patch parser can still leave a partial scan.
+# Patch-fragment scanning misses a NewsAPI header-only edit when the URL is
+# on an unchanged line. The policy-file tripwire compares range endpoints,
+# so a policy edit reverted inside the range does not warn. The scan itself
+# still covers every commit in the range.
 set -euo pipefail
 
 # Isolate git from ambient and repository-controlled configuration.
@@ -32,7 +36,7 @@ export GIT_CONFIG_COUNT=1
 export GIT_CONFIG_KEY_0=core.attributesFile GIT_CONFIG_VALUE_0=/dev/null
 
 if [ "$#" -ne 4 ]; then
-    echo "usage: $0 BASE HEAD CONFIG TRUSTED_DIR" >&2
+    echo "usage: gitleaks-commits.sh BASE HEAD CONFIG TRUSTED_DIR" >&2
     exit 2
 fi
 base=$1
@@ -40,25 +44,32 @@ head=$2
 config=$3
 trusted_dir=$4
 
-# Keep untrusted text from forming workflow commands or control sequences.
-clean() { printf '%s' "$1" | tr -c 'A-Za-z0-9._/:@+ `=-' '?'; }
-
 if [ -z "$base" ] || [ -z "${base//0/}" ]; then
     echo "error: no trusted lower bound (BASE is empty or all zeros)" >&2
     exit 2
 fi
+if ! shallow=$(git rev-parse --is-shallow-repository 2>/dev/null); then
+    echo "error: could not determine whether the repository is shallow" >&2
+    exit 2
+fi
+if [ "$shallow" != false ]; then
+    echo "error: shallow repositories cannot be scanned; fetch full history" >&2
+    exit 2
+fi
 resolve_commit() {
     git rev-parse --verify --end-of-options "${1}^{commit}" 2>/dev/null || {
-        echo "error: not a commit in this repository: $(clean "$1")" >&2
+        echo "error: $2 is not a commit in this repository" >&2
         return 2
     }
 }
-base=$(resolve_commit "$base")
-head=$(resolve_commit "$head")
+base=$(resolve_commit "$base" BASE)
+head=$(resolve_commit "$head" HEAD)
 if [ ! -f "$config" ] || [ ! -r "$config" ]; then
-    echo "error: config must be a readable file: $(clean "$config")" >&2
+    echo "error: CONFIG must be a readable file" >&2
     exit 2
 fi
+# Gitleaks skips fragments whose path equals the config argument.
+case "$config" in /*) ;; *) config="$(pwd -P)/$config" ;; esac
 if [ ! -d "$trusted_dir" ] || [ ! -r "$trusted_dir" ] || [ ! -x "$trusted_dir" ]; then
     echo "error: TRUSTED_DIR must be a readable and searchable directory" >&2
     exit 2
@@ -184,7 +195,7 @@ if [ -s "$tmp/base-ignore" ]; then
             echo "error: .gitleaksignore line $lineno has no valid dated entry in $rotation_doc" >&2
             bad=1
         else
-            matched+=("$found")
+            matched+=("${found:2:10} (.gitleaksignore line $lineno)")
             printf '%s\n' "$line" >>"$tmp/value-exceptions"
         fi
     done <"$tmp/base-ignore"
@@ -193,7 +204,7 @@ echo "gitleaks exceptions active: $active"
 if [ "$active" -gt 0 ]; then
     {
         echo '### Secret scan: active exceptions'
-        for doc in ${matched[@]+"${matched[@]}"}; do echo "- $(clean "$doc")"; done
+        for entry in ${matched[@]+"${matched[@]}"}; do echo "- $entry"; done
         echo
     } >>"$summary"
 fi
@@ -207,15 +218,27 @@ fi
 log_args=(--text --no-textconv --no-ext-diff --diff-merges=first-parent --no-renames "$base..$head")
 log_opts="${log_args[*]}"
 
-# Write only the value fingerprint and sanitised metadata. The digest needs
-# the original capture, so keep the scanner's own stdout and stderr private.
+# Write the private exception key and safe finding metadata. Telegram's
+# candidate ends at the colon. EndColumn gives the byte offset of its tail in
+# Line, where we can check the length and boundary without skipping any other
+# candidate. Keep a marker for rejected candidates so an empty report on a
+# Gitleaks findings exit still signals a failure.
 report=$tmp/findings
 cat >"$tmp/report.tmpl" <<'EOF'
 {{ range . -}}
-{{ $key := printf "%s:%s:sha256=%s" .File .RuleID (sha256sum .Secret) -}}
-{{ if and .Secret (regexMatch "^[^:[:space:][:cntrl:]]+:[^:[:space:][:cntrl:]]+:sha256=[0-9a-f]{64}$" $key) }}{{ $key }}{{ else }}-{{ end }}
+{{ $secret := .Secret -}}
+{{ if and (eq .RuleID "telegram-bot-token-shape") (regexMatch "^[0-9]{8,}:$" $secret) -}}
+{{ $tail := regexFind "^[A-Za-z0-9_-]{35}([^A-Za-z0-9_-]|$)" (substr .EndColumn (len .Line) .Line) -}}
+{{ if or (gt (len $secret) 11) (not $tail) -}}
+{{ "-\t-\n" -}}
+{{ continue -}}
+{{ end -}}
+{{ $secret = print $secret (substr 0 35 $tail) -}}
+{{ end -}}
+{{ $key := printf "%s:%s:sha256=%s" .File .RuleID (sha256sum $secret) -}}
+{{ if and $secret (regexMatch "^[^:[:space:][:cntrl:]]+:[^:[:space:][:cntrl:]]+:sha256=[0-9a-f]{64}$" $key) }}{{ $key }}{{ else }}-{{ end }}
 {{- "\t" -}}
-{{ $location := printf "rule=%s commit=%s file=%s line=%d" .RuleID .Commit .File .StartLine -}}
+{{ $location := printf "rule=%s commit=%s file=sha256:%.16s line=%d" .RuleID .Commit (sha256sum .File) .StartLine -}}
 {{ regexReplaceAll "[^A-Za-z0-9._/:@+ `=-]" $location "?" }}
 {{ end -}}
 EOF
@@ -262,6 +285,7 @@ fi
 
 rc=0
 while IFS=$'\t' read -r key location; do
+    [ "$location" != - ] || continue
     if ! grep -Fxq -- "$key" "$tmp/value-exceptions"; then
         printf '  finding: %s\n' "$location"
         rc=1
