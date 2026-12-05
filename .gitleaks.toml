@@ -15,8 +15,17 @@ keywords = [":"]
 [[rules]]
 id = "openrouter-api-key"
 description = "OpenRouter API key: sk-or-v1- followed by 64 hex characters"
-regex = '''sk-or-v1-[0-9a-f]{64}'''
+regex = '''(?:^|[^A-Za-z0-9_-])(sk-or-v1-[0-9a-f]{64})(?:[^A-Za-z0-9_-]|$)'''
+secretGroup = 1
 keywords = ["sk-or-v1-"]
+
+[[rules]]
+id = "newsapi-api-key"
+description = "NewsAPI key: 32 lowercase hex characters in a NewsAPI key assignment or newsapi.org query"
+# Match the assignment name or URL context before capturing the value.
+regex = '''(?:(?:^|[^A-Za-z0-9_-])(?i:news[_-]?api(?:[_-]?api)?[_-]?key)["']?[ \t]*[:=][ \t]*["']?|(?i:\bhttps?://newsapi\.org)(?::[0-9]+)?(?:/[^?#\s"'<>]*)?\?(?:[^&#\s"'<>]*&)*apiKey=)([0-9a-f]{32})(?:[[:space:]"'`&#,;}\])<>]|$)'''
+secretGroup = 1
+keywords = ["newsapi", "news_api", "news-api"]
 
 [[rules]]
 id = "bare-hex64-key"

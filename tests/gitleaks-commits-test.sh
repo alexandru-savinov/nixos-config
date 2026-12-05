@@ -26,7 +26,8 @@ hex64() {
     printf '%s' "${out:0:64}"
 }
 
-shapes="telegram telegram_url telegram_dash openrouter hex64"
+shapes="telegram telegram_url telegram_dash telegram_min_id openrouter openrouter_bearer hex64
+NEWSAPI_KEY NEWS_API_KEY NEWSAPI_API_KEY newsApiKey newsapi_url newsapi_url_later_param"
 
 # emit SHAPE -> sets LINE (a source line), VALUE (the secret part), RULE
 emit() {
@@ -50,15 +51,45 @@ emit() {
         LINE="BOT_TOKEN=$VALUE"
         RULE=telegram-bot-token-shape
         ;;
+    telegram_min_id)
+        VALUE="${id:0:8}:$tail"
+        LINE="BOT_TOKEN=\"$VALUE\""
+        RULE=telegram-bot-token-shape
+        ;;
     openrouter)
         VALUE="sk-or-v1-$h"
         LINE="OPENROUTER_KEY=$VALUE"
+        RULE=openrouter-api-key
+        ;;
+    openrouter_bearer)
+        VALUE="sk-or-v1-$h"
+        LINE="{\"Authorization\": \"Bearer $VALUE\"}"
         RULE=openrouter-api-key
         ;;
     hex64)
         VALUE=$h
         LINE="api_key = \"$VALUE\""
         RULE=bare-hex64-key
+        ;;
+    NEWSAPI_KEY|NEWS_API_KEY|NEWSAPI_API_KEY)
+        VALUE=${h:0:32}
+        LINE="$1=\"$VALUE\""
+        RULE=newsapi-api-key
+        ;;
+    newsApiKey)
+        VALUE=${h:0:32}
+        LINE="{\"$1\": \"$VALUE\"}"
+        RULE=newsapi-api-key
+        ;;
+    newsapi_url)
+        VALUE=${h:0:32}
+        LINE="https://newsapi.org/v2/everything?apiKey=$VALUE&q=test"
+        RULE=newsapi-api-key
+        ;;
+    newsapi_url_later_param)
+        VALUE=${h:0:32}
+        LINE="https://newsapi.org/v2/everything?q=test&apiKey=$VALUE"
+        RULE=newsapi-api-key
         ;;
     esac
 }
@@ -181,6 +212,34 @@ printf 'more text\n' >"$r/notes"
 git -C "$r" add -A && git -C "$r" commit -q -m clean
 scan "$script" "$r" "$b" HEAD
 if [ "$?" -eq 0 ]; then ok "b: clean range exits 0"; else bad "b: clean range failed"; fi
+
+echo "== (n) lookalikes do not trigger findings"
+expect_clean_line() {
+    local label=$1 line=$2 repo base rc
+    repo=$(newrepo)
+    base=$(git -C "$repo" rev-parse HEAD)
+    printf '%s\n' "$line" >"$repo/example.txt"
+    git -C "$repo" add -A && git -C "$repo" commit -q -m lookalike
+    scan "$script" "$repo" "$base" HEAD
+    rc=$?
+    [ "$rc" -eq 0 ] && ok "n/$label" || bad "n/$label (exit $rc)"
+}
+
+emit telegram
+expect_clean_line telegram_short "example=${VALUE%?}"
+emit openrouter
+expect_clean_line openrouter_unversioned "example=sk-or-${VALUE#sk-or-v1-}"
+expect_clean_line openrouter_overlong "example=${VALUE}0"
+# Low entropy keeps these cases below the built-in generic API-key threshold.
+lookalike=$(printf 'cafe%.0s' {1..8})
+expect_clean_line newsapi_overlong "NEWSAPI_KEY=${lookalike}0"
+expect_clean_line newsapi_uppercase "NEWSAPI_KEY=$(printf '%s' "$lookalike" | tr 'a-f' 'A-F')"
+expect_clean_line newsapi_lookalike_host "https://newsapi.org.example.invalid/v2/everything?apiKey=$lookalike"
+if checksum=$(printf '%s' 'synthetic asset' | { md5sum 2>/dev/null || md5 -q; }); then
+    expect_clean_line newsapi_unrelated_name "asset_md5=${checksum:0:32}"
+else
+    bad "n/newsapi_unrelated_name (could not generate MD5 fixture)"
+fi
 
 echo "== (i) fail closed on bad input"
 scan "$script" "$r" 0000000000000000000000000000000000000000 HEAD

@@ -84,6 +84,7 @@ jobs:
 
             # Self-test first: the scanner must still catch an added-then-removed
             # value before its verdict on this range is trusted.
+            # Both gitleaks invocations use the version pinned by flake.lock.
             - name: Test commit scanner
               run: nix shell --inputs-from . nixpkgs#gitleaks nixpkgs#git -c bash tests/gitleaks-commits-test.sh
 
