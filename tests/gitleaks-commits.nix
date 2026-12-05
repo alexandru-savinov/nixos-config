@@ -2,7 +2,7 @@
 { pkgs }:
 pkgs.runCommand "gitleaks-commits-tests"
 {
-  nativeBuildInputs = [ pkgs.bash pkgs.coreutils pkgs.gitleaks pkgs.git pkgs.gnugrep pkgs.gnused ];
+  nativeBuildInputs = [ pkgs.bash pkgs.coreutils pkgs.findutils pkgs.gitleaks pkgs.git pkgs.gnugrep pkgs.gnused ];
 } ''
   mkdir -p repo/tests repo/scripts/ci
   cp ${./gitleaks-commits-test.sh} repo/tests/gitleaks-commits-test.sh

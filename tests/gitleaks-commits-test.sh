@@ -19,7 +19,8 @@ export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
 pass=0
 fail=0
 ok() { pass=$((pass + 1)); echo "ok   - $1"; }
-bad() { fail=$((fail + 1)); echo "FAIL - $1"; }
+failed_names=()
+bad() { fail=$((fail + 1)); failed_names+=("$1"); echo "FAIL - $1"; }
 
 hex64() {
     local out
@@ -701,5 +702,7 @@ for allocation in work repo; do
 done
 
 echo
+# Repeat the failures last: build logs often keep only the tail.
+for name in "${failed_names[@]}"; do echo "FAILED: $name"; done
 echo "passed=$pass failed=$fail"
 [ "$fail" -eq 0 ]
