@@ -3151,7 +3151,7 @@ description = "NewsAPI key: 32 lowercase hex characters in an assignment, query 
 # Header matches require nearby NewsAPI context in the same added patch
 # fragment. Gitleaks uses the first nonempty capture, so both header
 # orders yield only the key for value-scoped exceptions.
-regex = '''(?:(?:^|[^A-Za-z0-9_-])(?i:news[_-]?api(?:[_-]?api)?[_-]?key)["']?[ \t]*[:=][ \t]*["']?|(?i:\bhttps?://newsapi\.org)(?::[0-9]+)?(?:/[^?#\s"'<>]*)?\?(?:[^&#\s"'<>]*&)*apiKey=|(?:^|[[:space:]"'`(=])(?i:(?:https?://)?newsapi\.org|news[_-]?api)[[:space:]"'`<>(),/:;=](?s:.{0,512}?)\b(?i:authorization["']?[ \t]*:[ \t]*["']?(?:bearer[ \t]+)?|x-api-key["']?[ \t]*:[ \t]*["']?))([0-9a-f]{32})(?:[[:space:]"'`&#,;}\])<>]|$)|(?:^|[^A-Za-z0-9_-])(?i:authorization["']?[ \t]*:[ \t]*["']?(?:bearer[ \t]+)?|x-api-key["']?[ \t]*:[ \t]*["']?)([0-9a-f]{32})[[:space:]"'`&#,;}\])<>](?s:.{0,512}?)\b(?i:(?:https?://)?newsapi\.org|news[_-]?api)[[:space:]"'`<>(),/:;=]'''
+regex = '''(?:(?:^|[^A-Za-z0-9_-])(?i:news[_-]?api(?:[_-]?api)?[_-]?key)["']?[ \t]*[:=][ \t]*["']?|(?i:\bhttps?://newsapi\.org)(?::[0-9]+)?(?:/[^?#\s"'<>]*)?\?(?:[^&#\s"'<>]*&)*apiKey=|(?:^|[[:space:]"'`(=])(?i:(?:https?://)?newsapi\.org|news[_-]?api)[[:space:]"'`<>(),/:;=](?s:.{0,512}?)\b(?i:authorization["']?[ \t]*:[ \t]*["']?(?:bearer[ \t]+)?|x-api-key["']?[ \t]*:[ \t]*["']?))([0-9a-f]{32})\b|(?:^|[^A-Za-z0-9_-])(?i:authorization["']?[ \t]*:[ \t]*["']?(?:bearer[ \t]+)?|x-api-key["']?[ \t]*:[ \t]*["']?)([0-9a-f]{32})[[:space:]"'`&#,;}\])<>](?s:.{0,512}?)\b(?i:(?:https?://)?newsapi\.org|news[_-]?api)[[:space:]"'`<>(),/:;=]'''
 keywords = ["newsapi", "news_api", "news-api", "authorization", "x-api-key"]
 
 [[rules]]

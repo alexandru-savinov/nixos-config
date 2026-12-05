@@ -399,11 +399,13 @@ b=$(git -C "$r" rev-parse HEAD)
 printf 'more text\n' >"$r/notes"
 git -C "$r" add -A && git -C "$r" commit -q -m clean
 mkdir "$work/bin"
-cat >"$work/bin/gitleaks" <<'EOF'
-#!/usr/bin/env bash
+{
+    printf '#!%s\n' "$BASH"
+    cat <<'EOF'
 printf '%s\n' 'WRN [git] patch parsing failed: msg-sentinel' >&2
 exit 0
 EOF
+} >"$work/bin/gitleaks"
 chmod +x "$work/bin/gitleaks"
 PATH=$work/bin:$PATH scan "$script" "$r" "$b" HEAD
 if [ "$?" -eq 3 ] && grep -q '^error: gitleaks emitted diagnostics (exit 0)$' "$work/out" \
@@ -589,6 +591,21 @@ for shape in openrouter telegram_dash; do
     else bad "r2/#3 $shape approving the first leaves $found findings (exit $rc, want one finding)"; fi
 done
 
+# NewsAPI assignments: the boundary after the first key must not be consumed.
+emit NEWSAPI_KEY
+first=$VALUE
+emit NEWS_API_KEY
+r=$(newrepo) || exit 1
+b=$(git -C "$r" rev-parse HEAD)
+printf 'NEWSAPI_KEY=%s NEWS_API_KEY=%s\n' "$first" "$VALUE" >"$r/app.env"
+git -C "$r" add -A && git -C "$r" commit -q -m two-newsapi-values
+scan "$script" "$r" "$b" HEAD
+rc=$?
+found=$(grep -Fc "finding: rule=$RULE " "$work/out")
+if [ "$rc" -eq 1 ] && [ "$found" -eq 2 ]; then
+    ok "r2/#3 newsapi assignments find both values with one space"
+else bad "r2/#3 newsapi assignments find $found values with one space (exit $rc, want two findings)"; fi
+
 emit telegram_dash
 first=$VALUE
 emit telegram_url
@@ -646,8 +663,9 @@ else bad "e: no-merge mutant did not exit 0"; fi
 
 echo "== round 2: fixture setup must stop before Git"
 mkdir "$work/setup-bin"
-cat >"$work/setup-bin/mktemp" <<'EOF'
-#!/usr/bin/env bash
+{
+    printf '#!%s\n' "$BASH"
+    cat <<'EOF'
 if [[ $SETUP_FAIL = work || $# -gt 1 ]]; then
     # Keep the unguarded baseline inside scratch space too.
     printf '%s\n' "$SETUP_FAILED_DIR"
@@ -655,11 +673,14 @@ if [[ $SETUP_FAIL = work || $# -gt 1 ]]; then
 fi
 exec "$REAL_MKTEMP" "$@"
 EOF
-cat >"$work/setup-bin/git" <<'EOF'
-#!/usr/bin/env bash
+} >"$work/setup-bin/mktemp"
+{
+    printf '#!%s\n' "$BASH"
+    cat <<'EOF'
 printf 'git called\n' >>"$SETUP_GIT_TRACE"
 exit 1
 EOF
+} >"$work/setup-bin/git"
 chmod +x "$work/setup-bin/mktemp" "$work/setup-bin/git"
 # Exercise the setup and first repo allocation. The shim never invokes real Git.
 sed '/^# scan SCRIPT/,$d' "$root/tests/gitleaks-commits-test.sh" >"$work/setup-probe.sh"
