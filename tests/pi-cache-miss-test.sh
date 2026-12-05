@@ -12,7 +12,7 @@ elif [[ $# -gt 0 ]]; then
 fi
 
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+trap 'find "$work" -xdev -delete' EXIT
 export PI_TEST_WORK=$work
 mkdir "$work/bin"
 unset PI_CACHE_NIX_WRAP PI_CACHE_TARGET_QUERY PI_CACHE_NARINFO_PROBE
@@ -103,8 +103,9 @@ source "$work/paths.sh"
 # shellcheck disable=SC1091
 source "$work/drvs.sh"
 
-cat >"$work/bin/stub" <<'EOF_STUB'
-#!/usr/bin/env bash
+# The shim's shebang is the running bash: /usr/bin/env is absent in the Nix sandbox.
+printf '#!%s\n' "$BASH" >"$work/bin/stub"
+cat >>"$work/bin/stub" <<'EOF_STUB'
 set -euo pipefail
 work=$PI_TEST_WORK
 # shellcheck disable=SC1091
