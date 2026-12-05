@@ -9,23 +9,27 @@
 #   (nixos-raspberrypi.cachix.org) already holds. That only holds while the
 #   vendor cache still HAS those paths. A lock bump to an uncached rev, or an
 #   eviction on the vendor side, turns `nixos-rebuild` on the 4 GB Pi into a
-#   multi-hour kernel build. Run it on any lock-update PR to catch that
-#   before it reaches the device.
+#   multi-hour kernel build. This script catches that in the flake-update PR,
+#   not on the device.
 #
 # What it does (evaluation only, nothing is built or downloaded):
-#   1. Reads each host's nix.settings.substituters / trusted-public-keys
-#      (hosts/rpi5*/configuration.nix) for Nix options and vendor cache URLs.
-#   2. Evaluates system.build.toplevel.drvPath with `nix eval --raw` and reads
-#      its derivation closure with `nix-store --query --requisites`.
-#   3. Selects kernel / firmware / dtb derivations from the closure and checks
-#      the kernel and raspberrypi-firmware name sentinels. A missing sentinel
-#      marks the check incomplete.
-#   4. Probes candidate outputs directly on the vendor substituters over HTTP
-#      (<hash>.narinfo). An output hits on any 200, misses on all 404s, and is
-#      otherwise unknown. Reports confirmed misses and marks unknowns incomplete.
-#   5. Reports the `nix build --dry-run` will-be-built count for context.
-#
-# The cache verdict never depends on which outputs are in the local store.
+#   1. `nix build --dry-run` on each host's system.build.toplevel and parses
+#      the "will be built" list from stderr.
+#   2. Reads the host's OWN nix.settings.substituters / trusted-public-keys
+#      (single source of truth: hosts/rpi5*/configuration.nix) and passes them
+#      as --option extra-substituters. A trusted user (CI runner) gets an exact
+#      answer from Nix itself.
+#   3. Selects the kernel / firmware / dtb candidates from that list and
+#      probes only their outputs directly on those substituters over HTTP
+#      (<hash>.narinfo). This keeps the answer right when the local nix-daemon
+#      ignores the extra substituters (untrusted user), and says so. Only a
+#      404 from every vendor substituter counts as a miss; any other answer
+#      (timeout, 5xx) marks the check incomplete, never a miss.
+#   4. Flags the candidates that are confirmed misses.
+#   5. Name-drift guard: the toplevel's derivation closure (nix-store -qR on
+#      the nixos-system-*.drv; independent of what the local store holds)
+#      must contain a kernel and a raspberrypi-firmware derivation matching
+#      the sentinels, else the result is "incomplete", never ✓.
 #
 # Usage:
 #   scripts/pi-cache-miss.sh [--flake REF] [--markdown FILE] [--github-output FILE]
@@ -35,7 +39,44 @@
 #                      (e.g. "flock /tmp/nix-eval.lock").
 # Exit:
 #   0 = check ran (flagged or not — this is a FLAG, not a gate)
-#   2 = usage error / check could not complete
+#   2 = usage error / check could not run (eval failed, parse failed)
+set -euo pipefail
+
+FLAKE="."
+MD_OUT=""
+GH_OUT=""
+HOSTS=()
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --flake) FLAKE="$2"; shift 2 ;;
+    --markdown) MD_OUT="$2"; shift 2 ;;
+    --github-output) GH_OUT="$2"; shift 2 ;;
+    -h|--help) sed -n '2,40p' "$0"; exit 0 ;;
+    -*) echo "unknown option: $1" >&2; exit 2 ;;
+    *) HOSTS+=("$1"); shift ;;
+  esac
+done
+[ ${#HOSTS[@]} -eq 0 ] && HOSTS=(rpi5 rpi5-full)
+
+# shellcheck disable=SC2206
+WRAP=(${PI_CACHE_NIX_WRAP:-})
+nixw() { "${WRAP[@]}" nix "$@"; }
+
+WORK="$(mktemp -d)"
+# If anything aborts the script unexpectedly (set -e), still tell the workflow
+# the check is incomplete: failed=true keeps any existing pi-cache-miss label.
+outputs_written=false
+# shellcheck disable=SC2329  # invoked via trap
+on_exit() {
+  rc=$?
+  if ! $outputs_written && [ -n "$GH_OUT" ]; then
+    echo "::warning::pi-cache-miss: aborted unexpectedly (exit $rc)" >&2
+    { echo "miss=false"; echo "failed=true"; } >>"$GH_OUT"
+  fi
+  rm -rf "$WORK"
+}
+trap on_exit EXIT
 
 # Heavy Pi derivations, matched on the real names nixos-raspberrypi produces
 # (observed 2026-09-28): linux_rpi-bcm2712-<ver>, linux-config-<ver>,
@@ -54,65 +95,8 @@ SKIP_RE='(-modules|-modules-shrunk|-zstd|\.sh|\.conf)$|^initrd-'
 KERNEL_SENTINEL_RE='^linux[_-]rpi[^ ]*-[0-9][^ ]*$'
 FIRMWARE_SENTINEL_RE='^raspberrypi-firmware-[0-9][^ ]*$'
 
-drv_name() {
-  local name=${1##*/}
-  name=${name#*-}
-  printf '%s\n' "${name%.drv}"
-}
-
-select_candidates() {
-  local drv name
-  while IFS= read -r drv; do
-    [[ "$drv" == *.drv ]] || continue
-    name=$(drv_name "$drv")
-    if [[ "$name" =~ $FLAG_RE && ! "$name" =~ $SKIP_RE ]]; then
-      printf '%s\n' "$drv"
-    fi
-  done <"$1"
-}
-
-# Allow the offline test to source the candidate selector.
-if [[ ${BASH_SOURCE[0]} != "$0" ]]; then
-  return
-fi
-set -euo pipefail
-
-FLAKE="."
-MD_OUT=""
-GH_OUT=""
-HOSTS=()
-
-while [ $# -gt 0 ]; do
-  case "$1" in
-    --flake) FLAKE="$2"; shift 2 ;;
-    --markdown) MD_OUT="$2"; shift 2 ;;
-    --github-output) GH_OUT="$2"; shift 2 ;;
-    -h|--help) sed -n '2,/^$/ { /^#/p; }' "$0"; exit 0 ;;
-    -*) echo "unknown option: $1" >&2; exit 2 ;;
-    *) HOSTS+=("$1"); shift ;;
-  esac
-done
-[ ${#HOSTS[@]} -eq 0 ] && HOSTS=(rpi5 rpi5-full)
-
-# shellcheck disable=SC2206
-WRAP=(${PI_CACHE_NIX_WRAP:-})
-nixw() { "${WRAP[@]}" nix "$@"; }
+drv_name() { basename "$1" .drv | cut -d- -f2-; }
 nixstorew() { "${WRAP[@]}" nix-store "$@"; }
-
-WORK="$(mktemp -d)"
-# If anything aborts the script unexpectedly (set -e), still report the check
-# as incomplete (failed=true), so a crash never reads as a clean result.
-outputs_written=false
-# shellcheck disable=SC2329  # invoked via trap
-on_exit() {
-  rc=$?
-  if ! $outputs_written && [ -n "$GH_OUT" ]; then
-    echo "::warning::pi-cache-miss: aborted unexpectedly (exit $rc)" >&2
-    { echo "miss=false"; echo "failed=true"; } >>"$GH_OUT"
-  fi
-  rm -rf "$WORK"
-}
-trap on_exit EXIT
 
 any_flagged=false
 check_failed=false
@@ -135,34 +119,76 @@ for host in "${HOSTS[@]}"; do
   mapfile -t extra_subs < <(jq -r '.subs[]' "$settings_json" | sed 's:/*$::' \
     | grep -v '^https://cache\.nixos\.org$' | sort -u)
   mapfile -t keys < <(jq -r '.keys[]' "$settings_json" | sort -u)
-  vendor_options=(
-    --option extra-substituters "${extra_subs[*]:-}"
-    --option extra-trusted-public-keys "${keys[*]:-}"
-  )
 
-  echo "== $host: checking vendor substituters: ${extra_subs[*]:-none} ==" >&2
+  echo "== $host: dry-run (vendor substituters: ${extra_subs[*]:-none}) ==" >&2
+  dry_err="$WORK/$host.dry.err"
+  if ! nixw build --dry-run "$attr" \
+      --option extra-substituters "${extra_subs[*]:-}" \
+      --option extra-trusted-public-keys "${keys[*]:-}" \
+      >/dev/null 2>"$dry_err"; then
+    echo "::warning::pi-cache-miss: dry-run failed for $host" >&2
+    tail -n 30 "$dry_err" >&2
+    check_failed=true
+    md_body+=$'\n'"#### \`$host\` — ⚠ check could not run (dry-run failed)"$'\n'
+    continue
+  fi
+
+  # Parse the "will be built" block. Nix prints either
+  #   "this derivation will be built:" or "these N derivations will be built:"
+  # followed by indented store paths, then possibly a "will be fetched" block.
+  awk '
+    /derivations? will be built:$/ { inb=1; next }
+    /will be fetched/              { inb=0; next }
+    inb && /^[[:space:]]+\/nix\/store\/.*\.drv$/ { sub(/^[[:space:]]+/, ""); print; next }
+    inb && !/^[[:space:]]/         { inb=0 }
+  ' "$dry_err" >"$WORK/$host.built.raw"
+  nix_count=$(wc -l <"$WORK/$host.built.raw")
+  declared=$(grep -Eo '(these [0-9]+ derivations|this derivation) will be built' "$dry_err" \
+    | sed -E 's/these ([0-9]+).*/\1/; s/this derivation.*/1/' || true)
+  declared=${declared:-0}
+  if [ "$declared" != "$nix_count" ]; then
+    echo "::warning::pi-cache-miss: parsed $nix_count paths but nix declared $declared for $host" >&2
+    check_failed=true
+    md_body+=$'\n'"#### \`$host\` — ⚠ check could not run (parsed $nix_count of $declared will-be-built paths)"$'\n'
+    continue
+  fi
+
+  count=$nix_count
   incomplete=""
-  : >"$WORK/$host.cand"
-  if ! top=$(nixw eval --raw "$attr.drvPath" "${vendor_options[@]}" 2>"$WORK/$host.top.err"); then
-    tail -n 20 "$WORK/$host.top.err" >&2
-    incomplete="could not evaluate the system toplevel drvPath"
-  elif ! nixstorew --query --requisites "$top" >"$WORK/$host.closure" 2>"$WORK/$host.closure.err"; then
-    tail -n 20 "$WORK/$host.closure.err" >&2
-    incomplete="could not read the derivation closure of $(basename "$top")"
-  else
-    select_candidates "$WORK/$host.closure" >"$WORK/$host.cand"
-    # Check the sentinels against all derivations in the closure.
-    closure_names=$(while IFS= read -r drv; do
-      if [[ "$drv" == *.drv ]]; then
-        drv_name "$drv"
+
+  # Name-drift guard. Checked on the toplevel's DERIVATION closure, not on the
+  # will-be-built / will-be-fetched lists: a kernel already valid in the local
+  # store appears in neither list, but its .drv is always in the closure, so
+  # this does not depend on what the local store holds.
+  #  - nothing to build        -> nothing can be built from source: a true ✓
+  #  - otherwise the toplevel nixos-system-*.drv is in the built list; its
+  #    closure must contain a kernel and a firmware derivation matching the
+  #    sentinels, else the result is incomplete.
+  if [ "$nix_count" -gt 0 ]; then
+    top=$(grep -E '^/nix/store/[a-z0-9]{32}-nixos-system-[^/]*\.drv$' "$WORK/$host.built.raw" | head -n 1 || true)
+    if [ -z "$top" ]; then
+      incomplete="no nixos-system-*.drv in the will-be-built list, so the kernel/firmware name check could not run"
+    elif ! nixstorew --query --requisites "$top" >"$WORK/$host.closure" 2>"$WORK/$host.closure.err"; then
+      tail -n 20 "$WORK/$host.closure.err" >&2
+      incomplete="could not read the derivation closure of $(basename "$top")"
+    else
+      closure_names=$(grep '\.drv$' "$WORK/$host.closure" | while read -r p; do drv_name "$p"; done)
+      if ! grep -Eq "$KERNEL_SENTINEL_RE" <<<"$closure_names"; then
+        incomplete="no kernel derivation matching \`$KERNEL_SENTINEL_RE\` in the system closure (renamed upstream? update FLAG_RE)"
+      elif ! grep -Eq "$FIRMWARE_SENTINEL_RE" <<<"$closure_names"; then
+        incomplete="no firmware derivation matching \`$FIRMWARE_SENTINEL_RE\` in the system closure (renamed upstream? update FLAG_RE)"
       fi
-    done <"$WORK/$host.closure")
-    if ! grep -Eq "$KERNEL_SENTINEL_RE" <<<"$closure_names"; then
-      incomplete="no kernel derivation matching \`$KERNEL_SENTINEL_RE\` in the system closure (renamed upstream? update FLAG_RE)"
-    elif ! grep -Eq "$FIRMWARE_SENTINEL_RE" <<<"$closure_names"; then
-      incomplete="no firmware derivation matching \`$FIRMWARE_SENTINEL_RE\` in the system closure (renamed upstream? update FLAG_RE)"
     fi
   fi
+
+  # Kernel/firmware candidates: only these are probed (a handful of paths,
+  # not the whole will-be-built closure).
+  : >"$WORK/$host.cand"
+  while read -r drv; do
+    [ -n "$drv" ] || continue
+    n=$(drv_name "$drv")
+    if [[ "$n" =~ $FLAG_RE ]] && ! [[ "$n" =~ $SKIP_RE ]]; then echo "$drv" >>"$WORK/$host.cand"; fi
+  done <"$WORK/$host.built.raw"
   ncand=$(wc -l <"$WORK/$host.cand")
 
   # Direct probe of the candidates on the vendor substituter(s). This keeps
@@ -176,12 +202,12 @@ for host in "${HOSTS[@]}"; do
   probed_hits=0
   probe_unknown=0
   if [ "$ncand" -gt 0 ] && [ ${#extra_subs[@]} -eq 0 ]; then
-    # With no vendor substituter configured, none of the candidates can hit.
+    # No vendor substituter configured: Nix's own verdict stands.
     cp "$WORK/$host.cand" "$WORK/$host.flagged"
   elif [ "$ncand" -gt 0 ]; then
     # shellcheck disable=SC2046
     if ! nixw derivation show $(cat "$WORK/$host.cand") >"$WORK/$host.show.json" 2>"$WORK/$host.show.err" \
-      || ! jq -r 'def abs: if startswith("/nix/store/") then . else "/nix/store/" + . end; (if has("derivations") then .derivations else . end) | to_entries[] | .key as $d | [.value.outputs[] | .path // empty | abs] | "\($d | abs) \(join(" "))"' \
+      || ! jq -r 'to_entries[] | .key as $d | [.value.outputs[] | .path // empty] | "\(if ($d|startswith("/nix/store/")) then $d else "/nix/store/"+$d end) \(join(" "))"' \
         "$WORK/$host.show.json" >"$WORK/$host.outs"; then
       echo "::warning::pi-cache-miss: could not read candidate outputs for $host" >&2
       tail -n 20 "$WORK/$host.show.err" >&2
@@ -235,34 +261,9 @@ for host in "${HOSTS[@]}"; do
     check_failed=true
   fi
 
-  # The dry-run count is diagnostic. Cache probes and the name-drift check
-  # have already finished, whatever the local build plan says.
-  count=unknown
-  dry_err="$WORK/$host.dry.err"
-  if nixw build --dry-run "$attr" "${vendor_options[@]}" >/dev/null 2>"$dry_err"; then
-    nix_count=$(awk '
-      /derivations? will be built:$/ { inb=1; next }
-      /will be fetched/              { inb=0; next }
-      inb && /^[[:space:]]+\/nix\/store\/.*\.drv$/ { n++; next }
-      inb && !/^[[:space:]]/         { inb=0 }
-      END { print n+0 }
-    ' "$dry_err")
-    declared=$(grep -Eo '(these [0-9]+ derivations|this derivation) will be built' "$dry_err" \
-      | sed -E 's/these ([0-9]+).*/\1/; s/this derivation.*/1/' || true)
-    declared=${declared:-0}
-    if [ "$declared" = "$nix_count" ]; then
-      count=$nix_count
-    else
-      echo "::warning::pi-cache-miss: parsed $nix_count paths but nix declared $declared for $host" >&2
-    fi
-  else
-    echo "::warning::pi-cache-miss: dry-run failed for $host" >&2
-    tail -n 30 "$dry_err" >&2
-  fi
-
   note=""
   if [ "$probed_hits" -gt 0 ]; then
-    note=" ($probed_hits kernel/firmware derivation(s) found on the vendor cache by direct probe)"
+    note=" (upper bound: $probed_hits kernel/firmware derivation(s) Nix counted were found on the vendor cache by direct probe; the nix-daemon did not consult it)"
   fi
   if [ -n "$incomplete" ]; then
     note+=" — ⚠ check incomplete: $incomplete"
@@ -290,12 +291,12 @@ done
 if $any_flagged; then
   headline="⚠ **Pi cache miss:** kernel/firmware would be built from source on the device. Do not deploy to the Pi until this is resolved (wait for the vendor cache, or pin \`nixos-raspberrypi\` to a cached rev)."
 elif $check_failed; then
-  headline="⚠ **Pi cache check did not complete** — see the diagnostics on stderr. Absence of a flag here is NOT a green."
+  headline="⚠ **Pi cache check did not complete** — see the workflow log. Absence of a flag here is NOT a green."
 else
   headline="✓ Pi kernel/firmware substitutable from the vendor cache."
 fi
 
-md="### Raspberry Pi cache check"$'\n\n'"$headline"$'\n'"$md_body"$'\n'"<sub>scripts/pi-cache-miss.sh — evaluates derivations and probes narinfo on the host's vendor substituters.</sub>"$'\n'
+md="### Raspberry Pi cache check"$'\n\n'"$headline"$'\n'"$md_body"$'\n'"<sub>scripts/pi-cache-miss.sh — dry-run only; substituters read from each host's nix.settings.</sub>"$'\n'
 
 printf '%s\n' "$summary_lines" >&2
 if [ -n "$MD_OUT" ]; then printf '%s' "$md" >"$MD_OUT"; else printf '%s' "$md"; fi
@@ -307,6 +308,5 @@ if [ -n "$GH_OUT" ]; then
   outputs_written=true
 fi
 
-if $check_failed; then
-  exit 2
-fi
+$check_failed && exit 2
+exit 0
