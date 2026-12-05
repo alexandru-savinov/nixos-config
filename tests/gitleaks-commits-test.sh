@@ -215,24 +215,12 @@ done
 echo "== round 2: relative config, path redaction and vendored exclusions"
 r=$(newrepo) || exit 1
 b=$(git -C "$r" rev-parse HEAD)
-cp "$config" "$r/.gitleaks.toml"
+# The Nix check copies the config from the read-only store: write a fresh file.
+cat "$config" >"$r/.gitleaks.toml"
 printf '\n# %s\n' "$LINE" >>"$r/.gitleaks.toml"
 git -C "$r" add -A && git -C "$r" commit -q -m relative-config
 scan "$script" "$r" "$b" HEAD "$work/empty-policy" .gitleaks.toml
-rc_r2=$?
-expect_caught "r2/#2 relative .gitleaks.toml is scanned" "$RULE" "$VALUE" "$rc_r2"
-if [ "$rc_r2" -ne 1 ]; then
-    # Diagnostics only (synthetic value; no matched text is printed): which
-    # gitleaks code path dropped the candidate in this environment. Printed at
-    # the end, because build logs keep only the tail.
-    diag_r2=$({
-        echo "diag r2/#2: scanner output:"; sed 's/^/  | /' "$work/out"
-        echo "diag r2/#2: gitleaks trace (skip/allow lines only):"
-        (cd "$r" && gitleaks git --log-opts="$b..HEAD" --config "$r/.gitleaks.toml" --log-level trace --no-banner --redact=100 . 2>&1) \
-            | grep -iE 'openrouter|allowlist|fragment|max|size|chunk|timeout|warn|err' | grep -viE 'generic-api-key|secret=' | head -15 | sed 's/^/  | /'
-        echo "diag r2/#2: pwd -P in repo: $(cd "$r" && pwd -P)"
-    })
-fi
+expect_caught "r2/#2 relative .gitleaks.toml is scanned" "$RULE" "$VALUE" $?
 
 r=$(newrepo) || exit 1
 b=$(git -C "$r" rev-parse HEAD)
@@ -716,7 +704,6 @@ done
 
 echo
 # Repeat the failures last: build logs often keep only the tail.
-[ -z "${diag_r2:-}" ] || printf '%s\n' "$diag_r2"
 for name in "${failed_names[@]}"; do echo "FAILED: $name"; done
 echo "passed=$pass failed=$fail"
 [ "$fail" -eq 0 ]
