@@ -263,4 +263,14 @@ for step in eval build; do
   pass "argv and raw output are private when $step fails"
 done
 
+PI_CACHE_KEEP_STDERR="$work/kept-stderr" FIXTURE_FAILURE=build run_cli 2 --mode target \
+  --target-store "ssh-ng://root@rpi5?secret=$FIXTURE_MARKER"
+[[ -s $work/kept-stderr ]] || fail 'kept stderr file missing'
+[[ $(stat -c %a "$work/kept-stderr" 2>/dev/null || stat -f %Lp "$work/kept-stderr") == 600 ]] || fail 'kept stderr mode'
+grep -Fqx "pi-cache-miss: raw Nix stderr kept at $work/kept-stderr (not printed)" "$work/stdout" || fail 'kept stderr notice'
+for output in stdout stderr markdown github; do
+  if grep -Fq "$FIXTURE_MARKER" "$work/$output"; then fail "private marker leaked to $output with keep"; fi
+done
+pass 'opt-in keeps raw stderr privately and still prints none of it'
+
 printf '%s checks passed\n' "$checks"

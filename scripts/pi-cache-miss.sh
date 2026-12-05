@@ -11,7 +11,8 @@ usage() {
     'Usage: pi-cache-miss.sh [--mode fresh|target] [--flake REF] [--target-store URI]' \
     '                        [--markdown FILE] [--github-output FILE] HOST' \
     'fresh uses an empty store; target defaults to ssh-ng://root@rpi5.' \
-    'Exit codes: 0 OK, 1 MISS, 2 INCOMPLETE. Signatures are not verified by a dry run.'
+    'Exit codes: 0 OK, 1 MISS, 2 INCOMPLETE. Signatures are not verified by a dry run.' \
+    'Set PI_CACHE_KEEP_STDERR=FILE to keep the raw Nix stderr (mode 0600) for diagnosis; it is never printed.'
 }
 
 # Populate an argv array without rendering it or shell-splitting option values.
@@ -239,6 +240,13 @@ report() {
 }
 
 cleanup() {
+  # Opt-in for a local operator: keep the private Nix stderr for diagnosis.
+  # The path is printed; the content never is (it can carry argv or URLs).
+  if [[ -n ${PI_CACHE_KEEP_STDERR:-} && -s $WORK/nix.stderr ]]; then
+    if install -m 0600 "$WORK/nix.stderr" "$PI_CACHE_KEEP_STDERR" 2>/dev/null; then
+      printf 'pi-cache-miss: raw Nix stderr kept at %s (not printed)\n' "$PI_CACHE_KEEP_STDERR"
+    fi
+  fi
   # Nix makes source directories in the fresh store read-only.
   find "$WORK" -xdev -type d ! -perm -0200 -exec chmod u+w {} + 2>/dev/null
   find "$WORK" -xdev -delete 2>/dev/null
