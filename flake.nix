@@ -403,6 +403,9 @@
           sancta-soul-mirror-cleanup = import ./tests/sancta-soul-mirror-cleanup.nix { inherit pkgs; };
           soul-mirror-pull = import ./tests/soul-mirror-pull.nix { inherit pkgs; };
 
+          # Commit-range secret scanner: catches a value added then removed in one range.
+          gitleaks-commits = import ./tests/gitleaks-commits.nix { inherit pkgs; };
+
           # Read-only diag account dispatcher: fixed verbs, validated args, no eval.
           choir-diag = import ./tests/choir-diag.nix { inherit pkgs; };
           errorflow-alert-vm = import ./tests/errorflow-alert-vm.nix { inherit pkgs; };
@@ -418,6 +421,9 @@
 
           # The report must come from successful schema-validated action output.
           claude-review-report = import ./tests/claude-review-report.nix { inherit pkgs; };
+
+          # Keep commits with detected secrets away from the automated reviewer.
+          review-secret-gate = import ./tests/review-secret-gate.nix { inherit pkgs; };
 
           # Heartbeat membrane-reflection guard (#519): runs the shared
           # trusted-context jq against fractional-second (…NNN Z) fixtures —
