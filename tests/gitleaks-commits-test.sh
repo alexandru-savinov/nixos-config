@@ -256,42 +256,49 @@ emit hex64
 r=$(newrepo)
 b=$(git -C "$r" rev-parse HEAD)
 add_then_remove "$r"
-scan "$script" "$r" "$b" HEAD
+findings_head=$(git -C "$r" rev-parse HEAD)
+scan "$script" "$r" "$b" "$findings_head"
 fp=$(sed -n 's/.*fingerprint=\([^ ]*\)$/\1/p' "$work/out" | head -1)
 [ -n "$fp" ] || bad "c/d: no fingerprint obtained"
+git -C "$r" checkout -qb policy "$b"
 
+# Commit each policy version before scanning the same finding history.
+scan_policy() {
+    git -C "$r" add -A && git -C "$r" commit -q -m policy &&
+        scan "$script" "$r" HEAD "$findings_head"
+}
 printf '# exceptions\n%s\n' "$fp" >"$r/.gitleaksignore"
 printf '# Rotation log\nno date here: %s\n' "$fp" >"$r/SECRETS-ROTATION.md"
-scan "$script" "$r" "$b" HEAD
+scan_policy
 rc=$?
 if [ "$rc" -ne 0 ] && grep -q 'line 2 ' "$work/out" && ! grep -qF -- "$fp" "$work/out"; then
     ok "d: undated exception fails, reports line number only"
 else bad "d: undated exception (rc=$rc)"; fi
 
 printf '# Rotation log\n2026-01-02 `%s` missing dash\n' "$fp" >"$r/SECRETS-ROTATION.md"
-scan "$script" "$r" "$b" HEAD
+scan_policy
 [ "$?" -ne 0 ] && ok "d: wrong line form fails" || bad "d: wrong line form passed"
 
 printf '# Rotation log\n- 2026-01-02 `%s`: rotated\n' "$fp" >"$r/SECRETS-ROTATION.md"
-scan "$script" "$r" "$b" HEAD
+scan_policy
 rc=$?
 if [ "$rc" -eq 0 ] && grep -q 'exceptions active: 1' "$work/out"; then ok "c: dated exception exits 0, count printed"; else bad "c: dated exception rc=$rc"; fi
 
 printf 'not-a-fingerprint with spaces\n' >"$r/.gitleaksignore"
-scan "$script" "$r" "$b" HEAD
+scan_policy
 rc=$?
 if [ "$rc" -ne 0 ] && grep -q 'line 1 ' "$work/out" && ! grep -q 'spaces' "$work/out"; then
     ok "d: malformed entry rejected by line number only"
 else bad "d: malformed entry rc=$rc"; fi
 
 printf '%s\n' "${fp#*:}" >"$r/.gitleaksignore"
-scan "$script" "$r" "$b" HEAD
-[ "$?" -ne 0 ] && ok "d: commit-less fingerprint rejected" || bad "d: commit-less fingerprint accepted"
+scan_policy
+[ "$?" -ne 0 ] && ok "d: path/rule/line-only exception rejected" || bad "d: path/rule/line-only exception accepted"
 
 echo "== (c2) exception line validation"
 doc_case() { # LABEL EXPECT(pass|fail) ; SECRETS-ROTATION.md already written
     printf '%s\n' "$fp" >"$r/.gitleaksignore"
-    scan "$script" "$r" "$b" HEAD
+    scan_policy
     local rc=$?
     if [ "$2" = pass ] && [ "$rc" -eq 0 ]; then ok "c2/$1"
     elif [ "$2" = fail ] && [ "$rc" -ne 0 ] && ! grep -qF -- "$fp" "$work/out"; then ok "c2/$1 rejected"
@@ -316,8 +323,12 @@ printf -- '- 2026-01-02 `%s`\n' "$fp" >"$r/SECRETS-ROTATION.md"
 
 echo "== (t) tripwire, summary and commit count"
 git -C "$r" add -A && git -C "$r" commit -q -m exceptions
+policy_head=$(git -C "$r" rev-parse HEAD)
+git -C "$r" checkout -qb tripwire "$findings_head"
 printf '%s\n' "$fp" >"$r/.gitleaksignore"
-GITHUB_STEP_SUMMARY=$work/summary scan "$script" "$r" "$b" HEAD
+printf 'Proposed rotation log with no entries\n' >"$r/SECRETS-ROTATION.md"
+git -C "$r" add -A && git -C "$r" commit -q -m proposed-policy-change
+GITLEAKS_TRUSTED_REF=$policy_head GITHUB_STEP_SUMMARY=$work/summary scan "$script" "$r" "$b" HEAD
 rc=$?
 if [ "$rc" -eq 0 ] && grep -q '^::warning::' "$work/out" && grep -q 'commits to scan: 3' "$work/out" \
     && grep -q '.gitleaksignore' "$work/summary" && grep -qF -- "- 2026-01-02" "$work/summary"; then
@@ -325,6 +336,70 @@ if [ "$rc" -eq 0 ] && grep -q '^::warning::' "$work/out" && grep -q 'commits to 
 else bad "t: tripwire (rc=$rc)"; fi
 scan "$script" "$r" HEAD HEAD
 [ "$?" -eq 2 ] && ok "t: empty range exits 2" || bad "t: empty range"
+
+echo "== (p) exceptions require base approval"
+emit hex64
+r=$(newrepo)
+b=$(git -C "$r" rev-parse HEAD)
+add_then_remove "$r"
+fp="$(git -C "$r" rev-parse HEAD~1):app.conf:$RULE:1"
+printf '%s\n' "$fp" >"$r/.gitleaksignore"
+printf -- '- 2026-01-02 `%s` reviewed fixture\n' "$fp" >"$r/SECRETS-ROTATION.md"
+git -C "$r" add -A && git -C "$r" commit -q -m proposed-exception
+scan "$script" "$r" "$b" HEAD
+expect_caught "p/PR adds its own dated exception" "$RULE" "$VALUE" $?
+
+echo "== (q) approved value survives new commit IDs"
+emit openrouter
+r=$(newrepo)
+key="app.conf:$RULE:sha256=$(hex64 "$VALUE")"
+printf '%s\n' "$key" >"$r/.gitleaksignore"
+printf -- '- 2026-01-02 `%s` reviewed fixture\n' "$key" >"$r/SECRETS-ROTATION.md"
+git -C "$r" add -A && git -C "$r" commit -q -m approve-exception
+b=$(git -C "$r" rev-parse HEAD)
+scan "$script" "$r" HEAD~1 "$b"
+if [ "$?" -eq 0 ] && grep -q 'exceptions active: 0' "$work/out"; then
+    ok "q: exception-only PR passes before the exception activates"
+else bad "q: exception-only PR failed or activated its own exception"; fi
+git -C "$r" checkout -qb proposed
+printf '%s\n' "$LINE" >"$r/app.conf"
+git -C "$r" add -A && git -C "$r" commit -q -m persistent-fixture
+proposed=$(git -C "$r" rev-parse HEAD)
+scan "$script" "$r" "$b" "$proposed"
+[ "$?" -eq 0 ] && ok "q: approved value passes on the PR" || bad "q: approved value failed on the PR"
+
+git -C "$r" checkout -q main
+git -C "$r" merge -q --no-ff proposed -m merge-fixture
+scan "$script" "$r" "$b" HEAD
+[ "$?" -eq 0 ] && ok "q: approved value passes after a merge commit" || bad "q: approved value failed after a merge commit"
+
+git -C "$r" checkout -qb squash "$b"
+git -C "$r" merge -q --squash proposed >/dev/null && git -C "$r" commit -q -m squash-fixture
+squash=$(git -C "$r" rev-parse HEAD)
+scan "$script" "$r" "$b" "$squash"
+if [ "$?" -eq 0 ] && [ "$squash" != "$proposed" ]; then
+    ok "q: approved value passes after squash under a different SHA"
+else bad "q: approved value failed after squash or retained the PR SHA"; fi
+
+printf '%s\n' "$LINE" >"$r/other.conf"
+git -C "$r" add -A && git -C "$r" commit -q -m different-path
+scan "$script" "$r" "$squash" HEAD
+expect_caught "q/same value at a different path" "$RULE" "$VALUE" $?
+
+other="sk-or-v1-$(hex64 different-fixture)"
+printf 'OPENROUTER_KEY=%s\n' "$other" >"$r/app.conf"
+git -C "$r" add -A && git -C "$r" commit -q -m different-value
+scan "$script" "$r" HEAD~1 HEAD
+expect_caught "q/different value at the same path, rule and line" "$RULE" "$other" $?
+
+git -C "$r" checkout -qb undated "$b"
+printf 'No dated entries\n' >"$r/SECRETS-ROTATION.md"
+git -C "$r" add -A && git -C "$r" commit -q -m undated-fixture
+scan "$script" "$r" HEAD "$proposed"
+if [ "$?" -eq 1 ] && grep -q 'line 1 has no valid dated entry' "$work/out" \
+    && ! grep -qF -- "$key" "$work/out"; then
+    ok "q: value fingerprint still requires a dated entry"
+else bad "q: undated value fingerprint was not rejected by line number"; fi
 
 echo "== (s) trusted inputs selection"
 ti=$root/scripts/ci/gitleaks-trusted-inputs.sh
@@ -355,7 +430,7 @@ ti_run 1111111111111111111111111111111111111111
 
 echo "== (e) mutants"
 mut=$work/mutant-tree.sh
-sed 's|git --log-opts="\$log_opts"|dir .|' "$script" >"$mut"
+sed -e 's|git --log-opts="\$log_opts"|dir .|' -e 's| --no-banner "\$tmp/source"| --no-banner|' "$script" >"$mut"
 if cmp -s "$script" "$mut"; then bad "e: tree-only mutant did not apply"
 elif ! all_exit "$script" 1; then bad "e: real script misses a shape"
 elif all_exit "$mut" 0; then ok "e: tree-only mutant exits 0 on a removed canary (real miss); test detects it"

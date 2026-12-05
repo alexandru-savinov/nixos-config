@@ -68,18 +68,26 @@ file — that is exactly the fail-open trap above.
 ## Commit-scan exceptions (`.gitleaksignore`)
 
 CI runs `scripts/ci/gitleaks-commits.sh` over every commit of a change, so a
-value that is added and later removed is still reported. The scanner and its
-config are taken from the base branch, not from the change under review.
+value that is added and later removed is still reported. CI reads the scanner,
+config, `.gitleaksignore` and this rotation log from the trusted base ref.
+A new exception takes effect after it lands on main in a separate reviewed PR.
 
 **The scan is detective only.** A finding means the value must be rotated:
 deleting it from the tree or adding a fingerprint does not close the finding,
 because the value is already public once it is pushed. Exceptions are only for
 reviewed false positives, or for values that have already been rotated.
 
-A reported finding can be accepted only through `.gitleaksignore`: one
-commit-scoped gitleaks fingerprint per line (`<40-hex commit>:<path>:<rule-id>:<line>`,
-`#` for comments). Each fingerprint must also appear in this file as a line of
-exactly this form:
+Use one fingerprint per line in `.gitleaksignore`. Lines starting with `#` are
+comments.
+
+- `<40-hex commit>:<path>:<rule-id>:<line>` applies to a single historical finding.
+- `<path>:<rule-id>:sha256=<64-hex digest>` applies to the same captured value at
+  that path under that rule, even if a squash, rebase or merge changes the
+  commit SHA or line number. Hash the rule's secret capture (or the entire
+  regex match if the rule has no capture group configured) without a trailing
+  newline. For example, use `printf '%s' "$matched_value" | sha256sum` locally.
+
+Each fingerprint needs a corresponding entry in this rotation log.
 
 ```
 - YYYY-MM-DD `<fingerprint>` optional note
@@ -87,11 +95,11 @@ exactly this form:
 
 The line must start at column 0, must not sit inside an HTML comment, and the
 date must be a real calendar date that is not in the future. Both files must be
-regular files, not symlinks. Otherwise the scan fails and reports the
-`.gitleaksignore` line number. The job log always prints how many exceptions
-are active, and a change that touches the exception list, the scanner, its
-config, the workflow or this file raises a warning and a job summary listing
-the active entries.
+regular files in the trusted commit. Invalid fingerprints or missing dated
+entries are reported by `.gitleaksignore` line number. The job log prints how
+many exceptions are active. Changes to the exception list, the scanner, its
+config, the workflow or this file raise a warning and produce a job summary
+listing the active entries.
 
 ## Prerequisites
 - SSH access to the host machine
