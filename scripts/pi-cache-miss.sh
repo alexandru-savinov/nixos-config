@@ -64,8 +64,8 @@ WRAP=(${PI_CACHE_NIX_WRAP:-})
 nixw() { "${WRAP[@]}" nix "$@"; }
 
 WORK="$(mktemp -d)"
-# If anything aborts the script unexpectedly (set -e), still tell the workflow
-# the check is incomplete: failed=true keeps any existing pi-cache-miss label.
+# If anything aborts the script unexpectedly (set -e), still report the check
+# as incomplete (failed=true), so a crash never reads as a clean result.
 outputs_written=false
 # shellcheck disable=SC2329  # invoked via trap
 on_exit() {
@@ -291,7 +291,7 @@ done
 if $any_flagged; then
   headline="⚠ **Pi cache miss:** kernel/firmware would be built from source on the device. Do not deploy to the Pi until this is resolved (wait for the vendor cache, or pin \`nixos-raspberrypi\` to a cached rev)."
 elif $check_failed; then
-  headline="⚠ **Pi cache check did not complete** — see the workflow log. Absence of a flag here is NOT a green."
+  headline="⚠ **Pi cache check did not complete** — see the diagnostics on stderr. Absence of a flag here is NOT a green."
 else
   headline="✓ Pi kernel/firmware substitutable from the vendor cache."
 fi
