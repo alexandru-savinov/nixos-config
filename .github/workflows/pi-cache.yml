@@ -4,8 +4,13 @@ on:
   pull_request:
     paths:
       - 'hosts/rpi5/**'
+      - 'hosts/rpi5-full/**'
+      - 'hosts/common.nix'
+      - 'modules/**'
+      - 'flake.nix'
       - 'flake.lock'
       - 'scripts/pi-cache-miss.sh'
+      - 'tests/pi-cache-miss*'
       - '.github/workflows/pi-cache.yml'
 
 permissions:
@@ -41,9 +46,18 @@ jobs:
       - name: Check the blank Pi cache plan
         continue-on-error: true
         # The temporary local store is opened directly by the runner user.
+        # The job stays green whatever the verdict, so a MISS or INCOMPLETE
+        # is raised as a warning annotation, which shows on the PR.
         run: |
+          rc=0
           if [[ '${{ steps.nix.outcome }}' != success ]]; then
             printf '%s\n' 'INCOMPLETE (Pi cache check setup failed)' >> "$GITHUB_STEP_SUMMARY"
-            exit 2
+            rc=2
+          else
+            ./scripts/pi-cache-miss.sh rpi5-full >> "$GITHUB_STEP_SUMMARY" || rc=$?
           fi
-          ./scripts/pi-cache-miss.sh rpi5-full >> "$GITHUB_STEP_SUMMARY"
+          case "$rc" in
+            0) echo '::notice title=Pi cache::OK: the Pi kernel and firmware are in the approved caches.' ;;
+            1) echo '::warning title=Pi cache::MISS: the Pi would build its kernel or firmware from source. See the job summary.' ;;
+            *) echo '::warning title=Pi cache::INCOMPLETE: the Pi cache check could not reach a verdict. See the job summary.' ;;
+          esac
