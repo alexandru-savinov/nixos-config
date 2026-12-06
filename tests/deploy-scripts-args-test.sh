@@ -43,18 +43,20 @@ done
     printf '#!%s\n' "$bash_path" && printf '%s\n' 'echo x86_64'
 } >"$bin/uname" || fatal 'stub uname'
 chmod +x "$bin/uname" || fatal 'chmod uname'
-# Utilities the scripts call before they stop.
-for util in head; do
-    real=$(command -v "$util") || fatal "$util not found"
-    ln -s "$real" "$bin/$util" || fatal "link $util"
-done
+# The one utility the scripts call before they stop.
+real_head=$(command -v head) || fatal 'head not found'
+ln -s "$real_head" "$bin/head" || fatal 'link head'
 
 child_path=$bin
 echo "child PATH: $child_path"
+# Children start bash with --norc --noprofile and stdin from /dev/null:
+# bash reads ~/.bashrc when stdin is a socket (its remote-shell rule), and
+# that file can put real tool directories back on PATH.
+child_bash=("$bash_path" --norc --noprofile)
 # Every recording tool must resolve into the fixture directory under the
 # child environment before any case runs.
 for tool in nix nixos-rebuild sudo uname; do
-    resolved=$(env -i PATH="$child_path" "$bash_path" -c "command -v $tool") || resolved=
+    resolved=$(env -i PATH="$child_path" "${child_bash[@]}" -c "command -v $tool" </dev/null) || resolved=
     [ "$resolved" = "$bin/$tool" ] || fatal "$tool resolves to '${resolved:-nothing}', not the stub"
 done
 echo "stub resolution: nix, nixos-rebuild, sudo, uname -> fixture dir"
@@ -73,7 +75,7 @@ run() {
     shift
     rm -f "$work/calls"
     OUT=$(timeout 20 env -i PATH="$child_path" HOME="$work/home" STUB_LOG="$work/calls" "${extra[@]}" \
-        "$bash_path" "$root/scripts/$script" "$@" </dev/null 2>&1)
+        "${child_bash[@]}" "$root/scripts/$script" "$@" </dev/null 2>&1)
     RC=$?
 }
 
