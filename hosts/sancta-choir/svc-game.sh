@@ -114,19 +114,8 @@ if [ "$mode" = verify ]; then
   rm -f -- "$miss_file" || reset_status=$?
   if [ "$mapping" != null ]; then
     # Match the full HTTPS file mapping using its current Web key before checking the hostname.
-    # Fields holding only a zero value (null, false, 0, "", [] or {}) are dropped first, so a
-    # newer Tailscale that adds a defaulted field still matches; any field that is set,
-    # such as Tun: true or an extra handler option, still fails the exact comparison.
     jq -e --arg file "$f" '
-      def prune:
-        if type == "object" then
-          with_entries(.value |= prune)
-          | with_entries(select(.value != null and .value != false and .value != 0 and .value != ""
-              and .value != [] and .value != {}))
-        elif type == "array" then map(prune)
-        else . end;
-      prune
-      | (.Web | keys_unsorted[0]) as $hostport
+      (.Web | keys_unsorted[0]) as $hostport
       | ($hostport | endswith(":443"))
         and . == {TCP: {"443": {HTTPS: true}}, Web: {($hostport): {Handlers: {"/": {Path: $file}}}}}
       ' <<< "$mapping" >/dev/null 2>&1 || fail "Serve mapping does not match the pinned file"

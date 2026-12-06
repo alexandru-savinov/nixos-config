@@ -121,12 +121,6 @@ FAKE_SERVE_STATUS_JSON=$(jq -c '.Services["svc:game"].Web |= with_entries(.key =
 FAKE_SERVE_STATUS_JSON=$(jq -c '.Services["svc:game"].Web |= . + {"other.example.ts.net:443": .["game.example.ts.net:443"]}' <<< "$game_status") run verify
 [ $rc -eq 1 ] && [ "$log" = "$CLR" ] && ok || bad "verify additional host with the pinned file: rc=$rc log=$log err=$err"
 
-# A newer Tailscale may add fields; ones holding only a zero value still match.
-FAKE_SERVE_STATUS_JSON=$(jq -c '.Services["svc:game"] += {Tun: false, ProxyProtocol: 0, Note: "", Extra: null, AllowFunnel: {}}
-  | .Services["svc:game"].Web["game.example.ts.net:443"] += {Flags: []}
-  | .Services["svc:game"].TCP["443"] += {TerminateTLS: ""}' <<< "$game_status") run verify
-[ $rc -eq 0 ] && [ -z "$log" ] && [[ "$out" == *"verify ok"* ]] && ok || bad "verify superset with zero-valued fields: rc=$rc log=$log err=$err"
-
 FAKE_SERVE_STATUS_JSON=$(jq -c '.Services["svc:game"].Tun = true' <<< "$game_status") run verify
 [ $rc -eq 1 ] && [ "$log" = "$CLR" ] && ok || bad "verify unexpected Tun field: rc=$rc log=$log err=$err"
 
