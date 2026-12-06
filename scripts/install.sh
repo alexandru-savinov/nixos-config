@@ -61,6 +61,19 @@ case "$HOSTNAME" in
         ;;
 esac
 
+# Raspberry Pi: the cache gate in docs/rpi5-switch-cache-check.md must run on
+# the Pi, and its result be read, before anything builds the Pi system.
+case "$HOSTNAME" in
+    rpi5|rpi5-full)
+        if [ "${RPI5_CACHE_GATE:-}" != "passed" ]; then
+            echo "Error: run the Pi cache gate in docs/rpi5-switch-cache-check.md on the Pi first."
+            echo "If it says STOP, do not continue."
+            echo "Only if it passed, re-run with RPI5_CACHE_GATE=passed."
+            exit 1
+        fi
+        ;;
+esac
+
 echo "╔════════════════════════════════════════════════════════════╗"
 echo "║  NixOS Config Installation                                  ║"
 echo "╚════════════════════════════════════════════════════════════╝"

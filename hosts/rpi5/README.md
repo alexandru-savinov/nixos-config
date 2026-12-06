@@ -1,5 +1,7 @@
 # Raspberry Pi 5 NixOS Configuration
 
+> **Before any build or switch of the Pi system** (every `nixos-rebuild` below), run the cache gate in [`docs/rpi5-switch-cache-check.md`](../../docs/rpi5-switch-cache-check.md) on the Pi and read the result. If it says STOP, do not continue.
+
 This directory contains the NixOS configuration for a Raspberry Pi 5 running **Open-WebUI** with OpenRouter backend.
 
 > ⚠️ **Important:** This configuration uses [raspberry-pi-nix](https://github.com/nix-community/raspberry-pi-nix) for proper RPi5 kernel, firmware, and device tree support. The standard NixOS aarch64 image has limited RPi5 compatibility.
@@ -76,7 +78,7 @@ If you can't build the custom image, use the generic NixOS aarch64 image:
    mkdir -p ~/.config/nix
    echo 'experimental-features = nix-command flakes' >> ~/.config/nix/nix.conf
    
-   # Apply configuration
+   # Apply configuration (only after the cache gate passed)
    nixos-rebuild switch --flake github:alexandru-savinov/nixos-config#rpi5
    ```
 
@@ -137,7 +139,7 @@ Then on your development machine:
    agenix -r
    ```
 3. Commit and push
-4. On the Pi, rebuild:
+4. On the Pi, run the cache gate in `docs/rpi5-switch-cache-check.md`, then rebuild only if it passed:
    ```bash
    nixos-rebuild switch --flake github:alexandru-savinov/nixos-config#rpi5
    ```
@@ -223,7 +225,7 @@ sudo chmod 600 /tmp/swapfile
 sudo mkswap /tmp/swapfile
 sudo swapon /tmp/swapfile
 
-# Rebuild
+# Rebuild (only after the cache gate passed)
 sudo nixos-rebuild switch --flake .#rpi5
 ```
 
@@ -304,7 +306,7 @@ curl -s http://127.0.0.1:8080/health
 tailscale status
 tailscale serve status
 
-# Rebuild
+# Rebuild (only after the cache gate passed)
 sudo nixos-rebuild switch --flake github:alexandru-savinov/nixos-config#rpi5
 
 # Update flake inputs

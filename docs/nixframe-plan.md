@@ -253,6 +253,7 @@ Security: filename sanitization, directory traversal prevention, MIME type valid
 ```bash
 nix fmt
 nix flake check
+# Run the Pi cache gate (docs/rpi5-switch-cache-check.md) on the Pi first.
 nixos-rebuild build --flake .#rpi5-full
 ```
 

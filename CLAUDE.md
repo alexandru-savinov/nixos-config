@@ -151,7 +151,10 @@ nix fmt
 # 2. Flake validation + tests
 nix flake check
 
-# 3. Build current host
+# 3. Cache gate: run the dry run in docs/rpi5-switch-cache-check.md on the
+#    Pi and read the result. Stop here if it says STOP.
+
+# 4. Build current host (only after the cache gate passed)
 nixos-rebuild build --flake .#rpi5-full
 ```
 
@@ -217,8 +220,12 @@ git add . && git commit -m "..." && git push
 
 # pick up on other hosts:
 ssh nixos@<host> 'cd ~/.claude-shared && git pull'   # content edits — no rebuild
-# OR — when you ADD/REMOVE a file or change module/default.nix:
-cd ~/nixos-config && nix flake update claude-shared && sudo nixos-rebuild switch --flake .#rpi5-full
+# OR — when you ADD/REMOVE a file or change module/default.nix, in three
+# separate steps on the Pi:
+cd ~/nixos-config && nix flake update claude-shared
+# then run the cache gate in docs/rpi5-switch-cache-check.md and read the
+# result; stop here if it says STOP. Only after it passed:
+sudo nixos-rebuild switch --flake .#rpi5-full
 ```
 
 See `~/.claude-shared/README.md` for the full rebuild matrix.

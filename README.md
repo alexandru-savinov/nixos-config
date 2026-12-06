@@ -160,7 +160,8 @@ Before deploying:
 # Check flake syntax and build all hosts
 nix flake check
 
-# Build without activating
+# Build without activating. For rpi5-full, first run the cache gate in
+# docs/rpi5-switch-cache-check.md on the Pi.
 nixos-rebuild build --flake .#<hostname>
 
 # Test in VM
@@ -233,7 +234,8 @@ git commit -m "Add missing files"
    nix flake check
    ```
 
-2. Build without applying:
+2. Build without applying (for rpi5-full, first run the cache gate in
+   `docs/rpi5-switch-cache-check.md` on the Pi):
    ```bash
    nixos-rebuild build --flake .#hostname
    ```

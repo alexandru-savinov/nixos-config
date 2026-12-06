@@ -40,13 +40,26 @@ Nix prints up to three lists:
 
 **Stop and do not switch** if any of these happens:
 1. The exit code is not 0, or Nix prints any `error:` line.
-2. Nix prints any `warning:` line, for example an unreachable substituter or an ignored setting.
+2. Nix prints any `warning:` line that is not exactly identical to a line in the known-warnings list below, for example an unreachable substituter or an ignored setting.
 3. A "don't know how to build these paths" list appears.
 4. The "will be built" list has **any kernel, firmware or device-tree derivation**. The names below are examples only, not a complete list:
    - kernel: `linux_rpi`, `linux-rpi`, `linux-config-`, `linux-6.`;
    - firmware: `raspberrypi-firmware`, `raspberrypi-wireless-firmware`, `firmware-nonfree`, `linux-firmware`, `bluez-firmware`, `sof-firmware`, `alsa-firmware`, `zd1211-firmware`, `intel2200BGFirmware`, and the aggregate `firmware` derivation;
    - device tree: `dtbs`, `device-tree-overlays`.
 5. The "will be built" list has **any entry not on the expected list below**, including any entry you cannot classify.
+
+### Known warnings
+
+**Status: confirm on first run.** These lines were seen when the same command was evaluated off the Pi for the current pin; they have not yet been captured on the Pi itself. On the first run on the Pi, check that each warning printed is one of these, character for character. If the Pi prints a different line, it is a STOP; add it here only through a reviewed PR.
+
+A warning line may be ignored only if it is **exactly identical** to one of these lines. Nothing in them is a pattern or a placeholder:
+
+```text
+evaluation warning: 'system' has been renamed to/replaced by 'stdenv.hostPlatform.system'
+warning: Using 'builtins.derivation' to create a derivation named 'options.json' that references the store path '/nix/store/cy6cvjfw0729jx30b2khdbjak8wbbcs1-source' without a proper context. The resulting derivation will not have a correct store reference, so this is unreliable and may stop working in the future.
+```
+
+The second line may appear twice. Every other `warning:` line is a STOP, including any substituter warning and these same messages with any character changed (for example a different store hash after a nixpkgs pin move). After a pin move, expect the second line to differ: that is a STOP until this list is updated in a reviewed PR.
 
 ### Expected local builds
 
@@ -60,4 +73,10 @@ Only these may appear in "will be built". They are small files generated from th
 
 Anything else counts as unexpected: stop and ask before switching. This includes a package name, a compiler, a library, or a build list much longer than the last good run. A false stop costs one question; a wrong switch costs hours of source builds on the Pi.
 
-If the check stops the switch because of a kernel or firmware entry, the fix is a pin move to a vendor revision whose kernel and firmware are cached (see the vendor cache issue). Do not build on the Pi.
+### Vendor cache miss or the aggregate `firmware`
+
+The aggregate `firmware` derivation combines the individual firmware packages into the one directory the system loads. It disables substitutes, so Nix always builds it locally when it is not already in the Pi's store, even when every vendor package is cached. Tell the two cases apart:
+- **Vendor cache miss:** a vendor package, such as `raspberrypi-firmware-…`, `firmware-nonfree-…` or a `linux_rpi-…` kernel, is in "will be built". The fix is a pin move to a vendor revision whose kernel and firmware are cached (see the vendor cache issue).
+- **Aggregate only:** the only firmware entry in "will be built" is the aggregate `firmware`, and no vendor firmware package or kernel is in "will be built" (each is fetched or already on the Pi). A pin move does not clear this STOP, because the aggregate is built locally on any pin. Stop and ask the owner before switching.
+
+In both cases, do not build on the Pi.
