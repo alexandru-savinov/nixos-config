@@ -168,6 +168,19 @@ in
     };
   };
 
+  # NixOS 26.11's CrowdSec unit dropped two restrictions the 25.11 unit had
+  # (PrivateUsers=true, ProtectKernelLogs=true); this host reads the SSH
+  # journal only, so both are restored. Hub setup moved to crowdsec-setup,
+  # which the daemon only Wants; Requires makes a failed setup stop the
+  # daemon, so the failure shows on the monitored unit.
+  systemd.services.crowdsec = {
+    requires = [ "crowdsec-setup.service" ];
+    serviceConfig = {
+      PrivateUsers = lib.mkForce true;
+      ProtectKernelLogs = lib.mkForce true;
+    };
+  };
+
   assertions = [
     {
       assertion = lib.hasPrefix "127.0.0.1:" config.services.crowdsec.settings.config.api.server.listen_uri;

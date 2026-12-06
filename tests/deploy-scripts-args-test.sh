@@ -126,12 +126,17 @@ done
 
 # Controls: a plain second argument passes the checks and reaches the
 # build with exactly the expected flake reference as one argument.
-run deploy.sh sancta-choir .
-if logged nixos-rebuild build --flake '.#sancta-choir' --max-jobs 1 --cores 1; then
-    ok "deploy.sh builds .#sancta-choir from a plain flake path"
+run deploy.sh test-host .
+if logged nixos-rebuild build --flake '.#test-host' --max-jobs 1 --cores 1; then
+    ok "deploy.sh builds .#test-host from a plain flake path"
 else
-    bad "deploy.sh builds .#sancta-choir from a plain flake path (rc=$RC)"
+    bad "deploy.sh builds .#test-host from a plain flake path (rc=$RC)"
 fi
+# Without /run/current-system/switch-inhibitors (absent in the build sandbox
+# and before NixOS 26.11), deploy.sh refuses sancta-choir before any build.
+refused "deploy.sh refuses a sancta-choir switch without switch-inhibitors" \
+    'sancta-choir: the running generation has no switch-inhibitors; use a planned boot transition, not a switch' \
+    deploy.sh --yes sancta-choir .
 run install.sh sancta-choir feature/x-1.2
 if logged sudo nixos-rebuild build --flake 'github:alexandru-savinov/nixos-config/feature/x-1.2#sancta-choir' --max-jobs 1 --cores 1; then
     ok "install.sh builds the GitHub ref for a plain branch"

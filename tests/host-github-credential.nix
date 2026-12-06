@@ -149,7 +149,7 @@ let
       export GH_CONFIG_DIR=${realLauncher.configDir}
       export XDG_DATA_HOME="$GH_CONFIG_DIR"
       export GH_HOST=github.com
-      go test -v ./internal/ghcmd -run '^TestManaged(GitCredential|RootCommands|Selectors)$'
+      go test -v ./internal/ghcmd -run '^TestManaged(GitCredential|RootCommands|Selectors|NewCommandsDisabled|NewSubcommandsDisabled)$'
       runHook postBuild
     '';
     installPhase = ''touch "$out"'';

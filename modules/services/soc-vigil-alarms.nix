@@ -26,6 +26,16 @@ let
   timerAccuracySec = 30;
   auditStartTimeoutSec = 8 * 60;
 
+  # The bans evaluator runs cscli as root with CAP_DAC_READ_SEARCH. Its
+  # configuration comes from the store, never from /etc/crowdsec (writable by
+  # the crowdsec account): the package's config.yaml plus the module's
+  # generated config.yaml.local, the same pair the daemon loads.
+  cscliConfig = pkgs.runCommand "soc-alarm-cscli-config" { } ''
+    mkdir "$out"
+    ln -s ${config.services.crowdsec.package}/share/crowdsec/config/config.yaml "$out/config.yaml"
+    ln -s ${(pkgs.formats.yaml { }).generate "config.yaml.local" config.services.crowdsec.settings.config} "$out/config.yaml.local"
+  '';
+
   # The same list soc-in-a-box hands fail2ban as ignoreIP and CrowdSec as its
   # whitelist (module-eval asserts the CrowdSec half). One source.
   neverBan = config.services.fail2ban.ignoreIP;
@@ -284,6 +294,8 @@ in
           "bans"
           "--cscli"
           (lib.getExe' config.services.crowdsec.package "cscli")
+          "--cscli-config"
+          "${cscliConfig}/config.yaml"
           "--fail2ban-client"
           "${config.services.fail2ban.package}/bin/fail2ban-client"
           "--cidrs"

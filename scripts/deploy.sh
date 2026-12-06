@@ -61,6 +61,15 @@ case "$HOSTNAME" in rpi5|rpi5-full) echo "Pi targets are switched by hand only: 
 # would read it as an option).
 case "$FLAKE_PATH" in "" | -* | *[!A-Za-z0-9._/:@+~-]*) echo "invalid flake path"; exit 1;; esac
 
+# sancta-choir: a running generation without switch-inhibitors predates
+# NixOS 26.11, whose live switch would cross the D-Bus implementation change
+# unchecked. That upgrade is a planned boot transition with console access,
+# not a switch. Never bypass this with NIXOS_NO_CHECK.
+if [ "$HOSTNAME" = sancta-choir ] && [ ! -e /run/current-system/switch-inhibitors ]; then
+    echo "sancta-choir: the running generation has no switch-inhibitors; use a planned boot transition, not a switch"
+    exit 1
+fi
+
 echo "╔════════════════════════════════════════════════════════════╗"
 echo "║  NixOS Configuration Deployment                             ║"
 echo "╚════════════════════════════════════════════════════════════╝"

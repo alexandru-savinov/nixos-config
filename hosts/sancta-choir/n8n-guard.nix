@@ -47,7 +47,14 @@ let
   credentialKeys = builtins.filter
     (k: serviceConfig ? ${k} && serviceConfig.${k} != [ ] && serviceConfig.${k} != null)
     [ "LoadCredential" "LoadCredentialEncrypted" "SetCredential" "SetCredentialEncrypted" "ImportCredential" ];
-  credentialValues = lib.genAttrs credentialKeys (k: serviceConfig.${k});
+  # The message names each set credential directive and the SHAPE of its
+  # value (list of N entries, string or null), never the content: a value can
+  # carry a plaintext secret (SetCredential=) or a credential ID.
+  credentialShapes = lib.genAttrs credentialKeys (k:
+    let v = serviceConfig.${k}; in
+    if builtins.isList v then "list(${toString (builtins.length v)})"
+    else if v == null then "null"
+    else "string");
 
   # Ports that would put n8n (or its serve front) on a non-tailnet interface.
   n8nPorts = lib.unique [ cfg.port cfg.tailscaleServe.httpsPort ];
@@ -88,7 +95,7 @@ in
           credentialsFile      = ${toString cfg.credentialsFile}
           model-key or credential-shaped env names = ${builtins.toJSON modelKeyEnvNames}
           extra EnvironmentFile = ${builtins.toJSON extraEnvFiles}
-          systemd credentials  = ${builtins.toJSON credentialValues}
+          systemd credentials  = ${builtins.toJSON credentialShapes}
         n8n is the conductor, never a model caller; see hosts/sancta-choir/n8n-guard.nix.
       '';
     }

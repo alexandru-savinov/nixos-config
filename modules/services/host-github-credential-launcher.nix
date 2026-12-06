@@ -51,7 +51,9 @@ let
   # makes AuthenticatedCommand require the managed launcher, so the suite
   # runs with an absolute launcher path set. The seven upstream tests that
   # assert the stock `gh auth git-credential` helper, which the patch
-  # replaces, are skipped by exact name; every other test runs.
+  # replaces, are skipped by exact name and replaced by managed counterparts
+  # (tests/host-github-credential-git-policy-2.106_test.go); every other test
+  # runs.
   upstreamTests = if ghBefore2106 then null else
   managedGh.overrideAttrs (_: {
     pname = "gh-upstream-tests";
@@ -60,6 +62,8 @@ let
     checkPhase = ''
       runHook preCheck
       export HOST_GITHUB_CREDENTIAL_LAUNCHER=/nonexistent/host-github-credential
+      # Managed counterparts of the skipped tests (helper reset and scoping).
+      cp ${../../tests/host-github-credential-git-policy-2.106_test.go} git/host_github_credential_policy_test.go
       go test -p "$NIX_BUILD_CORES" ./... -skip '^(${lib.concatStringsSep "|" [
         "TestClientAuthenticatedCommandScopesCredentialHelperToAllHosts"
         "TestClientAuthenticatedCommandScopesCredentialHelperToPattern"

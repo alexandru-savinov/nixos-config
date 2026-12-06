@@ -75,6 +75,14 @@ func validateManagedArgs(args []string) (string, error) {
 	if path == "gh config set" {
 		return "", errors.New("gh config set is disabled for the managed account")
 	}
+	// Subcommands new in gh 2.106 under reviewed groups. Their operands are not
+	// covered by the selector checks below (read-file and read-dir take
+	// repository-relative paths), so they stay disabled until reviewed.
+	for _, disabled := range []string{"gh repo read-file", "gh repo read-dir", "gh issue artifact"} {
+		if path == disabled || strings.HasPrefix(path, disabled+" ") {
+			return "", errors.New("this gh command is disabled for the managed account")
+		}
+	}
 	cmd.InitDefaultHelpFlag()
 	cmd.InheritedFlags() // Merge flags defined on parent commands, including --repo.
 	flags := cmd.Flags()

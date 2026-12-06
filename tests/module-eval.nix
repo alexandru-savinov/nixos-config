@@ -1652,7 +1652,8 @@ let
             && bSvc.serviceConfig.IPAddressAllow == "localhost"
             && bSvc.serviceConfig.CapabilityBoundingSet == [ "CAP_DAC_READ_SEARCH" ]
             && bSvc.serviceConfig.ProtectSystem == "strict";
-          bansCscli = lib.hasInfix "--cscli ${cscli} " (argv bSvc);
+          bansCscli = lib.hasInfix "--cscli ${cscli} " (argv bSvc)
+            && builtins.match ".*--cscli-config /nix/store/[a-z0-9]{32}-soc-alarm-cscli-config/config\\.yaml .*" (argv bSvc) != null;
 
           # Zero other notifications: vigil is the only voice.
           noOnFailure = (aSvc.onFailure or [ ]) == [ ] && (bSvc.onFailure or [ ]) == [ ]
@@ -2726,6 +2727,19 @@ let
       else
         builtins.throw "FAIL: sancta-soul-open and sancta-soul-mount must set restartIfChanged = false and stopIfChanged = false";
 
+    # CrowdSec on choir keeps the 25.11 unit restrictions and fails visibly
+    # when hub setup fails (26.11 split setup into its own unit).
+    crowdsec-choir-hardening =
+      let
+        svc = self.nixosConfigurations.sancta-choir.config.systemd.services.crowdsec;
+      in
+      if svc.serviceConfig.PrivateUsers == true
+        && svc.serviceConfig.ProtectKernelLogs == true
+        && builtins.elem "crowdsec-setup.service" (svc.requires or [ ])
+        && builtins.elem "crowdsec-setup.service" (svc.after or [ ])
+      then true
+      else builtins.throw "FAIL: crowdsec on sancta-choir must keep PrivateUsers, ProtectKernelLogs and Requires=crowdsec-setup";
+
     studio-n8n-choir =
       let
         lib = nixpkgs.lib;
@@ -2837,6 +2851,19 @@ let
           setCredentialRejected = fires
             (extend (on ++ [{ systemd.services.n8n.serviceConfig.SetCredential = [ "openrouter:placeholder" ]; }]))
             modelWall;
+          # The message names the directive and the shape of its value, never
+          # the content: no secret and no credential ID reaches a log.
+          credentialValueNotPrinted =
+            let
+              firingMessage = cfg: lib.concatMapStrings (a: a.message)
+                (lib.filter (a: !a.assertion && lib.hasPrefix modelWall a.message) cfg.assertions);
+              listMsg = firingMessage (extend (on ++ [{ systemd.services.n8n.serviceConfig.SetCredential = [ "probeid:probevalue" ]; }]));
+              stringMsg = firingMessage (extend (on ++ [{ systemd.services.n8n.serviceConfig.LoadCredential = lib.mkForce "probeid:/run/probepath"; }]));
+            in
+            listMsg != "" && stringMsg != ""
+            && lib.all (m: !(lib.hasInfix "probeid" m) && !(lib.hasInfix "probevalue" m) && !(lib.hasInfix "probepath" m)) [ listMsg stringMsg ]
+            && lib.hasInfix ''"SetCredential":"list(1)"'' listMsg
+            && lib.hasInfix ''"LoadCredential":"string"'' stringMsg;
           importCredentialRejected = fires
             (extend (on ++ [{ systemd.services.n8n.serviceConfig.ImportCredential = [ "openrouter" ]; }]))
             modelWall;

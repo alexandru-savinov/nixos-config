@@ -2,6 +2,7 @@
 package ghcmd
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -148,6 +149,21 @@ func TestManagedNewCommandsDisabled(t *testing.T) {
 		"send-telemetry", "skill", "skills", "stack", "telemetry", "webhook"} {
 		t.Run(spelling, func(t *testing.T) {
 			_, err := validateManagedArgs([]string{spelling})
+			require.EqualError(t, err, "this gh command is disabled for the managed account")
+		})
+	}
+}
+
+// Subcommands new in gh 2.106 under reviewed groups are refused too.
+func TestManagedNewSubcommandsDisabled(t *testing.T) {
+	for _, args := range [][]string{
+		{"repo", "read-file", "src/lib/file.go"},
+		{"repo", "read-dir", "src/lib"},
+		{"issue", "artifact"},
+		{"issue", "artifact", "list"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			_, err := validateManagedArgs(args)
 			require.EqualError(t, err, "this gh command is disabled for the managed account")
 		})
 	}

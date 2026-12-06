@@ -404,8 +404,9 @@
   #     (`$MAINPID` is a systemd-substituted PID, not a path). Same
   #     newly-visible-after-the-tokenizer-fix history as bluetooth above.
   # Added for NixOS 26.11 (I-32, sancta-choir; verified by evaluating each
-  # unit's Exec* lines at nixpkgs dd3cfcaf). In every one the program is a
-  # full /nix/store path; the only off-store tokens are file arguments:
+  # unit's Exec* lines at nixpkgs dd3cfcaf) to vendorOperands below, which
+  # allows only these exact operands. In every one the program is a full
+  # /nix/store path; the only off-store tokens are file arguments:
   #   getty@ / serial-getty@ / container-getty@ / console-getty — nixpkgs'
   #     getty module; `agetty --issue-file
   #     /etc/issue:/etc/issue.d:/run/issue:/run/issue.d`, a list of ISSUE
@@ -427,14 +428,21 @@
     "sshd@"
     "bluetooth"
     "home-assistant"
-    "getty@"
-    "serial-getty@"
-    "container-getty@"
-    "console-getty"
-    "logrotate"
-    "logrotate-checkconf"
-    "crowdsec-setup"
   ];
+
+  # Narrower than vendorExceptions: these units are excluded only while
+  # every Exec* program is a /nix/store path and every off-store token is one
+  # of the listed file operands. Any other off-store token (a new executable,
+  # another path) puts the unit back in scope, where it is UNDECLARED.
+  vendorOperands = {
+    "getty@" = [ "/etc/issue:/etc/issue.d:/run/issue:/run/issue.d" ];
+    "serial-getty@" = [ "/etc/issue:/etc/issue.d:/run/issue:/run/issue.d" ];
+    "container-getty@" = [ "/etc/issue:/etc/issue.d:/run/issue:/run/issue.d" ];
+    "console-getty" = [ "/etc/issue:/etc/issue.d:/run/issue:/run/issue.d" ];
+    "logrotate" = [ "/etc/logrotate.conf" ];
+    "logrotate-checkconf" = [ "/etc/logrotate.conf" ];
+    "crowdsec-setup" = [ "/etc/crowdsec/plugins" ];
+  };
 
   # Maintainer-curated map: nixpkgs package `pname` (verified empirically —
   # `nix eval .#nixosConfigurations.sancta-choir.pkgs --apply '...v.pname...'`
