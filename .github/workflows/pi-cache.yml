@@ -1,0 +1,49 @@
+name: Pi Cache
+
+on:
+  pull_request:
+    paths:
+      - 'hosts/rpi5/**'
+      - 'flake.lock'
+      - 'scripts/pi-cache-miss.sh'
+      - '.github/workflows/pi-cache.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  pi-cache:
+    name: Pi cache (advisory)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        id: checkout
+        continue-on-error: true
+        with:
+          persist-credentials: false
+
+      - uses: cachix/install-nix-action@08dcb3a5e62fa31e2da3d490afc4176ef55ecd72 # v30
+        id: nix
+        if: steps.checkout.outcome == 'success'
+        continue-on-error: true
+        with:
+          install_url: https://releases.nixos.org/nix/nix-2.33.3/install
+          enable_kvm: false
+          # This version otherwise writes the job token to nix.conf.
+          github_access_token: unused
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+            access-tokens =
+            always-allow-substitutes = false
+
+      - name: Check the blank Pi cache plan
+        continue-on-error: true
+        # The temporary local store is opened directly by the runner user.
+        run: |
+          if [[ '${{ steps.nix.outcome }}' != success ]]; then
+            printf '%s\n' 'INCOMPLETE (Pi cache check setup failed)' >> "$GITHUB_STEP_SUMMARY"
+            exit 2
+          fi
+          ./scripts/pi-cache-miss.sh rpi5-full >> "$GITHUB_STEP_SUMMARY"
