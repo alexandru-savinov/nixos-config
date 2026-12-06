@@ -1,0 +1,741 @@
+#!/usr/bin/env bash
+# Tests for scripts/ci/gitleaks-commits.sh using throwaway repos and invented
+# canaries assembled at runtime (no full canary string exists in this repo).
+# Needs gitleaks, git, coreutils on PATH.
+set -uo pipefail
+
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+script=$root/scripts/ci/gitleaks-commits.sh
+config=$root/.gitleaks.toml
+
+work=$(mktemp -d) || { echo 'error: could not allocate fixture workspace' >&2; exit 1; }
+trap 'find "$work" -xdev -delete' EXIT
+mkdir "$work/empty-policy" || exit 1
+
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid
+export GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+
+pass=0
+fail=0
+ok() { pass=$((pass + 1)); echo "ok   - $1"; }
+failed_names=()
+bad() { fail=$((fail + 1)); failed_names+=("$1"); echo "FAIL - $1"; }
+
+hex64() {
+    local out
+    out=$(printf '%s' "$1" | { sha256sum 2>/dev/null || shasum -a 256; })
+    printf '%s' "${out:0:64}"
+}
+
+shapes="telegram telegram_url telegram_dash telegram_min_id openrouter openrouter_bearer hex64
+NEWSAPI_KEY NEWS_API_KEY NEWSAPI_API_KEY newsApiKey newsapi_url newsapi_url_later_param
+newsapi_bearer newsapi_x_api_key newsapi_authorization newsapi_header_first"
+
+# emit SHAPE -> sets LINE (a source line), VALUE (the secret part), RULE
+emit() {
+    local h tail id
+    h=$(hex64 "seed-$1")
+    id=$(printf '%s' 4815162342)
+    tail=$(printf '%s' "${h:0:35}" | tr 'a-f0-9' 'k-pQ-Z')
+    case "$1" in
+    telegram)
+        VALUE="$id:$tail"
+        LINE="BOT_TOKEN=$VALUE"
+        RULE=telegram-bot-token-shape
+        ;;
+    telegram_url)
+        VALUE="$id:$tail"
+        LINE="url: https://api.example.invalid/bot$VALUE/getMe"
+        RULE=telegram-bot-token-shape
+        ;;
+    telegram_dash)
+        VALUE="$id:${tail:0:34}-"
+        LINE="BOT_TOKEN=$VALUE"
+        RULE=telegram-bot-token-shape
+        ;;
+    telegram_min_id)
+        VALUE="${id:0:8}:$tail"
+        LINE="BOT_TOKEN=\"$VALUE\""
+        RULE=telegram-bot-token-shape
+        ;;
+    openrouter)
+        VALUE="sk-or-v1-$h"
+        LINE="OPENROUTER_KEY=$VALUE"
+        RULE=openrouter-api-key
+        ;;
+    openrouter_bearer)
+        VALUE="sk-or-v1-$h"
+        LINE="{\"Authorization\": \"Bearer $VALUE\"}"
+        RULE=openrouter-api-key
+        ;;
+    hex64)
+        VALUE=$h
+        LINE="api_key = \"$VALUE\""
+        RULE=bare-hex64-key
+        ;;
+    NEWSAPI_KEY|NEWS_API_KEY|NEWSAPI_API_KEY)
+        VALUE=${h:0:32}
+        LINE="$1=\"$VALUE\""
+        RULE=newsapi-api-key
+        ;;
+    newsApiKey)
+        VALUE=${h:0:32}
+        LINE="{\"$1\": \"$VALUE\"}"
+        RULE=newsapi-api-key
+        ;;
+    newsapi_url)
+        VALUE=${h:0:32}
+        LINE="https://newsapi.org/v2/everything?apiKey=$VALUE&q=test"
+        RULE=newsapi-api-key
+        ;;
+    newsapi_url_later_param)
+        VALUE=${h:0:32}
+        LINE="https://newsapi.org/v2/everything?q=test&apiKey=$VALUE"
+        RULE=newsapi-api-key
+        ;;
+    newsapi_bearer|newsapi_x_api_key|newsapi_authorization|newsapi_header_first)
+        VALUE=${h:0:32}
+        case "$1" in
+            newsapi_bearer) LINE=$'GET https://newsapi.org/v2/everything\n'"Authorization: Bearer $VALUE" ;;
+            newsapi_x_api_key) LINE="news-api headers: {\"X-Api-Key\": \"$VALUE\"}" ;;
+            newsapi_authorization) LINE="https://newsapi.org/v2/sources Authorization: $VALUE" ;;
+            newsapi_header_first) LINE="curl -H 'Authorization: Bearer $VALUE' https://newsapi.org/v2/sources" ;;
+        esac
+        RULE=newsapi-api-key
+        ;;
+    esac
+}
+
+newrepo() {
+    local d
+    d=$(mktemp -d "$work/repo.XXXXXX") || {
+        echo 'error: could not allocate fixture repository' >&2
+        return 1
+    }
+    git -C "$d" init -q -b main
+    printf 'hello\n' >"$d/README"
+    git -C "$d" add -A
+    git -C "$d" commit -q -m base
+    printf '%s' "$d"
+}
+
+# scan SCRIPT REPO BASE HEAD [TRUSTED_DIR [CONFIG]] -> status; output in $work/out
+scan() {
+    (cd "$2" && "$BASH" "$1" "$3" "$4" "${6:-$config}" "${5:-$work/empty-policy}") >"$work/out" 2>&1
+}
+
+file_id() {
+    local hash
+    hash=$(hex64 "$1")
+    printf 'sha256:%s' "${hash:0:16}"
+}
+
+# expect_caught LABEL RULE VALUE RC: the last scan must have exited 1 with RULE
+# named in its output, and the output may carry neither the value nor the
+# commit message sentinel.
+expect_caught() {
+    local label=$1 rule=$2 value=$3 rc=$4 good=1
+    [ "$rc" -eq 1 ] || good=0
+    grep -q "finding: rule=$rule " "$work/out" || good=0
+    if grep -qF -- "$value" "$work/out"; then good=0; fi
+    if grep -qF -- "msg-sentinel" "$work/out"; then good=0; fi
+    if [ "$good" -eq 1 ]; then ok "$label (exit 1, rule $rule, redacted)"; else bad "$label (exit $rc, rule $rule)"; fi
+}
+
+add_then_remove() {
+    printf '%s\n' "$LINE" >"$1/app.conf"
+    git -C "$1" add -A
+    git -C "$1" commit -q -m "msg-sentinel add"
+    git -C "$1" rm -q app.conf
+    git -C "$1" commit -q -m remove
+}
+
+# merge repo: canary exists only in the merge commit
+make_merge_repo() {
+    git -C "$1" checkout -q -b side
+    printf 's\n' >"$1/side.txt"
+    git -C "$1" add -A && git -C "$1" commit -q -m side
+    git -C "$1" checkout -q main
+    printf 'm\n' >"$1/main.txt"
+    git -C "$1" add -A && git -C "$1" commit -q -m mainline
+    git -C "$1" merge -q --no-ff --no-commit side >/dev/null 2>&1
+    printf '%s\n' "$LINE" >"$1/evil.conf"
+    git -C "$1" add -A
+    git -C "$1" commit -q -m merge
+}
+
+# all_exit SCRIPT CODE: 0 if every shape ends with exactly exit CODE
+all_exit() {
+    local sc=$1 s r b
+    for s in $shapes; do
+        emit "$s"
+        r=$(newrepo) || exit 1
+        b=$(git -C "$r" rev-parse HEAD)
+        add_then_remove "$r"
+        scan "$sc" "$r" "$b" HEAD
+        [ "$?" -eq "$2" ] || return 1
+    done
+}
+
+merge_exit() {
+    local r b
+    emit openrouter
+    r=$(newrepo) || exit 1
+    b=$(git -C "$r" rev-parse HEAD)
+    make_merge_repo "$r"
+    scan "$1" "$r" "$b" HEAD
+    [ "$?" -eq "$2" ]
+}
+
+echo "== (a) add then remove inside the range"
+for s in $shapes; do
+    emit "$s"
+    r=$(newrepo) || exit 1
+    b=$(git -C "$r" rev-parse HEAD)
+    add_then_remove "$r"
+    scan "$script" "$r" "$b" HEAD
+    expect_caught "a/$s" "$RULE" "$VALUE" $?
+done
+
+echo "== (f) scan paths dropped by the upstream global allowlist"
+emit openrouter
+for path in package-lock.json .gitleaks.toml; do
+    r=$(newrepo) || exit 1
+    b=$(git -C "$r" rev-parse HEAD)
+    printf '%s\n' "$LINE" >"$r/$path"
+    git -C "$r" add -A && git -C "$r" commit -q -m formerly-excluded
+    scan "$script" "$r" "$b" HEAD
+    rc=$?
+    if grep -Fq "file=$(file_id "$path") line=1" "$work/out"; then
+        expect_caught "f/$path" "$RULE" "$VALUE" "$rc"
+    else bad "f/$path missing from findings (exit $rc)"; fi
+done
+
+echo "== round 2: relative config, path redaction and vendored exclusions"
+r=$(newrepo) || exit 1
+b=$(git -C "$r" rev-parse HEAD)
+# The Nix check copies the config from the read-only store: write a fresh file.
+cat "$config" >"$r/.gitleaks.toml"
+printf '\n# %s\n' "$LINE" >>"$r/.gitleaks.toml"
+git -C "$r" add -A && git -C "$r" commit -q -m relative-config
+scan "$script" "$r" "$b" HEAD "$work/empty-policy" .gitleaks.toml
+expect_caught "r2/#2 relative .gitleaks.toml is scanned" "$RULE" "$VALUE" $?
+
+r=$(newrepo) || exit 1
+b=$(git -C "$r" rev-parse HEAD)
+path="sample.$VALUE"
+printf '%s\n' "$LINE" >"$r/$path"
+git -C "$r" add -A && git -C "$r" commit -q -m private-path
+scan "$script" "$r" "$b" HEAD
+rc=$?
+if grep -Fq -- "$VALUE" "$work/out"; then
+    bad "r2/#5 filename canary printed in findings (exit $rc)"
+elif grep -Fq "file=$(file_id "$path") line=1" "$work/out"; then
+    expect_caught "r2/#5 finding exposes only the file ID" "$RULE" "$VALUE" "$rc"
+else bad "r2/#5 file ID missing (exit $rc)"; fi
+
+policy=$work/path-policy
+mkdir "$policy"
+fp="$path:$RULE:sha256=$(hex64 "$VALUE")"
+printf '%s\n' "$fp" >"$policy/.gitleaksignore"
+printf -- '- 2026-01-02 `%s` reviewed fixture\n' "$fp" >"$policy/SECRETS-ROTATION.md"
+GITHUB_STEP_SUMMARY=$work/path-summary scan "$script" "$r" "$b" HEAD "$policy"
+rc=$?
+if [ "$rc" -eq 0 ] && grep -Fq 'exceptions active: 1' "$work/out" \
+    && [ -s "$work/path-summary" ] && ! grep -Fq -- "$VALUE" "$work/out" "$work/path-summary"; then
+    ok "r2/#5 raw path applies in private and stays out of the summary"
+else bad "r2/#5 path exception failed or disclosed the filename (exit $rc)"; fi
+
+for kind in pat app; do
+    case "$kind" in
+    pat) prefix=ghp_; rule=github-pat ;;
+    app) prefix=ghs_; rule=github-app-token ;;
+    esac
+    hash=$(hex64 "synthetic-github-$kind")
+    value="$prefix${hash:0:36}"
+    r=$(newrepo) || exit 1
+    b=$(git -C "$r" rev-parse HEAD)
+    mkdir -p "$r/vendor/@octokit/auth-token"
+    printf '%s\n' "$value" >"$r/vendor/@octokit/auth-token/README.md"
+    git -C "$r" add -A && git -C "$r" commit -q -m vendored-path
+    scan "$script" "$r" "$b" HEAD
+    expect_caught "r2/#6 $rule in the formerly excluded README" "$rule" "$value" $?
+done
+
+echo "== (g) repository diff attributes cannot hide a value"
+for attr in '* -diff' '* binary'; do
+    emit openrouter
+    r=$(newrepo) || exit 1
+    b=$(git -C "$r" rev-parse HEAD)
+    printf '%s\n' "$attr" >"$r/.gitattributes"
+    printf '%s\n' "$LINE" >"$r/app.conf"
+    git -C "$r" add -A && git -C "$r" commit -q -m attrs
+    scan "$script" "$r" "$b" HEAD
+    expect_caught "g/attributes '$attr'" "$RULE" "$VALUE" $?
+done
+
+echo "== (h) inline allow comment does not suppress"
+emit hex64
+r=$(newrepo) || exit 1
+b=$(git -C "$r" rev-parse HEAD)
+printf '%s # gitleaks:allow\n' "$LINE" >"$r/app.conf"
+git -C "$r" add -A && git -C "$r" commit -q -m allow
+scan "$script" "$r" "$b" HEAD
+expect_caught "h/inline allow" "$RULE" "$VALUE" $?
+
+echo "== (m) value introduced only in a merge commit"
+emit openrouter
+r=$(newrepo) || exit 1
+b=$(git -C "$r" rev-parse HEAD)
+make_merge_repo "$r"
+scan "$script" "$r" "$b" HEAD
+expect_caught "m/merge-only" "$RULE" "$VALUE" $?
+
+echo "== (b) clean range"
+r=$(newrepo) || exit 1
+b=$(git -C "$r" rev-parse HEAD)
+printf 'more text\n' >"$r/notes"
+git -C "$r" add -A && git -C "$r" commit -q -m clean
+scan "$script" "$r" "$b" HEAD
+if [ "$?" -eq 0 ]; then ok "b: clean range exits 0"; else bad "b: clean range failed"; fi
+
+echo "== (n) lookalikes do not trigger findings"
+expect_clean_line() {
+    local label=$1 line=$2 repo base rc
+    repo=$(newrepo) || exit 1
+    base=$(git -C "$repo" rev-parse HEAD)
+    printf '%s\n' "$line" >"$repo/example.txt"
+    git -C "$repo" add -A && git -C "$repo" commit -q -m lookalike
+    scan "$script" "$repo" "$base" HEAD
+    rc=$?
+    [ "$rc" -eq 0 ] && ok "n/$label" || bad "n/$label (exit $rc)"
+}
+
+# The stock gcp-api-key allowlist still applies. The example is assembled here so
+# no committed file carries the key shape.
+expect_clean_line gcp_stock_example "example value AIza""Syabcdefghijklmnopqrstuvwxyz""1234567"
+
+echo "== (n2) the vendored policy file scans clean and carries no provider key shape"
+if grep -Eq 'AIza[0-9A-Za-z_-]{35}' "$config"; then bad "n2/no literal gcp example key in .gitleaks.toml"; else ok "n2/no literal gcp example key in .gitleaks.toml"; fi
+policy_repo=$(newrepo) || exit 1
+policy_base=$(git -C "$policy_repo" rev-parse HEAD)
+cp "$config" "$policy_repo/vendored-policy.toml"
+git -C "$policy_repo" add -A && git -C "$policy_repo" commit -q -m policy
+scan "$script" "$policy_repo" "$policy_base" HEAD
+if [ "$?" -eq 0 ]; then ok "n2/vendored policy file scans clean"; else bad "n2/vendored policy file scans clean"; fi
+
+emit telegram
+expect_clean_line telegram_short "example=${VALUE%?}"
+expect_clean_line telegram_overlong_tail "example=${VALUE}-"
+expect_clean_line telegram_overlong_id "example=0${VALUE}"
+emit openrouter
+expect_clean_line openrouter_unversioned "example=sk-or-${VALUE#sk-or-v1-}"
+expect_clean_line openrouter_overlong "example=${VALUE}0"
+expect_clean_line openrouter_hyphen_suffix "example=${VALUE}-"
+# Low entropy keeps these cases below the built-in generic API-key threshold.
+lookalike=$(printf 'cafe%.0s' {1..8})
+expect_clean_line newsapi_overlong "NEWSAPI_KEY=${lookalike}0"
+expect_clean_line newsapi_uppercase "NEWSAPI_KEY=$(printf '%s' "$lookalike" | tr 'a-f' 'A-F')"
+expect_clean_line newsapi_lookalike_host "https://newsapi.org.example.invalid/v2/everything?apiKey=$lookalike"
+expect_clean_line newsapi_bearer_without_context "Authorization: Bearer $lookalike"
+expect_clean_line newsapi_x_api_key_without_context "X-Api-Key: $lookalike"
+expect_clean_line newsapi_header_lookalike_host "https://newsapi.org.example.invalid/v2/everything X-Api-Key: $lookalike"
+expect_clean_line newsapi_header_first_lookalike_host "curl -H 'Authorization: Bearer $lookalike' https://newsapi.org.example.invalid/v2/sources"
+expect_clean_line newsapi_header_overlong "https://newsapi.org/v2/everything Authorization: Bearer ${lookalike}0"
+if checksum=$(printf '%s' 'synthetic asset' | { md5sum 2>/dev/null || md5 -q; }); then
+    expect_clean_line newsapi_unrelated_name "asset_md5=${checksum:0:32}"
+else
+    bad "n/newsapi_unrelated_name (could not generate MD5 fixture)"
+fi
+
+echo "== (i) fail closed on bad input"
+scan "$script" "$r" 0000000000000000000000000000000000000000 HEAD
+[ "$?" -eq 2 ] && ok "i: all-zero base exits 2" || bad "i: all-zero base"
+scan "$script" "$r" "" HEAD
+[ "$?" -eq 2 ] && ok "i: empty base exits 2" || bad "i: empty base"
+scan "$script" "$r" 1111111111111111111111111111111111111111 HEAD
+[ "$?" -eq 2 ] && ok "i: unknown base exits 2" || bad "i: unknown base"
+scan "$script" "$r" "$b" nonexistent-ref
+[ "$?" -eq 2 ] && ok "i: unknown head exits 2" || bad "i: unknown head"
+scan "$script" "$r" "$b" HEAD "$work/missing-policy"
+[ "$?" -eq 2 ] && ok "i: missing trusted directory exits 2" || bad "i: missing trusted directory"
+
+echo "== (j) incomplete scans fail closed"
+emit openrouter
+r=$(newrepo) || exit 1
+b=$(git -C "$r" rev-parse HEAD)
+git -C "$r" branch fixture-base "$b"
+add_then_remove "$r"
+scan "$script" "$r" "$b" HEAD
+full_rc=$?
+shallow=$work/shallow
+if [ "$full_rc" -eq 1 ] && git clone -q --depth=1 --no-single-branch "file://$r" "$shallow" \
+    && [ "$(git -C "$shallow" rev-parse --is-shallow-repository)" = true ] \
+    && git -C "$shallow" cat-file -e "$b^{commit}" \
+    && [ "$(git -C "$shallow" rev-parse HEAD)" = "$(git -C "$r" rev-parse HEAD)" ] \
+    && [ "$(git -C "$shallow" rev-list --count "$b..HEAD")" -eq 1 ]; then
+    scan "$script" "$shallow" "$b" HEAD
+    rc=$?
+    if [ "$rc" -eq 2 ] && grep -Fq 'shallow repositories' "$work/out" \
+        && ! grep -Fq 'commits to scan:' "$work/out"; then
+        ok "r2/#1 shallow range with both endpoints is rejected before enumeration"
+    else bad "r2/#1 shallow range with both endpoints (exit $rc, want 2)"; fi
+else bad "r2/#1 could not reproduce the shallow range with both endpoints"; fi
+
+r=$(newrepo) || exit 1
+b=$(git -C "$r" rev-parse HEAD)
+printf 'a blob unique to this commit\n' >"$r/missing.txt"
+git -C "$r" add -A && git -C "$r" commit -q -m missing-blob
+blob=$(git -C "$r" rev-parse HEAD:missing.txt)
+git -C "$r" rm -q missing.txt && git -C "$r" commit -q -m remove-blob
+if rm "$r/.git/objects/${blob:0:2}/${blob:2}"; then
+    scan "$script" "$r" "$b" HEAD
+    if [ "$?" -eq 2 ] && grep -q '^error: git log pre-flight failed$' "$work/out"; then
+        ok "j: a missing blob in an intermediate commit fails pre-flight"
+    else bad "j: a missing blob did not fail pre-flight"; fi
+else bad "j: could not remove fixture blob"; fi
+
+r=$(newrepo) || exit 1
+b=$(git -C "$r" rev-parse HEAD)
+printf 'more text\n' >"$r/notes"
+git -C "$r" add -A && git -C "$r" commit -q -m clean
+mkdir "$work/bin"
+{
+    printf '#!%s\n' "$BASH"
+    cat <<'EOF'
+printf '%s\n' 'WRN [git] patch parsing failed: msg-sentinel' >&2
+exit 0
+EOF
+} >"$work/bin/gitleaks"
+chmod +x "$work/bin/gitleaks"
+PATH=$work/bin:$PATH scan "$script" "$r" "$b" HEAD
+if [ "$?" -eq 3 ] && grep -q '^error: gitleaks emitted diagnostics (exit 0)$' "$work/out" \
+    && ! grep -Fq 'msg-sentinel' "$work/out"; then
+    ok "j: diagnostics fail an exit-0 scan without printing raw stderr"
+else bad "j: scanner diagnostics were ignored or printed verbatim"; fi
+
+echo "== (c)/(d) exceptions"
+emit openrouter
+r=$(newrepo) || exit 1
+b=$(git -C "$r" rev-parse HEAD)
+add_then_remove "$r"
+findings_head=$(git -C "$r" rev-parse HEAD)
+fp="app.conf:$RULE:sha256=$(hex64 "$VALUE")"
+policy=$work/approved
+mkdir "$policy"
+
+scan_policy() {
+    scan "$script" "$r" "$b" "$findings_head" "$policy"
+}
+printf '# exceptions\n%s\n' "$fp" >"$policy/.gitleaksignore"
+printf '# Rotation log\nno date here: %s\n' "$fp" >"$policy/SECRETS-ROTATION.md"
+scan_policy
+rc=$?
+if [ "$rc" -ne 0 ] && grep -q 'line 2 ' "$work/out" && ! grep -qF -- "$fp" "$work/out"; then
+    ok "d: undated exception fails, reports line number only"
+else bad "d: undated exception (rc=$rc)"; fi
+
+printf '# Rotation log\n2026-01-02 `%s` missing dash\n' "$fp" >"$policy/SECRETS-ROTATION.md"
+scan_policy
+[ "$?" -ne 0 ] && ok "d: wrong line form fails" || bad "d: wrong line form passed"
+
+printf '# Rotation log\n- 2026-01-02 `%s`: rotated\n' "$fp" >"$policy/SECRETS-ROTATION.md"
+scan_policy
+rc=$?
+if [ "$rc" -eq 0 ] && grep -q 'exceptions active: 1' "$work/out"; then ok "c: dated exception exits 0, count printed"; else bad "c: dated exception rc=$rc"; fi
+
+printf 'not-a-fingerprint with spaces\n' >"$policy/.gitleaksignore"
+scan_policy
+rc=$?
+if [ "$rc" -ne 0 ] && grep -q 'line 1 ' "$work/out" && ! grep -q 'spaces' "$work/out"; then
+    ok "d: malformed entry rejected by line number only"
+else bad "d: malformed entry rc=$rc"; fi
+
+echo "== (c2) exception line validation"
+doc_case() { # LABEL EXPECT(pass|fail) ; SECRETS-ROTATION.md already written
+    printf '%s\n' "$fp" >"$policy/.gitleaksignore"
+    scan_policy
+    local rc=$?
+    if [ "$2" = pass ] && [ "$rc" -eq 0 ]; then ok "c2/$1"
+    elif [ "$2" = fail ] && [ "$rc" -ne 0 ] && ! grep -qF -- "$fp" "$work/out"; then ok "c2/$1 rejected"
+    else bad "c2/$1 (rc=$rc, expected $2)"; fi
+}
+printf '<!--\n- 2026-01-02 `%s`\n-->\n' "$fp" >"$policy/SECRETS-ROTATION.md"
+doc_case "multi-line html comment" fail
+printf '<!-- note -->\n- 2026-01-02 `%s`\n' "$fp" >"$policy/SECRETS-ROTATION.md"
+doc_case "line after a closed comment" pass
+printf ' - 2026-01-02 `%s`\n' "$fp" >"$policy/SECRETS-ROTATION.md"
+doc_case "indented line" fail
+printf -- '- 2999-01-01 `%s`\n' "$fp" >"$policy/SECRETS-ROTATION.md"
+doc_case "future date" fail
+printf -- '- 2026-02-30 `%s`\n' "$fp" >"$policy/SECRETS-ROTATION.md"
+doc_case "impossible date" fail
+printf -- '- 2026-01-02 `%s`\n' "$fp" >"$work/real-doc"
+rm "$policy/SECRETS-ROTATION.md"
+ln -s "$work/real-doc" "$policy/SECRETS-ROTATION.md"
+doc_case "symlinked rotation doc" fail
+rm "$policy/SECRETS-ROTATION.md"
+printf -- '- 2026-01-02 `%s`\n' "$fp" >"$policy/SECRETS-ROTATION.md"
+
+echo "== (t) tripwire, summary and commit count"
+git -C "$r" checkout -qb tripwire "$findings_head"
+printf '%s\n' "$fp" >"$r/.gitleaksignore"
+printf 'Proposed rotation log with no entries\n' >"$r/SECRETS-ROTATION.md"
+git -C "$r" add -A && git -C "$r" commit -q -m proposed-policy-change
+GITHUB_STEP_SUMMARY=$work/summary scan "$script" "$r" "$b" HEAD "$policy"
+rc=$?
+if [ "$rc" -eq 0 ] && grep -q '^::warning::' "$work/out" && grep -q 'commits to scan: 3' "$work/out" \
+    && grep -q '.gitleaksignore' "$work/summary" && grep -qF -- "- 2026-01-02" "$work/summary"; then
+    ok "t: warning, commit count and summary present"
+else bad "t: tripwire (rc=$rc)"; fi
+scan "$script" "$r" HEAD HEAD
+[ "$?" -eq 2 ] && ok "t: empty range exits 2" || bad "t: empty range"
+
+echo "== (p) exceptions require base approval"
+emit openrouter
+r=$(newrepo) || exit 1
+b=$(git -C "$r" rev-parse HEAD)
+add_then_remove "$r"
+fp="app.conf:$RULE:sha256=$(hex64 "$VALUE")"
+printf '%s\n' "$fp" >"$r/.gitleaksignore"
+printf -- '- 2026-01-02 `%s` reviewed fixture\n' "$fp" >"$r/SECRETS-ROTATION.md"
+git -C "$r" add -A && git -C "$r" commit -q -m proposed-exception
+scan "$script" "$r" "$b" HEAD
+expect_caught "p/PR adds its own dated exception" "$RULE" "$VALUE" $?
+
+echo "== (q) approved value survives new commit IDs"
+emit openrouter
+r=$(newrepo) || exit 1
+key="app.conf:$RULE:sha256=$(hex64 "$VALUE")"
+printf '%s\n' "$key" >"$r/.gitleaksignore"
+printf -- '- 2026-01-02 `%s` reviewed fixture\n' "$key" >"$r/SECRETS-ROTATION.md"
+git -C "$r" add -A && git -C "$r" commit -q -m approve-exception
+b=$(git -C "$r" rev-parse HEAD)
+scan "$script" "$r" HEAD~1 "$b"
+if [ "$?" -eq 0 ] && grep -q 'exceptions active: 0' "$work/out"; then
+    ok "q: exception-only PR passes before the exception activates"
+else bad "q: exception-only PR failed or activated its own exception"; fi
+policy=$work/base-policy
+mkdir "$policy"
+cp "$r/.gitleaksignore" "$r/SECRETS-ROTATION.md" "$policy/"
+git -C "$r" checkout -qb proposed
+printf '%s\n' "$LINE" >"$r/app.conf"
+git -C "$r" add -A && git -C "$r" commit -q -m persistent-fixture
+proposed=$(git -C "$r" rev-parse HEAD)
+scan "$script" "$r" "$b" "$proposed" "$policy"
+[ "$?" -eq 0 ] && ok "q: approved value passes on the PR" || bad "q: approved value failed on the PR"
+
+git -C "$r" checkout -q main
+git -C "$r" merge -q --no-ff proposed -m merge-fixture
+scan "$script" "$r" "$b" HEAD "$policy"
+[ "$?" -eq 0 ] && ok "q: approved value passes after a merge commit" || bad "q: approved value failed after a merge commit"
+
+git -C "$r" checkout -qb squash "$b"
+git -C "$r" merge -q --squash proposed >/dev/null && git -C "$r" commit -q -m squash-fixture
+squash=$(git -C "$r" rev-parse HEAD)
+scan "$script" "$r" "$b" "$squash" "$policy"
+if [ "$?" -eq 0 ] && [ "$squash" != "$proposed" ]; then
+    ok "q: approved value passes after squash under a different SHA"
+else bad "q: approved value failed after squash or retained the PR SHA"; fi
+
+git -C "$r" mv app.conf other.conf && git -C "$r" commit -q -m rename-only
+scan "$script" "$r" "$squash" HEAD "$policy"
+rc=$?
+if grep -Fq "file=$(file_id other.conf) line=1" "$work/out"; then
+    expect_caught "q/rename-only commit reports at destination" "$RULE" "$VALUE" "$rc"
+else bad "q/rename-only commit did not report the destination (exit $rc)"; fi
+
+other="sk-or-v1-$(hex64 different-fixture)"
+git -C "$r" checkout -qb different-value "$squash"
+printf 'OPENROUTER_KEY=%s\n' "$other" >"$r/app.conf"
+git -C "$r" add -A && git -C "$r" commit -q -m different-value
+scan "$script" "$r" HEAD~1 HEAD "$policy"
+expect_caught "q/different value at the same path, rule and line" "$RULE" "$other" $?
+
+printf 'No dated entries\n' >"$policy/SECRETS-ROTATION.md"
+scan "$script" "$r" "$b" "$proposed" "$policy"
+if [ "$?" -eq 1 ] && grep -q 'line 1 has no valid dated entry' "$work/out" \
+    && ! grep -qF -- "$key" "$work/out"; then
+    ok "q: value fingerprint still requires a dated entry"
+else bad "q: undated value fingerprint was not rejected by line number"; fi
+
+echo "== round 2: one space between values of the same rule"
+policy=$work/pair-policy
+mkdir "$policy"
+for shape in openrouter telegram_dash; do
+    emit "$shape"
+    first=$VALUE
+    case "$shape" in
+    openrouter) emit openrouter_bearer ;;
+    telegram_dash) emit telegram_url ;;
+    esac
+    second=$VALUE
+    r=$(newrepo) || exit 1
+    b=$(git -C "$r" rev-parse HEAD)
+    printf 'values: %s %s\n' "$first" "$second" >"$r/app.conf"
+    git -C "$r" add -A && git -C "$r" commit -q -m two-values
+    scan "$script" "$r" "$b" HEAD
+    rc=$?
+    found=$(grep -Fc "finding: rule=$RULE " "$work/out")
+    if [ "$rc" -eq 1 ] && [ "$found" -eq 2 ]; then
+        ok "r2/#3 $shape finds both values with one space"
+    else bad "r2/#3 $shape finds $found values with one space (exit $rc, want two findings)"; fi
+
+    fp="app.conf:$RULE:sha256=$(hex64 "$first")"
+    printf '%s\n' "$fp" >"$policy/.gitleaksignore"
+    printf -- '- 2026-01-02 `%s` reviewed fixture\n' "$fp" >"$policy/SECRETS-ROTATION.md"
+    scan "$script" "$r" "$b" HEAD "$policy"
+    rc=$?
+    found=$(grep -Fc "finding: rule=$RULE " "$work/out")
+    if [ "$found" -eq 1 ] && ! grep -Fq -- "$first" "$work/out"; then
+        expect_caught "r2/#3 $shape approving the first leaves the second" "$RULE" "$second" "$rc"
+    else bad "r2/#3 $shape approving the first leaves $found findings (exit $rc, want one finding)"; fi
+done
+
+# NewsAPI assignments: the boundary after the first key must not be consumed.
+emit NEWSAPI_KEY
+first=$VALUE
+emit NEWS_API_KEY
+r=$(newrepo) || exit 1
+b=$(git -C "$r" rev-parse HEAD)
+printf 'NEWSAPI_KEY=%s NEWS_API_KEY=%s\n' "$first" "$VALUE" >"$r/app.env"
+git -C "$r" add -A && git -C "$r" commit -q -m two-newsapi-values
+scan "$script" "$r" "$b" HEAD
+rc=$?
+found=$(grep -Fc "finding: rule=$RULE " "$work/out")
+if [ "$rc" -eq 1 ] && [ "$found" -eq 2 ]; then
+    ok "r2/#3 newsapi assignments find both values with one space"
+else bad "r2/#3 newsapi assignments find $found values with one space (exit $rc, want two findings)"; fi
+
+emit telegram_dash
+first=$VALUE
+emit telegram_url
+r=$(newrepo) || exit 1
+b=$(git -C "$r" rev-parse HEAD)
+# The first candidate has an overlong tail. Its suffix includes the ID of a
+# valid token, which must still be checked at the next colon.
+printf 'context\nexample é=%s%s\n' "$first" "$VALUE" >"$r/app.conf"
+git -C "$r" add -A && git -C "$r" commit -q -m overlapping-telegram-candidates
+scan "$script" "$r" "$b" HEAD
+rc=$?
+if [ "$(grep -Fc "finding: rule=$RULE " "$work/out")" -eq 1 ] \
+    && grep -Fq "file=$(file_id app.conf) line=2" "$work/out"; then
+    expect_caught "r2/#3 Telegram finds a valid token overlapping an invalid candidate" "$RULE" "$VALUE" "$rc"
+else bad "r2/#3 Telegram overlap did not yield one finding on line 2 (exit $rc)"; fi
+
+echo "== (t) Telegram on the last line of a hunk with no final newline"
+# Gitleaks then puts the whole hunk in Line, not just the match line.
+policy=$work/eof-policy
+mkdir "$policy"
+for shape in telegram telegram_url telegram_dash telegram_min_id; do
+    emit "$shape"
+    r=$(newrepo) || exit 1
+    b=$(git -C "$r" rev-parse HEAD)
+    printf 'context\n%s' "$LINE" >"$r/app.env"
+    git -C "$r" add -A && git -C "$r" commit -q -m no-final-newline
+    scan "$script" "$r" "$b" HEAD
+    rc=$?
+    if grep -Fq "file=$(file_id app.env) line=2" "$work/out"; then
+        expect_caught "t/$shape found on a last line without a newline" "$RULE" "$VALUE" "$rc"
+    else bad "t/$shape not found on line 2 without a final newline (exit $rc)"; fi
+    fp="app.env:$RULE:sha256=$(hex64 "$VALUE")"
+    printf '%s\n' "$fp" >"$policy/.gitleaksignore"
+    printf -- '- 2026-01-02 `%s` reviewed fixture\n' "$fp" >"$policy/SECRETS-ROTATION.md"
+    scan "$script" "$r" "$b" HEAD "$policy"
+    rc=$?
+    if [ "$rc" -eq 0 ]; then ok "t/$shape value exception matches the full token"
+    else bad "t/$shape value exception did not match (exit $rc)"; fi
+done
+emit telegram
+r=$(newrepo) || exit 1
+b=$(git -C "$r" rev-parse HEAD)
+printf 'context\nexample=%s' "${VALUE%?}" >"$r/app.env"
+git -C "$r" add -A && git -C "$r" commit -q -m short-no-final-newline
+scan "$script" "$r" "$b" HEAD
+if [ "$?" -eq 0 ]; then ok "t/short tail without a final newline stays clean"
+else bad "t/short tail without a final newline was reported"; fi
+
+echo "== (k) NewsAPI header exceptions hash only the key"
+policy=$work/newsapi-policy
+mkdir "$policy"
+for shape in newsapi_bearer newsapi_header_first; do
+    emit "$shape"
+    r=$(newrepo) || exit 1
+    b=$(git -C "$r" rev-parse HEAD)
+    add_then_remove "$r"
+    fp="app.conf:$RULE:sha256=$(hex64 "$VALUE")"
+    printf '%s\n' "$fp" >"$policy/.gitleaksignore"
+    printf -- '- 2026-01-02 `%s` reviewed fixture\n' "$fp" >"$policy/SECRETS-ROTATION.md"
+    scan "$script" "$r" "$b" HEAD "$policy"
+    rc=$?
+    if [ "$shape" = newsapi_header_first ]; then
+        # The vendored rules independently flag curl's authentication header.
+        if [ "$rc" -eq 1 ] && grep -Fq 'finding: rule=curl-auth-header ' "$work/out" \
+            && ! grep -Fq "finding: rule=$RULE " "$work/out"; then
+            ok "k/$shape: the key exception applies only to the NewsAPI rule"
+        else bad "k/$shape: expected only the independent curl finding"; fi
+    elif [ "$rc" -eq 0 ]; then
+        ok "k/$shape: only the captured key is hashed"
+    else bad "k/$shape: value exception did not apply"; fi
+done
+
+echo "== (e) mutants"
+mut=$work/mutant-tree.sh
+sed -e 's|git --log-opts="\$log_opts"|dir .|' -e 's| --no-banner "\$tmp/source"| --no-banner|' "$script" >"$mut"
+if cmp -s "$script" "$mut"; then bad "e: tree-only mutant did not apply"
+elif ! all_exit "$script" 1; then bad "e: real script misses a shape"
+elif all_exit "$mut" 0; then ok "e: tree-only mutant exits 0 on a removed canary (real miss); test detects it"
+else bad "e: tree-only mutant did not exit 0 everywhere"; fi
+
+mut2=$work/mutant-nomerge.sh
+sed 's| --diff-merges=first-parent||' "$script" >"$mut2"
+if cmp -s "$script" "$mut2"; then bad "e: no-merge mutant did not apply"
+elif ! merge_exit "$script" 1; then bad "e: real script misses merge case"
+elif merge_exit "$mut2" 0; then ok "e: no-merge mutant exits 0 on a merge-only value (real miss); test detects it"
+else bad "e: no-merge mutant did not exit 0"; fi
+
+echo "== round 2: fixture setup must stop before Git"
+mkdir "$work/setup-bin"
+{
+    printf '#!%s\n' "$BASH"
+    cat <<'EOF'
+if [[ $SETUP_FAIL = work || $# -gt 1 ]]; then
+    # Keep the unguarded baseline inside scratch space too.
+    printf '%s\n' "$SETUP_FAILED_DIR"
+    exit 1
+fi
+exec "$REAL_MKTEMP" "$@"
+EOF
+} >"$work/setup-bin/mktemp"
+{
+    printf '#!%s\n' "$BASH"
+    cat <<'EOF'
+printf 'git called\n' >>"$SETUP_GIT_TRACE"
+exit 1
+EOF
+} >"$work/setup-bin/git"
+chmod +x "$work/setup-bin/mktemp" "$work/setup-bin/git"
+# Exercise the setup and first repo allocation. The shim never invokes real Git.
+sed '/^# scan SCRIPT/,$d' "$root/tests/gitleaks-commits-test.sh" >"$work/setup-probe.sh"
+printf '\nr=$(newrepo) || exit "$?"\n' >>"$work/setup-probe.sh"
+real_mktemp=$(command -v mktemp)
+for allocation in work repo; do
+    mkdir "$work/failed-$allocation"
+    : >"$work/setup-git-trace"
+    PATH=$work/setup-bin:$PATH SETUP_FAIL=$allocation SETUP_GIT_TRACE=$work/setup-git-trace \
+        SETUP_FAILED_DIR=$work/failed-$allocation REAL_MKTEMP=$real_mktemp \
+        "$BASH" "$work/setup-probe.sh" >"$work/setup-out" 2>&1
+    rc=$?
+    if [ -s "$work/setup-git-trace" ]; then
+        bad "r2/#7 $allocation mktemp failure attempted Git (exit $rc)"
+    elif [ "$rc" -ne 0 ]; then
+        ok "r2/#7 $allocation mktemp failure aborts before Git"
+    else bad "r2/#7 $allocation mktemp failure exited 0"; fi
+done
+
+echo
+# Repeat the failures last: build logs often keep only the tail.
+for name in "${failed_names[@]}"; do echo "FAILED: $name"; done
+echo "passed=$pass failed=$fail"
+[ "$fail" -eq 0 ]
