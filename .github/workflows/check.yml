@@ -5,8 +5,8 @@ on:
         branches: [main]
     pull_request:
         branches: [main]
-    # Dispatched by flake-update.yml on its PR branches: PRs it creates with
-    # GITHUB_TOKEN do not trigger pull_request runs.
+    # Manual runs only. Checks from workflow_dispatch runs do not satisfy a
+    # ruleset's required status checks, so no PR may depend on them.
     workflow_dispatch:
 
 permissions:
@@ -150,7 +150,7 @@ jobs:
             # green/red meaning is unchanged and no phantom job can hang the
             # branch-protection contract.
             - name: Run n8n declarative VM test (x86_64-linux)
-              # push and workflow_dispatch (flake-update PRs) always run it;
+              # push and workflow_dispatch always run it;
               # only pull_request may skip, and only when no n8n path changed.
               if: >-
                   github.event_name != 'pull_request' ||
