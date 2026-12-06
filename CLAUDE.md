@@ -8,9 +8,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 | Task | Command | Notes |
 |------|---------|-------|
+| Cache gate (first) | see `docs/rpi5-switch-cache-check.md` | **Before any build or switch of `rpi5-full`**: dry run on the Pi, read the list, stop on any kernel/firmware build |
 | Build & validate | `nix flake check` | Evaluates all configs |
-| Build for deploy | `nixos-rebuild build --flake .#rpi5-full` | **Always use `rpi5-full`**, not `rpi5` |
-| Deploy locally | `sudo nixos-rebuild switch --flake .#rpi5-full` | Native rebuild on RPi5. First run the cache check in `docs/rpi5-switch-cache-check.md` |
+| Build for deploy | `nixos-rebuild build --flake .#rpi5-full` | Only after the cache gate passed. **Always use `rpi5-full`**, not `rpi5` |
+| Deploy locally | `sudo nixos-rebuild switch --flake .#rpi5-full` | Native rebuild on RPi5, only after the cache gate passed |
 | SD image (rare) | `nix build .#images.rpi5-sd-image` | Uses minimal `rpi5` config |
 
 ### Default Deploy Target
@@ -36,12 +37,17 @@ Retired 2026-08-20 (destroyed, not coming back — see `docs/retired.md`): `sanc
 ## Commands
 
 ```bash
-# Build and validate
+# Cache gate: before ANY build or switch of rpi5-full, run the dry run in
+# docs/rpi5-switch-cache-check.md on the Pi and read the result. Stop on any
+# kernel, firmware or device-tree build, any warning or error, or any
+# unexpected local build.
+
+# Build and validate (only after the cache gate passed)
 nix flake check
 nix fmt
 nixos-rebuild build --flake .#rpi5-full
 
-# Deploy (local): first the cache check in docs/rpi5-switch-cache-check.md
+# Deploy (local, only after the cache gate passed)
 sudo nixos-rebuild switch --flake .#rpi5-full
 
 # Tests
