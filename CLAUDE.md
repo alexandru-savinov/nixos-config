@@ -155,12 +155,16 @@ nix flake check
 
 # 3. Cache gate: run the dry run in docs/rpi5-switch-cache-check.md on the
 #    Pi and read the result. Stop here if it says STOP.
+#    Skip steps 3 and 4 if `git status --porcelain` prints anything: the
+#    gate runs only on a clean, committed tree.
 
 # 4. Build current host (only after the cache gate passed)
 nixos-rebuild build --flake .#rpi5-full
 ```
 
-This ensures broken code isn't left behind when context-switching.
+This ensures broken code isn't left behind when context-switching. On a
+dirty tree, steps 1 and 2 still run; the Pi build waits until the work is
+committed and the gate has passed on that commit.
 
 ### Worktree Commands
 
@@ -223,10 +227,14 @@ git add . && git commit -m "..." && git push
 # pick up on other hosts:
 ssh nixos@<host> 'cd ~/.claude-shared && git pull'   # content edits — no rebuild
 # OR — when you ADD/REMOVE a file or change module/default.nix, in three
-# separate steps on the Pi:
-cd ~/nixos-config && nix flake update claude-shared
-# then run the cache gate in docs/rpi5-switch-cache-check.md and read the
-# result; stop here if it says STOP. Only after it passed:
+# separate steps:
+# 1. In a worktree branch (never on main), update the lock, commit it and
+#    merge it through a PR:
+nix flake update claude-shared && git commit -m "chore: bump claude-shared" flake.lock
+# 2. On the Pi, pull the merged main; the tree must be clean:
+cd ~/nixos-config && git pull --ff-only && git status --porcelain   # prints nothing
+# 3. Run the cache gate in docs/rpi5-switch-cache-check.md and read the
+#    result; stop here if it says STOP. Only after it passed:
 sudo nixos-rebuild switch --flake .#rpi5-full
 ```
 

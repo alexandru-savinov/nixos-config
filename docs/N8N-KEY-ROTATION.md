@@ -42,20 +42,25 @@ openssl rand -hex 32
 #    recipient stanza — see docs/SECRETS-ROTATION.md before doing this)
 cd ~/nixos-config/secrets && agenix -e n8n-encryption-key.age
 
-# 5. Before stopping anything: run the Pi cache gate in
+# 5. Commit the new secret on a branch and merge it through a PR (never
+#    commit to main). Then, on the Pi, pull the merged main into the
+#    checkout you deploy from; `git status --porcelain` must print nothing.
+#    The gate runs only on a clean, committed tree.
+
+# 6. Before stopping anything: run the Pi cache gate in
 #    docs/rpi5-switch-cache-check.md on the Pi and read the result.
 #    If it says STOP, stop here; n8n is still running with its old key.
 
-# 6. Stop n8n, wipe the now-undecryptable credentials, deploy, restart
+# 7. Stop n8n, wipe the now-undecryptable credentials, deploy, restart
 sudo systemctl stop n8n
 sudo sqlite3 /var/lib/n8n/.n8n/database.sqlite "DELETE FROM credentials_entity;"
 sudo nixos-rebuild switch --flake .#rpi5-full   # ships the new key
 
-# 7. Verify n8n is healthy with the new key
+# 8. Verify n8n is healthy with the new key
 systemctl status n8n
 curl -sf http://127.0.0.1:5678/healthz && echo OK
 
-# 8. Re-enter credentials (UI) or re-import the declarative credentialsFile
+# 9. Re-enter credentials (UI) or re-import the declarative credentialsFile
 #    (restart triggers CREDENTIALS_OVERWRITE_DATA_FILE re-application).
 ```
 
@@ -65,7 +70,7 @@ curl -sf http://127.0.0.1:5678/healthz && echo OK
   are not encrypted with this key; only `credentials_entity` is affected.
 - n8n refuses to start cleanly if the key changes while old credentials
   exist (decryption errors at credential use, not at boot) — that is why
-  step 6 deletes them explicitly rather than leaving zombie rows.
+  step 7 deletes them explicitly rather than leaving zombie rows.
 - The `~/.n8n/config` file inside the state dir caches an encryption key
   for setups without the env var; this deployment always sets
   `N8N_ENCRYPTION_KEY` from the env file, which takes precedence.
