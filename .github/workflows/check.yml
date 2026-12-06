@@ -58,40 +58,19 @@ jobs:
             - name: Evaluate flake (all systems)
               run: nix flake check --all-systems --no-build
 
+            - name: Test the check partition filter
+              run: bash scripts/ci/check-partition-test.sh
+
             - name: Partition x86_64 flake checks
               id: partition
               shell: bash
               run: |
-                  checks=$(nix eval --json .#checks.x86_64-linux --apply 'checks: {
+                  # The leading dot after # anchors the path at the flake root.
+                  checks=$(nix eval --json '.#.checks.x86_64-linux' --apply 'checks: {
                     names = builtins.attrNames checks;
                     derivations = builtins.mapAttrs (_: check: check.name) checks;
                   }')
-                  partition=$(jq -ce '
-                    def is_vm: .value | startswith("vm-test-run-");
-                    # Check names become CLI selectors, so allow only a safe grammar.
-                    def safe: test("^[A-Za-z0-9_-]+$");
-                    # These VM checks exist today; losing one from the VM list is an error.
-                    ["agterm-sancta-scope", "errorflow-alert-vm", "soc-audit-vm"] as $known_vm
-                    | (.derivations | to_entries) as $checks
-                    | .names as $names
-                    | {
-                        vm: ($checks | map(select(is_vm) | .key)),
-                        other: ($checks | map(select(is_vm | not) | .key))
-                      }
-                    | if ($names | length) == 0 then
-                        error("no x86_64 checks were evaluated")
-                      elif ($names | all(safe) | not) then
-                        error("an x86_64 check name is outside [A-Za-z0-9_-]")
-                      elif ((.vm + .other) | sort) != ($names | sort) then
-                        error("x86_64 check partition has missing or duplicate checks")
-                      elif ($known_vm - .vm | length) != 0 then
-                        error("a known VM check is missing from the VM partition")
-                      elif (.other | length) == 0 then
-                        error("the non-VM partition is empty")
-                      else
-                        map_values(map(".#checks.x86_64-linux." + . + "^*"))
-                      end
-                  ' <<<"$checks")
+                  partition=$(jq -ce -f scripts/ci/check-partition.jq <<<"$checks")
                   jq -r '"Partition covers all \((.vm + .other) | length) x86_64 checks (\(.vm | length) VM)."' <<<"$partition"
                   jq -r 'to_entries[] | "\(.key)=\(.value | tojson)"' <<<"$partition" >> "$GITHUB_OUTPUT"
 
