@@ -46,9 +46,11 @@ jobs:
                   # Cache key based on flake.lock - changes when dependencies update
                   primary-key: nix-v7-${{ runner.os }}-check-${{ hashFiles('flake.lock') }}
                   # Restore from partial matches if exact key not found
+                  # Own prefix only: with the global nix-v7-<os>- prefix, a PR that
+                  # changes flake.lock restored every job's cache in turn (33 min of
+                  # the Check job on the NixOS 26.11 PR).
                   restore-prefixes-all-matches: |
                       nix-v7-${{ runner.os }}-check-
-                      nix-v7-${{ runner.os }}-
                   # Only SAVE cache on main branch - PRs read but don't upload
                   # This is the key fix: PRs benefit from cache but skip slow uploads
                   save: ${{ github.ref == 'refs/heads/main' }}
@@ -169,9 +171,11 @@ jobs:
               uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
               with:
                   primary-key: nix-v7-${{ runner.os }}-build-x86-${{ hashFiles('flake.lock') }}
+                  # Own prefix only: with the global nix-v7-<os>- prefix, a PR that
+                  # changes flake.lock restored every job's cache in turn (33 min of
+                  # the Check job on the NixOS 26.11 PR).
                   restore-prefixes-all-matches: |
                       nix-v7-${{ runner.os }}-build-x86-
-                      nix-v7-${{ runner.os }}-
                   save: ${{ github.ref == 'refs/heads/main' }}
                   gc-max-store-size: 5G
 
@@ -238,10 +242,12 @@ jobs:
               uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
               with:
                   primary-key: nix-v7-${{ runner.os }}-scripts-${{ matrix.script }}-${{ hashFiles('flake.lock') }}
+                  # Own prefix only: with the global nix-v7-<os>- prefix, a PR that
+                  # changes flake.lock restored every job's cache in turn (33 min of
+                  # the Check job on the NixOS 26.11 PR).
                   restore-prefixes-all-matches: |
                       nix-v7-${{ runner.os }}-scripts-${{ matrix.script }}-
                       nix-v7-${{ runner.os }}-scripts-
-                      nix-v7-${{ runner.os }}-
                   save: ${{ github.ref == 'refs/heads/main' }}
                   gc-max-store-size: 5G
 
@@ -274,9 +280,11 @@ jobs:
               uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
               with:
                   primary-key: nix-v7-${{ runner.os }}-aarch64-${{ hashFiles('flake.lock') }}
+                  # Own prefix only: with the global nix-v7-<os>- prefix, a PR that
+                  # changes flake.lock restored every job's cache in turn (33 min of
+                  # the Check job on the NixOS 26.11 PR).
                   restore-prefixes-all-matches: |
                       nix-v7-${{ runner.os }}-aarch64-
-                      nix-v7-${{ runner.os }}-
                   save: ${{ github.ref == 'refs/heads/main' }}
                   gc-max-store-size: 5G
 
