@@ -242,8 +242,8 @@ B=chore/bump-claude-shared-$(date -u +%Y%m%d%H%M) && W=~/nixos-config-${B##*/} \
 # 2. On the Pi, sync to exactly the merged origin/main; the tree must be
 #    clean. Record the revision for the gate:
 cd ~/nixos-config && git fetch origin && git switch main && git pull --ff-only \
-  && test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" \
-  && test -z "$(git status --porcelain)" && git rev-parse HEAD
+  && H=$(git rev-parse HEAD) && test -n "$H" && test "$H" = "$(git rev-parse origin/main)" \
+  && S=$(git status --porcelain) && test -z "$S" && echo "$H"
 # 3. Run the cache gate in docs/rpi5-switch-cache-check.md and read the
 #    result; stop here if it says STOP. Only after it passed:
 sudo nixos-rebuild switch --flake .#rpi5-full
