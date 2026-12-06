@@ -2804,6 +2804,35 @@ let
           unitEnvFileRejected = fires
             (extend (on ++ [{ systemd.services.n8n.serviceConfig.EnvironmentFile = lib.mkForce [ "-/run/n8n/env" "/run/agenix/openrouter-api-key" ]; }]))
             modelWall;
+          # systemd credentials fail closed: only exactly [ ] or null is
+          # absent. A list, a string, "" and [ "" ] are all refused.
+          loadCredentialRejected =
+            let cfg = extend (on ++ [{ systemd.services.n8n.serviceConfig.LoadCredential = [ "openrouter:/run/agenix/openrouter-api-key" ]; }]);
+            in fires cfg modelWall && toplevelFails cfg;
+          loadCredentialStringRejected = fires
+            (extend (on ++ [{ systemd.services.n8n.serviceConfig.LoadCredential = lib.mkForce "x:/path"; }]))
+            modelWall;
+          loadCredentialEmptyStringRejected = fires
+            (extend (on ++ [{ systemd.services.n8n.serviceConfig.LoadCredential = lib.mkForce ""; }]))
+            modelWall;
+          loadCredentialEmptyEntryRejected = fires
+            (extend (on ++ [{ systemd.services.n8n.serviceConfig.LoadCredential = lib.mkForce [ "" ]; }]))
+            modelWall;
+          loadCredentialEncryptedRejected = fires
+            (extend (on ++ [{ systemd.services.n8n.serviceConfig.LoadCredentialEncrypted = [ "openrouter:/run/agenix/openrouter-api-key.cred" ]; }]))
+            modelWall;
+          setCredentialRejected = fires
+            (extend (on ++ [{ systemd.services.n8n.serviceConfig.SetCredential = [ "openrouter:placeholder" ]; }]))
+            modelWall;
+          importCredentialRejected = fires
+            (extend (on ++ [{ systemd.services.n8n.serviceConfig.ImportCredential = [ "openrouter" ]; }]))
+            modelWall;
+          # The stock choir config (gate on, no overrides) evaluates clean,
+          # including the empty LoadCredential the 26.11 n8n module declares.
+          stockConfigClean =
+            builtins.seq onCfg.system.build.toplevel.drvPath true
+            && holds onCfg modelWall
+            && (onCfg.systemd.services.n8n.serviceConfig.LoadCredential or [ ]) == [ ];
           modelKeyRejectedWhileOff = fires
             (extend [{ services.n8n-tailscale.openrouterApiKeyFile = "/run/agenix/openrouter-api-key"; }])
             modelWall;

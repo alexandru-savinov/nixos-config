@@ -40,8 +40,14 @@ let
   # writes from the typed options above; anything else is a side door.
   envFiles = lib.toList (serviceConfig.EnvironmentFile or [ ]);
   extraEnvFiles = builtins.filter (f: f != "-/run/n8n/env") envFiles;
-  credentialKeys = builtins.filter (k: serviceConfig ? ${k})
-    [ "LoadCredential" "LoadCredentialEncrypted" "SetCredential" "SetCredentialEncrypted" ];
+  # Fail closed: a credential key is absent only when its value is exactly
+  # [ ] or null. The 26.11 n8n module always declares LoadCredential = [ ]
+  # when no *_FILE variable is set. Anything else, including "" and [ "" ],
+  # counts as present.
+  credentialKeys = builtins.filter
+    (k: serviceConfig ? ${k} && serviceConfig.${k} != [ ] && serviceConfig.${k} != null)
+    [ "LoadCredential" "LoadCredentialEncrypted" "SetCredential" "SetCredentialEncrypted" "ImportCredential" ];
+  credentialValues = lib.genAttrs credentialKeys (k: serviceConfig.${k});
 
   # Ports that would put n8n (or its serve front) on a non-tailnet interface.
   n8nPorts = lib.unique [ cfg.port cfg.tailscaleServe.httpsPort ];
@@ -82,7 +88,7 @@ in
           credentialsFile      = ${toString cfg.credentialsFile}
           model-key or credential-shaped env names = ${builtins.toJSON modelKeyEnvNames}
           extra EnvironmentFile = ${builtins.toJSON extraEnvFiles}
-          systemd credentials  = ${builtins.toJSON credentialKeys}
+          systemd credentials  = ${builtins.toJSON credentialValues}
         n8n is the conductor, never a model caller; see hosts/sancta-choir/n8n-guard.nix.
       '';
     }
