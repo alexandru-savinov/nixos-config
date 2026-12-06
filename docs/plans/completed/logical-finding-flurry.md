@@ -109,7 +109,7 @@ The `imageCardCount` filter: currently checks `i.imageBase64`, change to `i.imag
 
 Run the following commands in sequence:
 
-1. Deploy: `sudo nixos-rebuild switch --flake .#rpi5-full`
+1. Deploy: `sudo nixos-rebuild switch --flake .#rpi5-full`, only after the Pi cache gate in `docs/rpi5-switch-cache-check.md` passed
 2. Wait for n8n to be ready: poll `curl -sf http://127.0.0.1:5678/healthz` until it returns 200
 3. Extract the original base64 image from previous execution data (saved at `/tmp/original_image_data.txt`)
 4. Trigger deck generation:

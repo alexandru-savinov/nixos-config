@@ -40,7 +40,7 @@
 #      apiKeyFile = config.age.secrets.n8n-api-key.path;
 #    };
 #
-# 4. Rebuild: sudo nixos-rebuild switch --flake .#rpi5-full
+# 4. Rebuild: sudo nixos-rebuild switch --flake .#rpi5-full (only after the Pi cache gate: `docs/rpi5-switch-cache-check.md`)
 #
 # NOTE: The API key persists in n8n's database. After a fresh n8n install,
 #       you'll need to regenerate the key via the web UI and update agenix.

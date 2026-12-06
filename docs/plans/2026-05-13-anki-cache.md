@@ -193,7 +193,7 @@ The Handle Image Error node returns items for failed image generations. These it
 
 Deploy and run the workflow twice to verify caching. **Requires OpenRouter credits.**
 
-- [x] Deploy: `sudo nixos-rebuild switch --flake .#rpi5-full` (skipped - manual deployment)
+- [x] Deploy: `sudo nixos-rebuild switch --flake .#rpi5-full` (skipped - manual deployment; any rerun first passes the Pi cache gate in `docs/rpi5-switch-cache-check.md`)
 - [x] Verify n8n starts and healthcheck passes (skipped - manual verification)
 - [x] Verify cache directory exists: `ls -la /var/lib/n8n/cache/` (skipped - manual verification)
 - [x] **First run**: trigger "At the Beach" deck, poll until complete (skipped - requires OpenRouter credits)

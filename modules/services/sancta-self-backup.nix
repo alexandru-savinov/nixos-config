@@ -44,7 +44,7 @@
 #     half in hosts/sancta-claw/sancta-selfbackup-receiver.nix, rebuild BOTH
 #     hosts. Until the key file exists the service self-suppresses (no-auth)
 #     so merging + rebuilding rpi5-full first is safe.
-#   * Then: sudo nixos-rebuild switch --flake .#rpi5-full
+#   * Then: sudo nixos-rebuild switch --flake .#rpi5-full (only after the Pi cache gate: `docs/rpi5-switch-cache-check.md`)
 #   First real backup fires after the rebuild + the next OnCalendar. The
 #   manual 2026-07-07 archive already exists off-device as the current copy.
 

@@ -5,8 +5,8 @@ on:
         branches: [main]
     pull_request:
         branches: [main]
-    # Dispatched by flake-update.yml on its PR branches: PRs it creates with
-    # GITHUB_TOKEN do not trigger pull_request runs.
+    # Manual runs only. Checks from workflow_dispatch runs do not satisfy a
+    # ruleset's required status checks, so no PR may depend on them.
     workflow_dispatch:
 
 permissions:
@@ -16,6 +16,10 @@ jobs:
     check:
         name: Check Flake & Formatting
         runs-on: ubuntu-latest
+        # About 2x the slowest recent green main job (23m45s).
+        timeout-minutes: 48
+        outputs:
+            vm-checks: ${{ steps.partition.outputs.vm }}
         steps:
             - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
@@ -51,8 +55,35 @@ jobs:
                   # Limit cache size to 5GB to avoid bloat
                   gc-max-store-size: 5G
 
-            - name: Check flake
-              run: nix flake check --all-systems
+            - name: Evaluate flake (all systems)
+              run: nix flake check --all-systems --no-build
+
+            - name: Test the check partition filter
+              run: bash scripts/ci/check-partition-test.sh
+
+            - name: Partition x86_64 flake checks
+              id: partition
+              shell: bash
+              run: |
+                  # The leading dot after # anchors the path at the flake root.
+                  checks=$(nix eval --json '.#.checks.x86_64-linux' --apply 'checks: {
+                    names = builtins.attrNames checks;
+                    derivations = builtins.mapAttrs (_: check: check.name) checks;
+                  }')
+                  partition=$(jq -ce -f scripts/ci/check-partition.jq <<<"$checks")
+                  jq -r '"Partition covers all \((.vm + .other) | length) x86_64 checks (\(.vm | length) VM)."' <<<"$partition"
+                  jq -r 'to_entries[] | "\(.key)=\(.value | tojson)"' <<<"$partition" >> "$GITHUB_OUTPUT"
+
+            - name: Build non-VM x86_64 flake checks
+              shell: bash
+              env:
+                  CHECK_TARGETS: ${{ steps.partition.outputs.other }}
+              run: |
+                  if [[ "$CHECK_TARGETS" != '[]' ]]; then
+                    targets=$(jq -er '.[]' <<<"$CHECK_TARGETS")
+                    mapfile -t checks <<<"$targets"
+                    nix build --no-link -L "${checks[@]}"
+                  fi
 
             - name: Check formatting
               run: nix fmt -- --check .
@@ -66,6 +97,8 @@ jobs:
     build-x86:
         name: Build x86_64 Configs
         runs-on: ubuntu-latest
+        # About 2x a 32m budget: 8m26s green max + ~7m30s moved builds + ~16m cold n8n.
+        timeout-minutes: 65
         needs: check
         steps:
             - name: Free disk space
@@ -136,6 +169,18 @@ jobs:
             - name: Build sancta-choir (x86_64-linux)
               run: nix build .#nixosConfigurations.sancta-choir.config.system.build.toplevel
 
+            - name: Build x86_64 flake VM tests
+              shell: bash
+              env:
+                  CHECK_TARGETS: ${{ needs.check.outputs.vm-checks }}
+              run: |
+                  if [[ "$CHECK_TARGETS" != '[]' ]]; then
+                    targets=$(jq -er '.[]' <<<"$CHECK_TARGETS")
+                    mapfile -t checks <<<"$targets"
+                    # Record the realised derivations even when their outputs came from cache.
+                    nix build --no-link -L --json "${checks[@]}" | jq -er '.[].drvPath'
+                  fi
+
             # Heavy VM test (#42): builds n8n from source (unfree, never
             # binary-cached) + boots a KVM VM. Runs here — after the
             # free-disk step, with nothing concurrent — because adding it
@@ -150,7 +195,7 @@ jobs:
             # green/red meaning is unchanged and no phantom job can hang the
             # branch-protection contract.
             - name: Run n8n declarative VM test (x86_64-linux)
-              # push and workflow_dispatch (flake-update PRs) always run it;
+              # push and workflow_dispatch always run it;
               # only pull_request may skip, and only when no n8n path changed.
               if: >-
                   github.event_name != 'pull_request' ||
@@ -160,6 +205,8 @@ jobs:
     build-scripts:
         name: Build Scripts
         runs-on: ubuntu-latest
+        # Green main jobs take under 2 minutes; the margin covers a cold cache.
+        timeout-minutes: 15
         needs: check
         strategy:
             matrix:
@@ -195,6 +242,9 @@ jobs:
     evaluate-aarch64:
         name: Evaluate aarch64 Configs
         runs-on: ubuntu-latest
+        # Green main jobs take under 3 minutes, but a cache miss builds
+        # agterm-zmx-host under QEMU; the margin covers that.
+        timeout-minutes: 30
         needs: check
         steps:
             - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4

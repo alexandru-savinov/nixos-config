@@ -7,7 +7,7 @@
 # Workflow:
 #   1. Build SD image:  nix build .#images.rpi5-sd-image
 #   2. Flash to SD card and boot the Pi
-#   3. Switch to full config:  sudo nixos-rebuild switch --flake .#rpi5-full
+#   3. Switch to full config:  sudo nixos-rebuild switch --flake .#rpi5-full (only after the Pi cache gate: `docs/rpi5-switch-cache-check.md`)
 #
 # This minimal config includes:
 # - SSH access via Tailscale
