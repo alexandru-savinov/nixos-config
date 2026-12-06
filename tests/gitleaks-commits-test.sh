@@ -624,6 +624,38 @@ if [ "$(grep -Fc "finding: rule=$RULE " "$work/out")" -eq 1 ] \
     expect_caught "r2/#3 Telegram finds a valid token overlapping an invalid candidate" "$RULE" "$VALUE" "$rc"
 else bad "r2/#3 Telegram overlap did not yield one finding on line 2 (exit $rc)"; fi
 
+echo "== (t) Telegram on the last line of a hunk with no final newline"
+# Gitleaks then puts the whole hunk in Line, not just the match line.
+policy=$work/eof-policy
+mkdir "$policy"
+for shape in telegram telegram_url telegram_dash telegram_min_id; do
+    emit "$shape"
+    r=$(newrepo) || exit 1
+    b=$(git -C "$r" rev-parse HEAD)
+    printf 'context\n%s' "$LINE" >"$r/app.env"
+    git -C "$r" add -A && git -C "$r" commit -q -m no-final-newline
+    scan "$script" "$r" "$b" HEAD
+    rc=$?
+    if grep -Fq "file=$(file_id app.env) line=2" "$work/out"; then
+        expect_caught "t/$shape found on a last line without a newline" "$RULE" "$VALUE" "$rc"
+    else bad "t/$shape not found on line 2 without a final newline (exit $rc)"; fi
+    fp="app.env:$RULE:sha256=$(hex64 "$VALUE")"
+    printf '%s\n' "$fp" >"$policy/.gitleaksignore"
+    printf -- '- 2026-01-02 `%s` reviewed fixture\n' "$fp" >"$policy/SECRETS-ROTATION.md"
+    scan "$script" "$r" "$b" HEAD "$policy"
+    rc=$?
+    if [ "$rc" -eq 0 ]; then ok "t/$shape value exception matches the full token"
+    else bad "t/$shape value exception did not match (exit $rc)"; fi
+done
+emit telegram
+r=$(newrepo) || exit 1
+b=$(git -C "$r" rev-parse HEAD)
+printf 'context\nexample=%s' "${VALUE%?}" >"$r/app.env"
+git -C "$r" add -A && git -C "$r" commit -q -m short-no-final-newline
+scan "$script" "$r" "$b" HEAD
+if [ "$?" -eq 0 ]; then ok "t/short tail without a final newline stays clean"
+else bad "t/short tail without a final newline was reported"; fi
+
 echo "== (k) NewsAPI header exceptions hash only the key"
 policy=$work/newsapi-policy
 mkdir "$policy"

@@ -220,23 +220,38 @@ log_opts="${log_args[*]}"
 
 # Write the private exception key and safe finding metadata. Telegram's
 # candidate ends at the colon. EndColumn gives the byte offset of its tail in
-# Line, where we can check the length and boundary without skipping any other
-# candidate. Keep a marker for rejected candidates so an empty report on a
-# Gitleaks findings exit still signals a failure.
+# the match line, where we can check the length and boundary without skipping
+# any other candidate. Line usually holds only the match line, with a leading
+# newline when it is not the first line of the hunk. When the match is on the
+# last line of a hunk that has no final newline, Line holds the whole hunk up
+# to the match, so take its last line and restore the leading newline.
+# EndColumn must point just past the candidate in that line; if it does not,
+# report the candidate without an exception key instead of dropping it. Keep
+# a marker for rejected candidates so an empty report on a Gitleaks findings
+# exit still signals a failure.
 report=$tmp/findings
 cat >"$tmp/report.tmpl" <<'EOF'
 {{ range . -}}
 {{ $secret := .Secret -}}
+{{ $unlocated := false -}}
 {{ if and (eq .RuleID "telegram-bot-token-shape") (regexMatch "^[0-9]{8,}:$" $secret) -}}
-{{ $tail := regexFind "^[A-Za-z0-9_-]{35}([^A-Za-z0-9_-]|$)" (substr .EndColumn (len .Line) .Line) -}}
-{{ if or (gt (len $secret) 11) (not $tail) -}}
+{{ $line := .Line -}}
+{{ if contains "\n" $line }}{{ $line = print "\n" (regexFind "[^\n]*$" $line) }}{{ end -}}
+{{ if or (lt .EndColumn (len $secret)) (gt .EndColumn (len $line)) -}}
+{{ $unlocated = true -}}
+{{ else if ne (substr (int (sub .EndColumn (len $secret))) .EndColumn $line) $secret -}}
+{{ $unlocated = true -}}
+{{ end -}}
+{{ $tail := "" -}}
+{{ if not $unlocated }}{{ $tail = regexFind "^[A-Za-z0-9_-]{35}([^A-Za-z0-9_-]|$)" (substr .EndColumn (len $line) $line) }}{{ end -}}
+{{ if and (not $unlocated) (or (gt (len $secret) 11) (not $tail)) -}}
 {{ "-\t-\n" -}}
 {{ continue -}}
 {{ end -}}
-{{ $secret = print $secret (substr 0 35 $tail) -}}
+{{ if not $unlocated }}{{ $secret = print $secret (substr 0 35 $tail) }}{{ end -}}
 {{ end -}}
 {{ $key := printf "%s:%s:sha256=%s" .File .RuleID (sha256sum $secret) -}}
-{{ if and $secret (regexMatch "^[^:[:space:][:cntrl:]]+:[^:[:space:][:cntrl:]]+:sha256=[0-9a-f]{64}$" $key) }}{{ $key }}{{ else }}-{{ end }}
+{{ if and $secret (not $unlocated) (regexMatch "^[^:[:space:][:cntrl:]]+:[^:[:space:][:cntrl:]]+:sha256=[0-9a-f]{64}$" $key) }}{{ $key }}{{ else }}-{{ end }}
 {{- "\t" -}}
 {{ $location := printf "rule=%s commit=%s file=sha256:%.16s line=%d" .RuleID .Commit (sha256sum .File) .StartLine -}}
 {{ regexReplaceAll "[^A-Za-z0-9._/:@+ `=-]" $location "?" }}
