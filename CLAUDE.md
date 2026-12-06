@@ -10,7 +10,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 |------|---------|-------|
 | Build & validate | `nix flake check` | Evaluates all configs |
 | Build for deploy | `nixos-rebuild build --flake .#rpi5-full` | **Always use `rpi5-full`**, not `rpi5` |
-| Deploy locally | `sudo nixos-rebuild switch --flake .#rpi5-full` | Native rebuild on RPi5 |
+| Deploy locally | `sudo nixos-rebuild switch --flake .#rpi5-full` | Native rebuild on RPi5. First run the cache check in `docs/rpi5-switch-cache-check.md` |
 | SD image (rare) | `nix build .#images.rpi5-sd-image` | Uses minimal `rpi5` config |
 
 ### Default Deploy Target
@@ -41,7 +41,7 @@ nix flake check
 nix fmt
 nixos-rebuild build --flake .#rpi5-full
 
-# Deploy (local)
+# Deploy (local): first the cache check in docs/rpi5-switch-cache-check.md
 sudo nixos-rebuild switch --flake .#rpi5-full
 
 # Tests
