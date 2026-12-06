@@ -155,12 +155,16 @@ nix flake check
 
 # 3. Cache gate: run the dry run in docs/rpi5-switch-cache-check.md on the
 #    Pi and read the result. Stop here if it says STOP.
+#    Skip steps 3 and 4 if `git status --porcelain` prints anything: the
+#    gate runs only on a clean, committed tree.
 
 # 4. Build current host (only after the cache gate passed)
 nixos-rebuild build --flake .#rpi5-full
 ```
 
-This ensures broken code isn't left behind when context-switching.
+This ensures broken code isn't left behind when context-switching. On a
+dirty tree, steps 1 and 2 still run; the Pi build waits until the work is
+committed and the gate has passed on that commit.
 
 ### Worktree Commands
 
@@ -178,6 +182,7 @@ git worktree remove ../nixos-config-<branch-name>
 - `fix/<name>` - Bug fixes
 - `docs/<name>` - Documentation changes
 - `refactor/<name>` - Code refactoring
+- `chore/<name>` - Lock bumps and maintenance
 
 ### Security-Fix Closure Guard
 
@@ -223,10 +228,24 @@ git add . && git commit -m "..." && git push
 # pick up on other hosts:
 ssh nixos@<host> 'cd ~/.claude-shared && git pull'   # content edits — no rebuild
 # OR — when you ADD/REMOVE a file or change module/default.nix, in three
-# separate steps on the Pi:
-cd ~/nixos-config && nix flake update claude-shared
-# then run the cache gate in docs/rpi5-switch-cache-check.md and read the
-# result; stop here if it says STOP. Only after it passed:
+# separate steps:
+# 1. In a new nixos-config worktree branch based on fresh main (never on
+#    main), update the lock, commit it and open a PR. Each command runs
+#    only if the one before it succeeded:
+B=chore/bump-claude-shared-$(date -u +%Y%m%d%H%M) && W=~/nixos-config-${B##*/} \
+  && cd ~/nixos-config && git fetch origin \
+  && git worktree add "$W" -b "$B" origin/main && cd "$W" \
+  && test "$(git branch --show-current)" = "$B" \
+  && nix flake update claude-shared && git commit -m "chore: bump claude-shared" flake.lock \
+  && git push -u origin "$B" && gh pr create --fill
+#    after the merge: cd ~/nixos-config && git worktree remove "$W" && git branch -D "$B"
+# 2. On the Pi, sync to exactly the merged origin/main; the tree must be
+#    clean. Record the revision for the gate:
+cd ~/nixos-config && git fetch origin && git switch main && git pull --ff-only \
+  && H=$(git rev-parse HEAD) && test -n "$H" && test "$H" = "$(git rev-parse origin/main)" \
+  && S=$(git status --porcelain) && test -z "$S" && echo "$H"
+# 3. Run the cache gate in docs/rpi5-switch-cache-check.md and read the
+#    result; stop here if it says STOP. Only after it passed:
 sudo nixos-rebuild switch --flake .#rpi5-full
 ```
 

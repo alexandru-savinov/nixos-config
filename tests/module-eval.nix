@@ -2713,6 +2713,19 @@ let
     # are shown to hold while the gate is off too. The gate itself is pinned
     # both ways: on without the encryption-key file fails, on with it
     # evaluates down to toplevel with the expected wiring.
+    # The soul volume units never restart on switch-to-configuration (also
+    # not on a dead-man rollback's `test`): a restart would close the volume
+    # and stop every unit that requires the mount.
+    sancta-soul-units-never-restart-on-switch =
+      let
+        units = self.nixosConfigurations.sancta-choir.config.systemd.services;
+        pinned = n: !units.${n}.restartIfChanged && !units.${n}.stopIfChanged;
+      in
+      if pinned "sancta-soul-open" && pinned "sancta-soul-mount" then
+        true
+      else
+        builtins.throw "FAIL: sancta-soul-open and sancta-soul-mount must set restartIfChanged = false and stopIfChanged = false";
+
     studio-n8n-choir =
       let
         lib = nixpkgs.lib;
