@@ -38,24 +38,6 @@ jobs:
             access-tokens =
             always-allow-substitutes = false
 
-      # TEMPORARY smoke (removed before review): the unprivileged dry run in a
-      # temporary store must use the substituters passed on the command line.
-      - name: Smoke - passed substituters are honoured
-        continue-on-error: true
-        run: |
-          for subs in https://cache.nixos.org https://example.invalid; do
-            store=$(mktemp -d)
-            rc=0
-            nix build --dry-run --no-update-lock-file --store "$store" \
-              --option substitute true \
-              --option substituters "$subs" \
-              --option trusted-public-keys 'cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY=' \
-              --option narinfo-cache-positive-ttl 0 --option narinfo-cache-negative-ttl 0 \
-              .#nixosConfigurations.rpi5-full.pkgs.hello >/dev/null 2>"$store.err" || rc=$?
-            fetched=$(grep -c '^these .* will be fetched\|^this path will be fetched' "$store.err" || true)
-            built=$(grep -Eo '^these [0-9]+ derivations will be built|^this derivation will be built' "$store.err" | head -1)
-            echo "smoke subs=$subs exit=$rc fetch-headers=$fetched build='${built}' untrusted-warnings=$(grep -c 'ignoring' "$store.err" || true)"
-          done
       - name: Check the blank Pi cache plan
         continue-on-error: true
         # The temporary local store is opened directly by the runner user.
