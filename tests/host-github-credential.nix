@@ -134,7 +134,7 @@ let
     outputs = [ "out" ];
     buildPhase = ''
       runHook preBuild
-      cp ${./host-github-credential-git_test.go} internal/ghcmd/host_github_credential_git_test.go
+      cp ${if lib.versionOlder pkgs.gh.version "2.106.0" then ./host-github-credential-git_test.go else ./host-github-credential-git-2.106_test.go} internal/ghcmd/host_github_credential_git_test.go
       cp ${if lib.versionOlder pkgs.gh.version "2.106.0" then ./host-github-credential-validate_test.go else ./host-github-credential-validate-2.106_test.go} internal/ghcmd/host_github_credential_validate_test.go
       export FIXTURE_LAUNCHER=${lib.getExe realLauncher}
       export FIXTURE_PINNED_GH=${lib.getExe realLauncher.managedGh}
@@ -158,6 +158,7 @@ pkgs.runCommandCC "host-github-credential-tests"
   passthru = { inherit mockLauncher realLauncher gitTests; };
 } ''
   test -e ${gitTests}
+  ${lib.optionalString (realLauncher.upstreamTests != null) "test -e ${realLauncher.upstreamTests}"}
   # Call main directly because the kernel may normalize an empty argv.
   cat > zero-argc.c <<'EOF'
   #define main launcher_main

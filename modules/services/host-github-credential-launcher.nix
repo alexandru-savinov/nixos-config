@@ -41,14 +41,26 @@ let
     '';
   } // lib.optionalAttrs (!ghBefore2106) {
     # gh 2.106's package runs the upstream test suite (25.11's did not).
-    # The patch makes AuthenticatedCommand require the managed launcher, so
-    # the suite runs with an absolute launcher path set. The seven upstream
-    # tests that assert the stock `gh auth git-credential` helper, which the
-    # patch replaces, are skipped by exact name; every other test runs.
+    # Running it here would compile and test gh on the deploy host itself,
+    # where this patched gh is never cached; the suite runs in CI instead,
+    # through upstreamTests below.
+    doCheck = false;
+  });
+  # The upstream gh test suite for the patched binary, built by the
+  # host-github-credential check in CI, never on a deploy host. The patch
+  # makes AuthenticatedCommand require the managed launcher, so the suite
+  # runs with an absolute launcher path set. The seven upstream tests that
+  # assert the stock `gh auth git-credential` helper, which the patch
+  # replaces, are skipped by exact name; every other test runs.
+  upstreamTests = if ghBefore2106 then null else
+  managedGh.overrideAttrs (_: {
+    pname = "gh-upstream-tests";
+    outputs = [ "out" ];
+    doCheck = true;
     checkPhase = ''
       runHook preCheck
       export HOST_GITHUB_CREDENTIAL_LAUNCHER=/nonexistent/host-github-credential
-      go test ./... -skip '^(${lib.concatStringsSep "|" [
+      go test -p "$NIX_BUILD_CORES" ./... -skip '^(${lib.concatStringsSep "|" [
         "TestClientAuthenticatedCommandScopesCredentialHelperToAllHosts"
         "TestClientAuthenticatedCommandScopesCredentialHelperToPattern"
         "TestClientAuthenticatedCommandDefaultsToGhOnPath"
@@ -59,6 +71,8 @@ let
       ]})$'
       runHook postCheck
     '';
+    installPhase = ''touch "$out"'';
+    doInstallCheck = false;
   });
   configDir = pkgs.writeTextDir "config.yml" ''
     version: "1"
@@ -96,6 +110,6 @@ stdenv.mkDerivation {
     install -m755 gh "$out/bin/gh"
     runHook postInstall
   '';
-  passthru = { inherit configDir credential managedGh; gh = bindings.GH; };
+  passthru = { inherit configDir credential managedGh upstreamTests; gh = bindings.GH; };
   meta.mainProgram = "gh";
 }
