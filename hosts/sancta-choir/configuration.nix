@@ -660,6 +660,9 @@
   home-manager = {
     useGlobalPkgs = true;
     useUserPackages = true;
+    # A file Home Manager starts managing that already exists is moved aside
+    # as <name>.hm-bak instead of aborting activation for that user.
+    backupFileExtension = "hm-bak";
   };
 
   # earlyoom — userspace OOM killer, the paired half of OOMPolicy=continue on
