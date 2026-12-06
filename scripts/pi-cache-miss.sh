@@ -168,6 +168,9 @@ trusted_caller() {
 setting_value() {
   jq -ner --arg setting "$1" --slurpfile settings "$2" --args '
     if ($settings | length) == 1 then $settings[0][$setting] else null end
+    # NixOS adds "https://cache.nixos.org/" with a trailing slash.
+    | if type == "array" and $setting == "substituters" and all(.[]; type == "string")
+      then map(sub("/+$"; "")) else . end
     | if type == "array" and all(.[]; . as $entry | any($ARGS.positional[]; . == $entry))
       then reduce .[] as $entry ([]; if index($entry) == null then . + [$entry] else . end)
            | join(" ")

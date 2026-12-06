@@ -151,7 +151,7 @@ export FIXTURE_SETTINGS="$work/settings.json" FIXTURE_PLAN="$work/heavy"
 export FIXTURE_CALLS="$work/calls" FIXTURE_MARKER='PI_CACHE_PRIVATE_MARKER_7A3'
 cat >"$FIXTURE_SETTINGS" <<'EOF'
 {
-  "substituters": ["https://nixos-raspberrypi.cachix.org", "https://cache.nixos.org", "https://nixos-raspberrypi.cachix.org"],
+  "substituters": ["https://nixos-raspberrypi.cachix.org", "https://cache.nixos.org", "https://nixos-raspberrypi.cachix.org", "https://cache.nixos.org/"],
   "trusted-public-keys": [
     "nixos-raspberrypi.cachix.org-1:4iMO9LXa8BqhU+Rpg6LQKiGa2lsNh/j2oiYLNOQ5sPI=",
     "cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY=",
@@ -246,6 +246,7 @@ check_rejected_setting() {
 check_rejected_setting 'reject unknown HTTPS substituter' substituters 'https://unknown.example'
 check_rejected_setting 'reject SSH substituter' substituters 'ssh://example.invalid'
 check_rejected_setting 'reject substituter with trust parameter' substituters 'https://cache.nixos.org?trusted=1'
+check_rejected_setting 'reject a path below an allowlisted cache' substituters 'https://cache.nixos.org/other'
 check_rejected_setting 'reject unknown cache key' trusted-public-keys 'unknown.example-1:Zml4dHVyZQ=='
 
 mkdir "$work/foreign-parent"
