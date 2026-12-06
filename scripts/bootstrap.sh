@@ -95,6 +95,9 @@ esac
 # Check the raw name first: Nix percent-decodes the flake fragment.
 case "$HOSTNAME" in *[!a-z0-9-]*) echo "invalid host name"; exit 1;; esac
 case "$HOSTNAME" in rpi5|rpi5-full) echo "Pi targets are switched by hand only: docs/rpi5-switch-cache-check.md"; exit 1;; esac
+# The branch, tag or commit is appended to the GitHub flake URL: only
+# ref characters, so no fragment, query, percent-encoding or shell syntax.
+case "$BRANCH" in "" | [!A-Za-z0-9]* | *..* | *[!A-Za-z0-9._/-]*) echo "invalid branch or ref"; exit 1;; esac
 
 print_banner
 
@@ -122,7 +125,7 @@ log_info "Detected architecture: $ARCH ($SYSTEM)"
 # Check if running as root
 if [ "$EUID" -ne 0 ]; then
     log_error "This script must be run as root"
-    echo "  Try: sudo $0 $*"
+    printf '  re-run as root with: %s %s\n' "$HOSTNAME" "$BRANCH"
     exit 1
 fi
 
@@ -354,7 +357,7 @@ apply_config() {
         fi
     else
         log_info "Configuration not applied. Run manually:"
-        echo "  sudo nixos-rebuild switch --flake $FLAKE_REF"
+        echo "  sudo nixos-rebuild switch --flake '$FLAKE_REF'"
     fi
 }
 
@@ -414,7 +417,7 @@ main() {
         log_info "Configuration will be applied after NixOS is installed"
         echo ""
         echo "After nixos-infect completes and you reboot:"
-        echo "  sudo nixos-rebuild switch --flake $REPO_FLAKE/$BRANCH#$HOSTNAME"
+        echo "  sudo nixos-rebuild switch --flake '$REPO_FLAKE/$BRANCH#$HOSTNAME'"
     fi
 
     echo ""
@@ -427,7 +430,7 @@ main() {
     echo "  2. Update hosts/$HOSTNAME/hardware-configuration.nix with actual values"
     echo "  3. Add your SSH public key to hosts/$HOSTNAME/configuration.nix"
     echo "  4. Commit and push changes to the repository"
-    echo "  5. Rebuild: sudo nixos-rebuild switch --flake $REPO_FLAKE#$HOSTNAME"
+    echo "  5. Rebuild: sudo nixos-rebuild switch --flake '$REPO_FLAKE#$HOSTNAME'"
     echo ""
     echo "For Raspberry Pi 5 specific notes:"
     echo "  - Update filesystem UUIDs in hardware-configuration.nix"
