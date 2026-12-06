@@ -125,7 +125,7 @@ log_info "Detected architecture: $ARCH ($SYSTEM)"
 # Check if running as root
 if [ "$EUID" -ne 0 ]; then
     log_error "This script must be run as root"
-    echo "  Try: sudo $(printf '%q ' "$0" "$@")"
+    printf '  re-run as root with: %s %s\n' "$HOSTNAME" "$BRANCH"
     exit 1
 fi
 
