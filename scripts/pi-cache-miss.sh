@@ -1,4 +1,27 @@
-#!/usr/bin/env bash
+#!/run/current-system/sw/bin/bash -p
+
+# Privileged Bash ignores startup files, shell options and function imports.
+# The second invocation starts empty and marks itself with a shell-local function.
+if [[ "${BASH_SOURCE[0]}" == "$0" ]] &&
+  { [[ $- != *p* ]] || ! declare -F pi_cache_clean_start >/dev/null; }; then
+  set +x
+  exec -c "$BASH" --noprofile --norc -p -c '
+    set +x
+    unset BASH_XTRACEFD BASH_ENV ENV SHELLOPTS BASHOPTS PS4 CDPATH GLOBIGNORE 2>/dev/null || :
+    if compgen -A function >/dev/null; then
+      printf "%s\n" "INCOMPLETE: unexpected shell functions"
+      exit 2
+    fi
+    if [[ $1 == x ]]; then export PI_CACHE_KEEP_STDERR=$2; fi
+    shift 2
+    pi_cache_clean_start() { :; }
+    shopt -u sourcepath
+    source "$0"
+  ' "$0" "${PI_CACHE_KEEP_STDERR+x}" "${PI_CACHE_KEEP_STDERR-}" "$@"
+  exit 2
+fi
+
+PI_CACHE_PATH=/run/current-system/sw/bin:/nix/var/nix/profiles/default/bin:/usr/bin:/bin
 
 # Heavy Pi derivations and cheap local assembly steps, matched by store name.
 FLAG_RE='^(linux[_-]rpi[^ ]*|linux-config-[0-9][^ ]*|raspberrypi(-wireless)?-firmware[^ ]*|linux-firmware[^ ]*|firmware-nonfree[^ ]*|bluez-firmware[^ ]*|[^ ]*dtbs[^ ]*|device-tree-overlays[^ ]*)$'
@@ -8,9 +31,9 @@ FIRMWARE_SENTINEL_RE='^raspberrypi-firmware-[0-9][^ ]*$'
 
 usage() {
   printf '%s\n' \
-    'Usage: pi-cache-miss.sh [--mode fresh|target] [--flake REF] [--target-store URI]' \
+    'Usage: pi-cache-miss.sh [--flake REF]' \
     '                        [--markdown FILE] [--github-output FILE] HOST' \
-    'fresh uses an empty store; target defaults to ssh-ng://root@rpi5.' \
+    'Checks a blank Pi using approved caches from the candidate configuration.' \
     'Exit codes: 0 OK, 1 MISS, 2 INCOMPLETE. Signatures are not verified by a dry run.' \
     'Set PI_CACHE_KEEP_STDERR=FILE to keep the raw Nix stderr (mode 0600) for diagnosis; it is never printed.'
 }
@@ -19,12 +42,12 @@ usage() {
 # Disable import-from-derivation so evaluation cannot start a build.
 build_cmd() {
   local store=$1 attr=$2 substituters=$3 keys=$4
-  # Evaluate into the checked store too, so the planned .drv files exist
-  # there. With a separate eval store a remote store cannot see them and the
-  # dry run lists them as unknown paths.
+  # Evaluate into the checked store so the planned .drv files exist there.
   BUILD_CMD=(nix build --dry-run --log-format raw --store "$store")
   BUILD_CMD+=(
     --option allow-import-from-derivation false
+    --option accept-flake-config false
+    --option substitute true
     --option narinfo-cache-positive-ttl 0
     --option narinfo-cache-negative-ttl 0
     --option substituters "$substituters"
@@ -46,7 +69,7 @@ harmless_line() {
 # Parse Nix's human-readable plan. Only the names of validated heavy builds
 # are retained. A new output format must fail closed.
 classify() {
-  local nix_rc=$1 mode=${2:-fresh}
+  local nix_rc=$1
   local line name block=0 next declared=0 count=0 expected=0
   local kernel=false firmware=false
   local -a heavy=()
@@ -57,7 +80,7 @@ classify() {
   local fetch_one="^this path $fetched$"
   local fetch_many="^these $plural paths $fetched$"
   local path_line='^[[:blank:]]+/nix/store/[0-9abcdfghijklmnpqrsvwxyz]{32}-([a-zA-Z0-9+._?=-]+)$'
-  # In fresh mode evaluation copies flake sources into the empty store first;
+  # Evaluation copies flake sources into the empty store first;
   # those copies are accepted only before the first plan header.
   local eval_copy="^copying path '/nix/store/[0-9abcdfghijklmnpqrsvwxyz]{32}-[a-zA-Z0-9+._?=-]+' from 'https://[A-Za-z0-9.-]+(/[A-Za-z0-9._/-]*)?'\\.\\.\\.$"
 
@@ -104,7 +127,7 @@ classify() {
     block=$next declared=$expected count=0
   done
   [[ $count == "$declared" ]] || return 2
-  if [[ $mode == fresh && ( $kernel != true || $firmware != true ) ]]; then
+  if [[ $kernel != true || $firmware != true ]]; then
     return 2
   fi
   if [[ ${#heavy[@]} -gt 0 ]]; then
@@ -143,30 +166,37 @@ trusted_caller() {
 }
 
 setting_value() {
-  jq -er --arg setting "$1" '
-    .[$setting]
-    | if type == "array" and all(.[]; type == "string" and test("^[^[:space:][:cntrl:]]+$"))
+  jq -ner --arg setting "$1" --slurpfile settings "$2" --args '
+    if ($settings | length) == 1 then $settings[0][$setting] else null end
+    | if type == "array" and all(.[]; . as $entry | any($ARGS.positional[]; . == $entry))
       then reduce .[] as $entry ([]; if index($entry) == null then . + [$entry] else . end)
            | join(" ")
       else error("invalid Nix option list")
       end
-  ' "$2"
+  ' "${@:3}"
 }
 
 check_plan() {
-  local mode=$1 store=$2 ref=$3
+  local ref=$1 store="$WORK/store"
   local rc=0 settings="$WORK/settings.json" stderr="$WORK/nix.stderr" substituters keys
+  # rpi5-full inherits these settings from hosts/rpi5/configuration.nix.
+  local -a allowed_substituters=(
+    'https://cache.nixos.org'
+    'https://nixos-raspberrypi.cachix.org'
+  )
+  local -a allowed_keys=(
+    'cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY='
+    'nixos-raspberrypi.cachix.org-1:4iMO9LXa8BqhU+Rpg6LQKiGa2lsNh/j2oiYLNOQ5sPI='
+  )
   if ! trusted_caller "$stderr"; then
     DETAIL='not root or a trusted Nix user'
     return 2
   fi
-  if [[ $mode == fresh ]]; then
-    store="$WORK/store"
-    mkdir "$store" || { DETAIL="fresh store setup failed (exit $?)"; return 2; }
-  fi
-  nix eval --json --log-format raw --option allow-import-from-derivation false \
+  mkdir "$store" "$WORK/settings-store" || { DETAIL="fresh store setup failed (exit $?)"; return 2; }
+  nix eval --json --log-format raw --store "$WORK/settings-store" \
+    --option allow-import-from-derivation false --option accept-flake-config false \
     --apply 's: { inherit (s) substituters trusted-public-keys; }' \
-    -- "$ref.config.nix.settings" >"$settings" 2>"$stderr" || rc=$?
+    -- "$ref.config.nix.settings" </dev/null >"$settings" 2>"$stderr" || rc=$?
   if [[ $rc != 0 ]]; then
     DETAIL="host settings evaluation failed (exit $rc)"
     return 2
@@ -175,16 +205,16 @@ check_plan() {
     DETAIL='host settings warning check failed (exit 2)'
     return 2
   }
-  if substituters=$(setting_value substituters "$settings") &&
-    keys=$(setting_value trusted-public-keys "$settings"); then
+  if substituters=$(setting_value substituters "$settings" "${allowed_substituters[@]}") &&
+    keys=$(setting_value trusted-public-keys "$settings" "${allowed_keys[@]}"); then
     build_cmd "$store" "$ref.config.system.build.toplevel" "$substituters" "$keys"
   else
-    DETAIL="host settings parsing failed (exit $?)"
+    DETAIL='host cache settings are invalid or not allowlisted'
     return 2
   fi
   "${BUILD_CMD[@]}" </dev/null >/dev/null 2>"$stderr" || rc=$?
   local verdict=0
-  classify "$rc" "$mode" <"$stderr" || verdict=$?
+  classify "$rc" <"$stderr" || verdict=$?
   if [[ $rc != 0 ]]; then
     DETAIL="dry-run failed (exit $rc)"
   elif [[ $verdict == 2 ]]; then
@@ -193,19 +223,58 @@ check_plan() {
   return "$verdict"
 }
 
-mode_label() {
-  local safe='^(auto|local|daemon|/[-a-zA-Z0-9_./]*|ssh(-ng)?://([-a-zA-Z0-9_.]+@)?[-a-zA-Z0-9_.]+(:[0-9]+)?)$'
-  if [[ $1 == fresh ]]; then
-    printf '%s' 'fresh: blank Pi from caches'
-  elif [[ $2 =~ $safe ]]; then
-    printf 'target: %s' "$2"
-  else
-    printf '%s' 'target: [store URI redacted]'
-  fi
+path_metadata() {
+  stat -Lc '%u %a' -- "$1" 2>/dev/null || stat -Lf '%u %Lp' -- "$1"
 }
 
+# Call from a subshell so the checked parent is pinned as the working directory.
+private_output_parent() {
+  local path=$1 parent=. metadata
+  case "$path" in
+    /*) parent=${path%/*} ;;
+    */*) parent=./${path%/*} ;;
+  esac
+  output="./${path##*/}"
+  [[ $output != ./ ]] || return 2
+  cd -P -- "${parent:-/}" >/dev/null || return 2
+  metadata=$(path_metadata .) || return 2
+  [[ $metadata =~ ^([0-9]+)\ ([0-7]{3,4})$ && ${BASH_REMATCH[1]} == "$EUID" ]] &&
+    (( (8#${BASH_REMATCH[2]} & 022) == 0 ))
+}
+
+keep_stderr() (
+  local output
+  private_output_parent "$PI_CACHE_KEEP_STDERR" || return 2
+  [[ ! -e $output && ! -L $output ]] || return 2
+  if [[ $# == 1 ]]; then
+    set -C
+    {
+      # Verify permissions after creation in case the parent has a default ACL.
+      if [[ $(path_metadata "$output") != "$EUID 600" ]]; then
+        find "$output" -xdev -type f -delete
+        return 2
+      fi
+      cat -- "$1"
+    } >"$output"
+  fi
+)
+
+write_report() (
+  local kind=$1 path=$2 output
+  shift 2
+  private_output_parent "$path" || return 2
+  [[ ! -L $output ]] || return 2
+  if [[ -e $output ]]; then
+    [[ -f $output && -O $output ]] || return 2
+  fi
+  case "$kind" in
+    markdown) printf '### %s\n' "$1" >"$output" ;;
+    github) printf 'miss=%s\nfailed=%s\n' "$1" "$2" >>"$output" ;;
+  esac
+)
+
 report() {
-  local rc=$1 headline=$2 mode=$3 markdown=$4 github=$5
+  local rc=$1 headline=$2 markdown=$3 github=$4
   local verdict miss=false failed=false body name
   case "$rc" in
     0) verdict=OK ;;
@@ -219,19 +288,16 @@ report() {
     for name in "${HEAVY_BUILDS[@]}"; do body+="- $name"$'\n'; done
     body+=$'\n'
   fi
-  if [[ $mode == target ]]; then
-    body+='The name-drift check is skipped because paths already present in the target store are omitted.'$'\n'
-  fi
   body+='Known limit: signatures are not verified by a dry run.'
   printf '%s\n' "$body"
   if [[ -n $markdown ]]; then
-    printf '### %s\n' "$body" >"$markdown" || {
+    write_report markdown "$markdown" "$body" || {
       printf 'INCOMPLETE: Markdown output failed (exit %s)\n' "$?"
       failed=true rc=2
     }
   fi
   if [[ -n $github ]]; then
-    printf 'miss=%s\nfailed=%s\n' "$miss" "$failed" >>"$github" || {
+    write_report github "$github" "$miss" "$failed" || {
       printf 'INCOMPLETE: GitHub output failed (exit %s)\n' "$?"
       rc=2
     }
@@ -240,60 +306,64 @@ report() {
 }
 
 cleanup() {
-  # Opt-in for a local operator: keep the private Nix stderr for diagnosis.
-  # The path is printed; the content never is (it can carry argv or URLs).
-  if [[ -n ${PI_CACHE_KEEP_STDERR:-} && -s $WORK/nix.stderr ]]; then
-    if install -m 0600 "$WORK/nix.stderr" "$PI_CACHE_KEEP_STDERR" 2>/dev/null; then
-      printf 'pi-cache-miss: raw Nix stderr kept at %s (not printed)\n' "$PI_CACHE_KEEP_STDERR"
-    fi
-  fi
   # Nix makes source directories in the fresh store read-only.
   find "$WORK" -xdev -type d ! -perm -0200 -exec chmod u+w {} + 2>/dev/null
   find "$WORK" -xdev -delete 2>/dev/null
 }
 
-main() {
-  local mode=fresh flake=. target_store=ssh-ng://root@rpi5 markdown= github=
-  local host= headline rc=0
+main() (
+  local flake=. markdown= github=
+  local host= headline rc=0 WORK DETAIL=
+  export PATH="$PI_CACHE_PATH" HOME=/var/empty LC_ALL=C
+  unset TMPDIR CDPATH
+  umask 077
+  if [[ $# == 1 && ( $1 == -h || $1 == --help ) ]]; then usage; return 0; fi
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      -h|--help) usage; return 0 ;;
-      --mode|--flake|--target-store|--markdown|--github-output)
+      --flake|--markdown|--github-output)
         if [[ $# -lt 2 || -z $2 ]]; then usage; return 2; fi
+        if [[ $2 == -* ]]; then printf '%s\n' 'INCOMPLETE: unsupported arguments'; return 2; fi
         case "$1" in
-          --mode) mode=$2 ;;
           --flake) flake=$2 ;;
-          --target-store) target_store=$2 ;;
           --markdown) markdown=$2 ;;
           --github-output) github=$2 ;;
         esac
         shift
         ;;
-      -*) usage; return 2 ;;
+      -*) printf '%s\n' 'INCOMPLETE: unsupported arguments'; return 2 ;;
       *) [[ -z $host ]] || { usage; return 2; }; host=$1 ;;
     esac
     shift
   done
-  if [[ ! $host =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]*$ || ( $mode != fresh && $mode != target ) ]]; then
+  if [[ ! $host =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]*$ ]]; then
     usage
     return 2
   fi
-  export LC_ALL=C
-  umask 077
-  headline="($(mode_label "$mode" "$target_store")) for $host"
-  DETAIL=
-  if WORK=$(mktemp -d); then
+  headline="(fresh: blank Pi from caches) for $host"
+  if [[ ${PI_CACHE_KEEP_STDERR+x} ]] && ! keep_stderr; then
+    DETAIL='unsafe or existing stderr output path'
+    rc=2
+  elif ! WORK=$(mktemp -d /tmp/pi-cache-miss.XXXXXXXX) ||
+    [[ ! -d $WORK || -L $WORK || $(path_metadata "$WORK") != "$EUID 700" ]]; then
+    DETAIL='private temporary directory setup failed'
+    rc=2
+  else
     trap cleanup EXIT
     trap 'exit 2' HUP INT TERM
-    check_plan "$mode" "$target_store" "$flake#nixosConfigurations.$host" || rc=$?
-  else
-    DETAIL="temporary directory setup failed (exit $?)"
-    rc=2
+    export XDG_CACHE_HOME="$WORK/cache"
+    check_plan "$flake#nixosConfigurations.$host" || rc=$?
+    if [[ ${PI_CACHE_KEEP_STDERR+x} && -s $WORK/nix.stderr ]]; then
+      if keep_stderr "$WORK/nix.stderr"; then
+        printf 'pi-cache-miss: raw Nix stderr kept at %s (not printed)\n' "$PI_CACHE_KEEP_STDERR"
+      else
+        DETAIL='stderr output failed'
+        rc=2
+      fi
+    fi
   fi
-  report "$rc" "$headline" "$mode" "$markdown" "$github"
-}
+  report "$rc" "$headline" "$markdown" "$github"
+) 2>/dev/null
 
-if [[ ${PI_CACHE_LIB:-0} != 1 ]]; then
-  main "$@" 2>/dev/null
-  exit $?
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  main "$@"
 fi
