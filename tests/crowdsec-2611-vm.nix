@@ -36,6 +36,9 @@ let
         enable = true;
         listen_uri = "127.0.0.1:8095";
         online_client = null;
+        # The 25.11 cscli loads the LAPI to add a machine and needs a
+        # profiles file; use the one that package ships.
+        profiles_path = "${legacyCrowdsec}/share/crowdsec/config/profiles.yaml";
       };
     };
   });
