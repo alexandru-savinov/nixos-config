@@ -1,4 +1,5 @@
-# Module evaluation tests, with build-phase checks for generated files.
+# Module evaluation tests — verify NixOS modules evaluate correctly
+# without needing to build derivations or spin up VMs.
 #
 # These tests catch:
 #   - Import errors (typos, missing files)
@@ -88,17 +89,6 @@ let
       true
     else
       builtins.throw "FAIL: ${name} — expected assertion failure but evaluation succeeded";
-
-  choirConfig = self.nixosConfigurations.sancta-choir.config;
-  archiveMirrorRecipients = choirConfig.services.sancta-soul-mirror.recipients;
-  archiveRecipientsFile =
-    let
-      prefix = "SANCTA_ARCHIVE_RECIPIENTS_FILE=";
-      env = choirConfig.systemd.services.sancta-transcript-archive.serviceConfig.Environment or [ ];
-      entry = nixpkgs.lib.findFirst (e: nixpkgs.lib.hasPrefix prefix e) null env;
-    in
-    if entry == null then null else nixpkgs.lib.removePrefix prefix entry;
-  archiveDeadmanExecStart = toString (choirConfig.systemd.services.sancta-archive-deadman.serviceConfig.ExecStart or "");
 
   socPageTestSecret = "sancta-soc-page-test-credential";
   socPageChoirWithSecret = name: self.nixosConfigurations.sancta-choir.extendModules {
@@ -1358,9 +1348,18 @@ let
           # an `ssh-ed25519 AAAA…` pubkey — so the space-separated env form
           # cannot represent the real list at all (reproduced 2026-08-23:
           # `age: error: malformed SSH recipient: "ssh-ed25519"`). This asserts
-          # both halves: the unit passes the file here, and the build below
-          # compares its exact contents with the mirror's recipient list.
-          passesRecipientsFile = archiveRecipientsFile != null && builtins.length archiveMirrorRecipients >= 2;
+          # both halves: the file form is what the unit passes, and its
+          # CONTENTS are exactly the mirror's recipients, one per line.
+          recipientsFileIsMirrorList =
+            let
+              prefix = "SANCTA_ARCHIVE_RECIPIENTS_FILE=";
+              entry = nixpkgs.lib.findFirst (e: nixpkgs.lib.hasPrefix prefix e) null env;
+              file = if entry == null then null else nixpkgs.lib.removePrefix prefix entry;
+              mirrorRecipients = choir.services.sancta-soul-mirror.recipients;
+            in
+            file != null
+            && builtins.readFile file == nixpkgs.lib.concatStringsSep "\n" mirrorRecipients + "\n"
+            && builtins.length mirrorRecipients >= 2;
 
           # A daily unit that touches no network can afford a loud failure path,
           # unlike the 15-minute statusline refresher. Its failure means the
@@ -1896,6 +1895,7 @@ let
         soulRoot = toString choir.services.sancta-soul-volume.mountPoint;
         heartbeat = "/var/lib/sancta/transcript-archive/last-run.json";
         env = svc.serviceConfig.Environment or [ ];
+        execStart = toString (svc.serviceConfig.ExecStart or "");
 
         # The scheduling slack, read back off the RENDERED unit ("<n>s" is the
         # only form the module writes; anything else parses to null and fails
@@ -1911,6 +1911,7 @@ let
         toSec = spanSec (svc.serviceConfig.TimeoutStartSec or "");
         slackKnown = rdSec != null && accSec != null && toSec != null;
         slack = if slackKnown then rdSec + accSec + toSec else 0;
+        script = builtins.readFile execStart;
 
         checks = {
           # THE POINT: no soul-mount coupling of ANY kind. Condition, wants,
@@ -1928,7 +1929,16 @@ let
 
           # ENTIRELY store-backed — this is what makes unit-script-refs a
           # real check for it, where the soul-side ExecStarts are invisible.
-          execIsStorePath = nixpkgs.lib.hasPrefix builtins.storeDir archiveDeadmanExecStart;
+          execIsStorePath = nixpkgs.lib.hasPrefix builtins.storeDir execStart;
+
+          # CONTENT ts, not mtime: the script must ask jq for .ts and must
+          # not read modification time anywhere — a hand `touch` on the
+          # heartbeat may never turn this green (the statusline's stale
+          # counter reading 7 for two nights behind a fresh mtime is the
+          # scar). Read from the realised script bytes, not from intent.
+          readsEmbeddedTs = nixpkgs.lib.hasInfix "jq" script && nixpkgs.lib.hasInfix ".ts" script;
+          neverReadsMtime = !(nixpkgs.lib.hasInfix "stat " script) && !(nixpkgs.lib.hasInfix "%Y" script);
+          checksMountpoint = nixpkgs.lib.hasInfix "mountpoint" script;
 
           # WRITES NOTHING, structurally: strict sandbox, EMPTY writable set.
           # The soul volume may be the thing that is absent; a watcher that
@@ -3881,28 +3891,12 @@ let
 in
 pkgs.runCommand "module-eval-tests"
 {
-  nativeBuildInputs = [ pkgs.diffutils pkgs.git pkgs.gnugrep ];
+  nativeBuildInputs = [ pkgs.git pkgs.gnugrep ];
   passthru = { inherit tests; };
 }
   # deepSeq ensures all test thunks are forced before the builder runs.
   (
     builtins.deepSeq allResults ''
-      # Read the files referenced by the generated unit in the build sandbox.
-      if ! printf '%s\n' ${nixpkgs.lib.escapeShellArg (nixpkgs.lib.concatStringsSep "\n" archiveMirrorRecipients)} \
-        | cmp -s -- - ${nixpkgs.lib.escapeShellArg archiveRecipientsFile}; then
-        echo 'FAIL: archive recipients file differs from the mirror recipients' >&2
-        exit 1
-      fi
-
-      # A touch must never make an old heartbeat pass. Check the rendered
-      # watcher reads the embedded timestamp and checks the mountpoint.
-      deadman=${nixpkgs.lib.escapeShellArg archiveDeadmanExecStart}
-      if ! grep -Fq -- 'jq' "$deadman" || ! grep -Fq -- '.ts' "$deadman" \
-        || grep -Fq -e 'stat ' -e '%Y' -- "$deadman" || ! grep -Fq -- 'mountpoint' "$deadman"; then
-        echo 'FAIL: archive dead-man must check the embedded timestamp and mountpoint without reading mtime' >&2
-        exit 1
-      fi
-
       ${nixpkgs.lib.concatMapStringsSep "\n" (line: "grep -Fx -- ${nixpkgs.lib.escapeShellArg line} ${nixpkgs.lib.escapeShellArg sanctaPolicy} >/dev/null") sanctaPolicyLines}
       echo "Sancta generated backend resource policy passed"
       echo "All ${toString testCount} module evaluation tests passed:"
