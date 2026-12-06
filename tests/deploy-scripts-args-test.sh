@@ -58,6 +58,8 @@ done
 
 refused "deploy.sh refuses a fragment in the flake path" "$flake_msg" deploy.sh sancta-choir '.#rpi5-full'
 refused "deploy.sh refuses an encoded fragment in the flake path" "$flake_msg" deploy.sh sancta-choir '.%23rpi5-full'
+refused "deploy.sh refuses an option-shaped flake path" "$flake_msg" deploy.sh sancta-choir '-Iexample=/tmp'
+refused "deploy.sh refuses a long-option flake path" "$flake_msg" deploy.sh sancta-choir '--log-format=raw'
 refused "deploy.sh --yes refuses a fragment in the flake path" "$flake_msg" deploy.sh --yes sancta-choir 'github:o/r#rpi5-full'
 for script in install.sh bootstrap.sh; do
     refused "$script refuses a fragment in the branch" "$ref_msg" "$script" sancta-choir 'main#rpi5-full'
