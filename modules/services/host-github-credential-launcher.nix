@@ -12,11 +12,26 @@ let
   stdenv = if isLinux then pkgs.pkgsStatic.stdenv else pkgs.stdenv;
   # Build the validator into the same CLI so its parser and flag definitions
   # always match the binary that receives the PAT.
+  # gh 2.106 (NixOS 26.11) builds the Git command with exec.CommandContext
+  # where earlier releases used a commandContext helper; the patch context
+  # differs only in that line. --fuzz=0 below fails the build on any other
+  # drift.
+  # gh 2.106 also changed factory.New and root.NewCmdRoot, so the validator
+  # has a 2.106 variant that builds the root command the new way.
+  ghBefore2106 = lib.versionOlder pkgs.gh.version "2.106.0";
+  gitPatch =
+    if ghBefore2106
+    then ./host-github-credential-git.patch
+    else ./host-github-credential-git-2.106.patch;
+  validator =
+    if ghBefore2106
+    then ./host-github-credential-validate.go
+    else ./host-github-credential-validate-2.106.go;
   managedGh = pkgs.gh.overrideAttrs (old: {
-    patches = (old.patches or [ ]) ++ [ ./host-github-credential-git.patch ];
+    patches = (old.patches or [ ]) ++ [ gitPatch ];
     patchFlags = (old.patchFlags or [ "-p1" ]) ++ [ "--fuzz=0" ];
     preBuild = (old.preBuild or "") + ''
-      cp ${./host-github-credential-validate.go} internal/ghcmd/host_github_credential.go
+      cp ${validator} internal/ghcmd/host_github_credential.go
       substituteInPlace cmd/gh/main.go \
         --replace-fail 'code := ghcmd.Main()' \
         'if os.Getenv("HOST_GITHUB_CREDENTIAL_VALIDATE") == "1" {

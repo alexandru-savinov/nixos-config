@@ -135,7 +135,7 @@ let
     buildPhase = ''
       runHook preBuild
       cp ${./host-github-credential-git_test.go} internal/ghcmd/host_github_credential_git_test.go
-      cp ${./host-github-credential-validate_test.go} internal/ghcmd/host_github_credential_validate_test.go
+      cp ${if lib.versionOlder pkgs.gh.version "2.106.0" then ./host-github-credential-validate_test.go else ./host-github-credential-validate-2.106_test.go} internal/ghcmd/host_github_credential_validate_test.go
       export FIXTURE_LAUNCHER=${lib.getExe realLauncher}
       export FIXTURE_PINNED_GH=${lib.getExe realLauncher.managedGh}
       export FIXTURE_GIT_PROBE=${gitProbe}
