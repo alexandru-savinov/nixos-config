@@ -104,10 +104,15 @@ case "$BRANCH" in "" | [!A-Za-z0-9]* | *..* | *[!A-Za-z0-9._/-]*) echo "invalid 
 # unchecked. That upgrade is a planned boot transition with console access,
 # not a switch (the same check as deploy.sh). Never bypass this with
 # NIXOS_NO_CHECK.
-if [ "$HOSTNAME" = sancta-choir ] && [ ! -e /run/current-system/switch-inhibitors ]; then
+# begin choir-switch-guard
+# A fresh machine (no /run/current-system: not running NixOS yet) has no
+# generation to switch from, so the guard applies only to a running NixOS.
+if [ "$HOSTNAME" = sancta-choir ] && [ -e /run/current-system ] \
+    && [ ! -e /run/current-system/switch-inhibitors ]; then
     echo "sancta-choir: the running generation has no switch-inhibitors; use a planned boot transition, not a switch"
     exit 1
 fi
+# end choir-switch-guard
 
 print_banner
 

@@ -134,11 +134,47 @@ else
 fi
 # Without /run/current-system/switch-inhibitors (absent in the build sandbox
 # and before NixOS 26.11), deploy.sh refuses sancta-choir before any build.
+# The sancta-choir switch guard. The harness cannot create /run/current-system,
+# so the guard block is cut from each script by its markers, pointed at a
+# fixture directory, and run for the three cases.
+guard_msg='sancta-choir: the running generation has no switch-inhibitors; use a planned boot transition, not a switch'
 for script in deploy.sh install.sh bootstrap.sh; do
-    refused "$script refuses a sancta-choir switch without switch-inhibitors" \
-        'sancta-choir: the running generation has no switch-inhibitors; use a planned boot transition, not a switch' \
-        "$script" sancta-choir
+    block=$(sed -n '/^# begin choir-switch-guard$/,/^# end choir-switch-guard$/p' "$root/scripts/$script")
+    if [ "$(printf '%s\n' "$block" | grep -c 'current-system')" -lt 2 ]; then
+        bad "$script has the choir switch guard block"
+        continue
+    fi
+    for case in old-nixos new-nixos fresh-host; do
+        cs=$work/cs-$case
+        mkdir -p "$cs/run"
+        case $case in
+            old-nixos) mkdir -p "$cs/run/current-system" ;;
+            new-nixos) mkdir -p "$cs/run/current-system" && : >"$cs/run/current-system/switch-inhibitors" ;;
+            fresh-host) ;;
+        esac
+        out=$(env -i "${child_bash[@]}" -c "HOSTNAME=sancta-choir
+${block//\/run\/current-system/$cs/run/current-system}
+echo passed" </dev/null 2>&1)
+        rc=$?
+        case $case in
+            old-nixos) want_rc=1 want=$guard_msg ;;
+            *) want_rc=0 want=passed ;;
+        esac
+        if [ "$rc" -eq "$want_rc" ] && printf '%s\n' "$out" | grep -qxF -- "$want"; then
+            ok "$script choir switch guard: $case"
+        else
+            bad "$script choir switch guard: $case (rc=$rc)"
+        fi
+    done
 done
+# On this host /run/current-system is absent (a fresh host), so the scripts
+# themselves pass the guard for sancta-choir.
+run deploy.sh sancta-choir .
+if [ -e /run/current-system ] || logged nixos-rebuild build --flake '.#sancta-choir' --max-jobs 1 --cores 1; then
+    ok "deploy.sh passes the guard for sancta-choir on a fresh host"
+else
+    bad "deploy.sh passes the guard for sancta-choir on a fresh host (rc=$RC)"
+fi
 run install.sh test-host feature/x-1.2
 if logged sudo nixos-rebuild build --flake 'github:alexandru-savinov/nixos-config/feature/x-1.2#test-host' --max-jobs 1 --cores 1; then
     ok "install.sh builds the GitHub ref for a plain branch"
