@@ -38,18 +38,24 @@ Then rotate:
 # 3. Generate the new key
 openssl rand -hex 32
 
-# 4. Replace the agenix secret (from a host whose SSH host key matches its
-#    recipient stanza — see docs/SECRETS-ROTATION.md before doing this)
-cd ~/nixos-config/secrets && agenix -e n8n-encryption-key.age
+# 4. Replace the agenix secret in a worktree branch, never in the checkout
+#    you deploy from (from a host whose SSH host key matches its recipient
+#    stanza — see docs/SECRETS-ROTATION.md before doing this)
+cd ~/nixos-config && git worktree add ../nixos-config-n8n-key -b chore/n8n-key-rotation
+cd ../nixos-config-n8n-key/secrets && agenix -e n8n-encryption-key.age
 
-# 5. Commit the new secret on a branch and merge it through a PR (never
-#    commit to main). Then, on the Pi, pull the merged main into the
-#    checkout you deploy from; `git status --porcelain` must print nothing.
-#    The gate runs only on a clean, committed tree.
+# 5. Before merging: on the Pi, in the clean deploy checkout on current
+#    main, run the Pi cache gate in docs/rpi5-switch-cache-check.md.
+#    If it says STOP, do not merge; nothing has changed yet.
+#    If it passed, commit the new secret on the branch, open a PR and merge
+#    it. Then, on the Pi: `git switch main && git pull --ff-only`;
+#    `git status --porcelain` must print nothing. Record `git rev-parse HEAD`.
 
-# 6. Before stopping anything: run the Pi cache gate in
-#    docs/rpi5-switch-cache-check.md on the Pi and read the result.
-#    If it says STOP, stop here; n8n is still running with its old key.
+# 6. Before stopping anything: run the gate again on the merged commit and
+#    read the result. If it says STOP, stop here; n8n is still running with
+#    its old key. Then revert the secret PR through a PR before any other
+#    rpi5-full switch, because a switch from main would ship the new key
+#    without step 7.
 
 # 7. Stop n8n, wipe the now-undecryptable credentials, deploy, restart
 sudo systemctl stop n8n

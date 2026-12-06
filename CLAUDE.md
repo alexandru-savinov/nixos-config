@@ -228,11 +228,16 @@ git add . && git commit -m "..." && git push
 ssh nixos@<host> 'cd ~/.claude-shared && git pull'   # content edits — no rebuild
 # OR — when you ADD/REMOVE a file or change module/default.nix, in three
 # separate steps:
-# 1. In a worktree branch (never on main), update the lock, commit it and
-#    merge it through a PR:
+# 1. In a nixos-config worktree branch (never on main), update the lock,
+#    commit it and merge it through a PR:
+cd ~/nixos-config && git worktree add ../nixos-config-bump-claude-shared -b chore/bump-claude-shared
+cd ../nixos-config-bump-claude-shared
 nix flake update claude-shared && git commit -m "chore: bump claude-shared" flake.lock
-# 2. On the Pi, pull the merged main; the tree must be clean:
-cd ~/nixos-config && git pull --ff-only && git status --porcelain   # prints nothing
+# 2. On the Pi, switch to main and pull the merged commit; the tree must be
+#    clean. Record the revision for the gate:
+cd ~/nixos-config && git switch main && git pull --ff-only
+git status --porcelain   # prints nothing
+git rev-parse HEAD
 # 3. Run the cache gate in docs/rpi5-switch-cache-check.md and read the
 #    result; stop here if it says STOP. Only after it passed:
 sudo nixos-rebuild switch --flake .#rpi5-full

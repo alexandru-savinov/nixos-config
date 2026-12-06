@@ -68,13 +68,13 @@ Every other `warning:` line is a STOP, including any substituter warning and thi
 
 ### Expected local builds
 
-Only these may appear in "will be built". They are small files generated from this configuration. Match on the name after the store hash:
+Only these may appear in "will be built": small files generated from this configuration, plus the conditional packaging entries in the next section. Match on the name after the store hash:
 - `nixos-system-rpi5-…` (the toplevel itself);
 - `etc`, `etc-*` and files under `/etc` such as `*.conf`, `*.service`, `*.timer`, `*.socket`, `*.target`, `*.path`, `*.mount`;
 - `system-units`, `user-units`, `unit-*`;
 - `system-path`, `user-environment`, `activate`, `X-Restart-Triggers-*`;
 - `boot.json`, `extlinux-conf-builder*`, `nixos-generate-config*`;
-- the packaging entries in the next section (`<kernel>-modules`, `<kernel>-modules-shrunk`, `initrd-<kernel>`, other `initrd-*`, `<firmware package>-zstd`), only under the condition stated there.
+- the packaging entries in the next section (`<kernel>-modules`, `<kernel>-modules-shrunk`, `initrd-<kernel>`, other `initrd-*`, `<firmware package>-zstd`), only under the condition stated there. A `-zstd` entry never passes on its own: the aggregate `firmware` comes with it and stays a STOP.
 
 Anything else counts as unexpected: stop and ask before switching. This includes a package name, a compiler, a library, or a build list much longer than the last good run. A false stop costs one question; a wrong switch costs hours of source builds on the Pi.
 
