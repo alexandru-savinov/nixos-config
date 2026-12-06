@@ -39,6 +39,26 @@ let
         }
         code := ghcmd.Main()'
     '';
+  } // lib.optionalAttrs (!ghBefore2106) {
+    # gh 2.106's package runs the upstream test suite (25.11's did not).
+    # The patch makes AuthenticatedCommand require the managed launcher, so
+    # the suite runs with an absolute launcher path set. The seven upstream
+    # tests that assert the stock `gh auth git-credential` helper, which the
+    # patch replaces, are skipped by exact name; every other test runs.
+    checkPhase = ''
+      runHook preCheck
+      export HOST_GITHUB_CREDENTIAL_LAUNCHER=/nonexistent/host-github-credential
+      go test ./... -skip '^(${lib.concatStringsSep "|" [
+        "TestClientAuthenticatedCommandScopesCredentialHelperToAllHosts"
+        "TestClientAuthenticatedCommandScopesCredentialHelperToPattern"
+        "TestClientAuthenticatedCommandDefaultsToGhOnPath"
+        "TestClientFetchUsesAuthenticatedCommand"
+        "TestClientPullUsesAuthenticatedFastForwardOnlyCommand"
+        "TestClientPushUsesAuthenticatedUpstreamCommand"
+        "TestClientCloneUsesHostScopedAuthenticatedCommand"
+      ]})$'
+      runHook postCheck
+    '';
   });
   configDir = pkgs.writeTextDir "config.yml" ''
     version: "1"
