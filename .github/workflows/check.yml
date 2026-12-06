@@ -55,6 +55,15 @@ jobs:
                   # Limit cache size to 5GB to avoid bloat
                   gc-max-store-size: 5G
 
+            # module-eval reads two small generated files at evaluation time
+            # (import from derivation: the archive dead-man script and the
+            # mirror recipients file). `nix flake check --no-build` cannot
+            # build them and only passed while the restored store already
+            # held them; a PR that changes nixpkgs changes their paths. A
+            # normal eval of module-eval builds them first.
+            - name: Build module-eval evaluation inputs
+              run: nix eval --raw '.#.checks.x86_64-linux.module-eval.drvPath'
+
             - name: Evaluate flake (all systems)
               run: nix flake check --all-systems --no-build
 
