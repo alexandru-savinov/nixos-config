@@ -182,6 +182,7 @@ git worktree remove ../nixos-config-<branch-name>
 - `fix/<name>` - Bug fixes
 - `docs/<name>` - Documentation changes
 - `refactor/<name>` - Code refactoring
+- `chore/<name>` - Lock bumps and maintenance
 
 ### Security-Fix Closure Guard
 
@@ -228,11 +229,14 @@ git add . && git commit -m "..." && git push
 ssh nixos@<host> 'cd ~/.claude-shared && git pull'   # content edits — no rebuild
 # OR — when you ADD/REMOVE a file or change module/default.nix, in three
 # separate steps:
-# 1. In a nixos-config worktree branch (never on main), update the lock,
-#    commit it and merge it through a PR:
-cd ~/nixos-config && git worktree add ../nixos-config-bump-claude-shared -b chore/bump-claude-shared
+# 1. In a nixos-config worktree branch based on fresh main (never on main),
+#    update the lock, commit it and merge it through a PR:
+cd ~/nixos-config && git fetch origin
+git worktree add ../nixos-config-bump-claude-shared -b chore/bump-claude-shared origin/main
 cd ../nixos-config-bump-claude-shared
 nix flake update claude-shared && git commit -m "chore: bump claude-shared" flake.lock
+git push -u origin chore/bump-claude-shared && gh pr create --fill
+#    after the merge: git worktree remove ../nixos-config-bump-claude-shared
 # 2. On the Pi, switch to main and pull the merged commit; the tree must be
 #    clean. Record the revision for the gate:
 cd ~/nixos-config && git switch main && git pull --ff-only
