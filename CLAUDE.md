@@ -229,19 +229,21 @@ git add . && git commit -m "..." && git push
 ssh nixos@<host> 'cd ~/.claude-shared && git pull'   # content edits — no rebuild
 # OR — when you ADD/REMOVE a file or change module/default.nix, in three
 # separate steps:
-# 1. In a nixos-config worktree branch based on fresh main (never on main),
-#    update the lock, commit it and merge it through a PR:
-cd ~/nixos-config && git fetch origin
-git worktree add ../nixos-config-bump-claude-shared -b chore/bump-claude-shared origin/main
-cd ../nixos-config-bump-claude-shared
-nix flake update claude-shared && git commit -m "chore: bump claude-shared" flake.lock
-git push -u origin chore/bump-claude-shared && gh pr create --fill
-#    after the merge: git worktree remove ../nixos-config-bump-claude-shared
-# 2. On the Pi, switch to main and pull the merged commit; the tree must be
+# 1. In a new nixos-config worktree branch based on fresh main (never on
+#    main), update the lock, commit it and open a PR. Each command runs
+#    only if the one before it succeeded:
+B=chore/bump-claude-shared-$(date -u +%Y%m%d%H%M) && W=~/nixos-config-${B##*/} \
+  && cd ~/nixos-config && git fetch origin \
+  && git worktree add "$W" -b "$B" origin/main && cd "$W" \
+  && test "$(git branch --show-current)" = "$B" \
+  && nix flake update claude-shared && git commit -m "chore: bump claude-shared" flake.lock \
+  && git push -u origin "$B" && gh pr create --fill
+#    after the merge: cd ~/nixos-config && git worktree remove "$W" && git branch -D "$B"
+# 2. On the Pi, sync to exactly the merged origin/main; the tree must be
 #    clean. Record the revision for the gate:
-cd ~/nixos-config && git switch main && git pull --ff-only
-git status --porcelain   # prints nothing
-git rev-parse HEAD
+cd ~/nixos-config && git fetch origin && git switch main && git pull --ff-only \
+  && test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" \
+  && test -z "$(git status --porcelain)" && git rev-parse HEAD
 # 3. Run the cache gate in docs/rpi5-switch-cache-check.md and read the
 #    result; stop here if it says STOP. Only after it passed:
 sudo nixos-rebuild switch --flake .#rpi5-full
