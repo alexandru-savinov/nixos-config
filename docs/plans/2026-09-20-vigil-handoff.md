@@ -53,6 +53,8 @@ clean repository checkout on rpi5:
 test -z "$(git status --porcelain)"
 git switch main
 git pull --ff-only
+# Stop here: run the Pi cache gate (docs/rpi5-switch-cache-check.md) on the
+# Pi and read the result. Continue only if it passed.
 nixos-rebuild build --flake .#rpi5-full &&
   sudo nixos-rebuild switch --flake .#rpi5-full
 systemctl is-active vigil.timer vigil-tick.socket

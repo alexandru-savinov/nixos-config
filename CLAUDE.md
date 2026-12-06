@@ -2,15 +2,18 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+**Pi cache gate:** every Pi build or switch line anywhere in this repo is subject to this gate; none is a standalone instruction. See `docs/rpi5-switch-cache-check.md`.
+
 ## Current Environment
 
 **You are running on rpi5** (Raspberry Pi 5, aarch64-linux). The **primary deploy target** is `rpi5-full`. The `sancta-choir` VPS is the always-on agent host (Sancta worker + herdr).
 
 | Task | Command | Notes |
 |------|---------|-------|
+| Cache gate (first) | see `docs/rpi5-switch-cache-check.md` | **Before any build or switch of `rpi5-full`**: dry run on the Pi, read the list, stop on any kernel/firmware build |
 | Build & validate | `nix flake check` | Evaluates all configs |
-| Build for deploy | `nixos-rebuild build --flake .#rpi5-full` | **Always use `rpi5-full`**, not `rpi5` |
-| Deploy locally | `sudo nixos-rebuild switch --flake .#rpi5-full` | Native rebuild on RPi5 |
+| Build for deploy | `nixos-rebuild build --flake .#rpi5-full` | Only after the cache gate passed. **Always use `rpi5-full`**, not `rpi5` |
+| Deploy locally | `sudo nixos-rebuild switch --flake .#rpi5-full` | Native rebuild on RPi5, only after the cache gate passed |
 | SD image (rare) | `nix build .#images.rpi5-sd-image` | Uses minimal `rpi5` config |
 
 ### Default Deploy Target
@@ -36,12 +39,17 @@ Retired 2026-08-20 (destroyed, not coming back — see `docs/retired.md`): `sanc
 ## Commands
 
 ```bash
-# Build and validate
+# Cache gate: before ANY build or switch of rpi5-full, run the dry run in
+# docs/rpi5-switch-cache-check.md on the Pi and read the result. Stop on any
+# kernel, firmware or device-tree build, any error, any unexpected local
+# build, or any warning not allowed by the runbook's exact warning rule.
+
+# Build and validate (only after the cache gate passed)
 nix flake check
 nix fmt
 nixos-rebuild build --flake .#rpi5-full
 
-# Deploy (local)
+# Deploy (local, only after the cache gate passed)
 sudo nixos-rebuild switch --flake .#rpi5-full
 
 # Tests
@@ -145,7 +153,10 @@ nix fmt
 # 2. Flake validation + tests
 nix flake check
 
-# 3. Build current host
+# 3. Cache gate: run the dry run in docs/rpi5-switch-cache-check.md on the
+#    Pi and read the result. Stop here if it says STOP.
+
+# 4. Build current host (only after the cache gate passed)
 nixos-rebuild build --flake .#rpi5-full
 ```
 
@@ -211,8 +222,12 @@ git add . && git commit -m "..." && git push
 
 # pick up on other hosts:
 ssh nixos@<host> 'cd ~/.claude-shared && git pull'   # content edits — no rebuild
-# OR — when you ADD/REMOVE a file or change module/default.nix:
-cd ~/nixos-config && nix flake update claude-shared && sudo nixos-rebuild switch --flake .#rpi5-full
+# OR — when you ADD/REMOVE a file or change module/default.nix, in three
+# separate steps on the Pi:
+cd ~/nixos-config && nix flake update claude-shared
+# then run the cache gate in docs/rpi5-switch-cache-check.md and read the
+# result; stop here if it says STOP. Only after it passed:
+sudo nixos-rebuild switch --flake .#rpi5-full
 ```
 
 See `~/.claude-shared/README.md` for the full rebuild matrix.

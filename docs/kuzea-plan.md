@@ -1620,7 +1620,7 @@ systemd.tmpfiles.rules = [
 
 ### Sudo Wrapper (kuzea-sudo, analogous to openclaw-sudo)
 
-- `build <target>` → `nixos-rebuild build --flake <repo>#<target>` (rpi5 dry-run only)
+- `build <target>` → `nixos-rebuild build --flake <repo>#<target>` (rpi5 dry-run only; any real rpi5 build first passes the cache gate in `docs/rpi5-switch-cache-check.md`)
 - `check` → `nix flake check`
 - `fmt` → `nix fmt`
 - SSH operations: handled directly by the `kuzea` user's SSH key, not via sudo

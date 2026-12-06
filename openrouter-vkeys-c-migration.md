@@ -32,7 +32,7 @@ Migrate OpenRouter from one shared agenix key to two scoped virtual keys (homela
 ### Manual gates (operator, outside ralphex)
 - **Before Task 1**: in OR dashboard, create `homelab/stable` (cap $50/day or uncapped) and `homelab/experimental` (cap $5/day, $50 total). Note the `sk-or-v1-...` values.
 - **After Task 2, before deploying**: `cd secrets && agenix -e openrouter-key-stable.age` (paste stable key value), then same for experimental. Commit and push the encrypted files.
-- **After Task 6**: deploy each affected host in order — sancta-claw → hermes-claw → rpi5-full → sancta-choir. For x86_64 hosts: SSH in and `sudo nixos-rebuild switch --flake github:alexandru-savinov/nixos-config/<branch>#<host>`. After each, restart the relevant service (`systemctl restart openclaw-zdr-proxy`, etc.) — agenix doesn't always trigger restart on content-only changes. Verify in OR's dashboard that the new key label is receiving traffic.
+- **After Task 6**: deploy each affected host in order — sancta-claw → hermes-claw → rpi5-full → sancta-choir. For rpi5-full, first pass the Pi cache gate in `docs/rpi5-switch-cache-check.md`. For x86_64 hosts: SSH in and `sudo nixos-rebuild switch --flake github:alexandru-savinov/nixos-config/<branch>#<host>`. After each, restart the relevant service (`systemctl restart openclaw-zdr-proxy`, etc.) — agenix doesn't always trigger restart on content-only changes. Verify in OR's dashboard that the new key label is receiving traffic.
 - **Before Task 7**: 24-48h of normal operation. Then in OR's dashboard, rotate-then-revoke the legacy `openrouter-api-key`. Confirm zero new usage under the old key for 1 hour. Only then run Task 7.
 
 ### Out of scope

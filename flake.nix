@@ -236,7 +236,7 @@
         # chromadb/Open-WebUI fail under QEMU - use rpi5 config for SD image builds
         #
         # After first boot with minimal SD image, rebuild natively:
-        #   sudo nixos-rebuild switch --flake github:user/nixos-config#rpi5-full
+        #   sudo nixos-rebuild switch --flake .#rpi5-full (only after the Pi cache gate: `docs/rpi5-switch-cache-check.md`)
         rpi5-full = nixos-raspberrypi.lib.nixosSystem {
           specialArgs = {
             inherit nixos-raspberrypi self claude-code claude-shared;
@@ -326,10 +326,8 @@
           };
         });
 
-      # Checks - run with `nix flake check`
-      # x86_64-linux only: CI runs `nix flake check --all-systems` on x86_64
-      # runners without aarch64 builders. Module eval tests are architecture-
-      # independent (they test option merging, not package builds).
+      # CI evaluates all systems and builds the x86_64 checks on x86_64 runners.
+      # Module eval tests are architecture-independent (they test option merging).
       checks.x86_64-linux =
         let
           pkgs = nixpkgsFor.x86_64-linux;
@@ -402,6 +400,9 @@
 
           sancta-soul-mirror-cleanup = import ./tests/sancta-soul-mirror-cleanup.nix { inherit pkgs; };
           soul-mirror-pull = import ./tests/soul-mirror-pull.nix { inherit pkgs; };
+
+          # Commit-range secret scanner: catches a value added then removed in one range.
+          gitleaks-commits = import ./tests/gitleaks-commits.nix { inherit pkgs; };
 
           # Read-only diag account dispatcher: fixed verbs, validated args, no eval.
           choir-diag = import ./tests/choir-diag.nix { inherit pkgs; };
@@ -502,13 +503,10 @@
           };
 
           # NOTE: the declarative n8n VM test (#42) deliberately lives under
-          # packages.<system>.n8n-declarative-test, NOT here. `nix flake
-          # check` builds every check inside the resource-constrained
-          # "Check Flake & Formatting" CI job — adding the n8n source build
-          # (unfree, never binary-cached) plus a second KVM VM there killed
-          # the runner with a shutdown signal. CI runs the test as an
-          # explicit step in the "Build x86_64 Configs" job instead, which
-          # frees ~30GB disk first and runs nothing concurrently.
+          # packages.<system>.n8n-declarative-test. Its uncached n8n source build
+          # and VM previously killed the Check runner. "Build x86_64 Configs"
+          # frees disk first and runs the n8n test as a dedicated step with a
+          # pull-request path filter, alongside the unconditional flake VM checks.
         };
 
       # aarch64-linux checks: only the architecture-independent, cheap
