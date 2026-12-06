@@ -403,6 +403,18 @@
   #     ExecReload's `kill "-HUP" $MAINPID` has no off-store token at all
   #     (`$MAINPID` is a systemd-substituted PID, not a path). Same
   #     newly-visible-after-the-tokenizer-fix history as bluetooth above.
+  # Added for NixOS 26.11 (I-32, sancta-choir; verified by evaluating each
+  # unit's Exec* lines at nixpkgs dd3cfcaf). In every one the program is a
+  # full /nix/store path; the only off-store tokens are file arguments:
+  #   getty@ / serial-getty@ / container-getty@ / console-getty — nixpkgs'
+  #     getty module; `agetty --issue-file
+  #     /etc/issue:/etc/issue.d:/run/issue:/run/issue.d`, a list of ISSUE
+  #     FILE paths agetty reads, not commands looked up on $PATH.
+  #   logrotate / logrotate-checkconf — nixpkgs' logrotate module; the only
+  #     off-store token is `/etc/logrotate.conf`, a CONFIG FILE argument.
+  #   crowdsec-setup — nixpkgs' rewritten crowdsec module; ExecStartPre is
+  #     `+<store>/chown -R crowdsec:crowdsec /etc/crowdsec/plugins`, a DATA
+  #     DIRECTORY argument; ExecStart is a /nix/store script.
   # Excluding these BY NAME, each with its own reason above, is the honest
   # choice — excluding by a shared pattern (e.g. "not sancta-*") would also
   # silently hide a real future sancta-owned unit that happened to match.
@@ -415,6 +427,13 @@
     "sshd@"
     "bluetooth"
     "home-assistant"
+    "getty@"
+    "serial-getty@"
+    "container-getty@"
+    "console-getty"
+    "logrotate"
+    "logrotate-checkconf"
+    "crowdsec-setup"
   ];
 
   # Maintainer-curated map: nixpkgs package `pname` (verified empirically —
