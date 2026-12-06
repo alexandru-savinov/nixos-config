@@ -61,7 +61,7 @@
 #      the choir host config) to /tmp/smp.pub's content. Until this is a real
 #      ssh-… key, the endpoint stays INERT — no key is ever authorized.
 #   c. Rebuild sancta-choir to authorize the key on 2222, then rebuild
-#      rpi5-full to switch the puller to the tailnet endpoint.
+#      rpi5-full to switch the puller to the tailnet endpoint. (only after the Pi cache gate: `docs/rpi5-switch-cache-check.md`)
 #   d. The recovery age key is UNCHANGED and still off-rpi5 — nothing about
 #      restore capability changes in this rework, only which host dials out.
 # A build assertion (config below) rejects any placeholder recipient, so an

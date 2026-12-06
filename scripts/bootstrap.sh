@@ -91,6 +91,11 @@ case "${1:-}" in
         ;;
 esac
 
+# Pi targets are switched by hand from docs/rpi5-switch-cache-check.md only.
+# Check the raw name first: Nix percent-decodes the flake fragment.
+case "$HOSTNAME" in *[!a-z0-9-]*) echo "invalid host name"; exit 1;; esac
+case "$HOSTNAME" in rpi5|rpi5-full) echo "Pi targets are switched by hand only: docs/rpi5-switch-cache-check.md"; exit 1;; esac
+
 print_banner
 
 echo "  Hostname:     $HOSTNAME"

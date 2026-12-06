@@ -62,7 +62,7 @@
 #   2. Place it on the host, owner-only, off-git, off-store:
 #        sudo install -m600 /dev/stdin /var/lib/sancta-tick/oauth-token
 #        <paste the token, then Ctrl-D>
-#   3. sudo nixos-rebuild switch --flake .#rpi5-full
+#   3. sudo nixos-rebuild switch --flake .#rpi5-full (only after the Pi cache gate: `docs/rpi5-switch-cache-check.md`)
 # Until the token file exists the tick self-suppresses (last-tick reason
 # "no-auth") — merging and rebuilding BEFORE the file is placed is safe.
 

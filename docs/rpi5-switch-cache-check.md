@@ -1,8 +1,10 @@
 # rpi5: check the cache before a switch
 
-Run this on the Pi **before any command that can build the `rpi5-full` system**: `nixos-rebuild build`, `nixos-rebuild switch`, `nixos-rebuild boot` or `nix build` of the toplevel. Do it every time the change touches the kernel, the firmware, `flake.lock` or the NixOS release. This dry run is the gate for that switch. Any CI check is informational only.
+Run this on the Pi **before any command that can build a Pi system** (`<target>` is `rpi5` or `rpi5-full`): `nixos-rebuild build`, `nixos-rebuild switch`, `nixos-rebuild boot` or `nix build` of the toplevel. Do it every time the change touches the kernel, the firmware, `flake.lock` or the NixOS release. This dry run is the gate for that switch. Any CI check is informational only.
 
 Whoever deploys, whether an agent or the owner, runs it on the Pi and reads the result before running anything else.
+
+Every Pi build or switch line anywhere in this repo is subject to this gate; none is a standalone instruction. The bootstrap, install and deploy scripts refuse Pi targets, so a Pi is switched by hand from this runbook only.
 
 **NixOS 26.11 upgrade:** do not switch `rpi5-full` to 26.11 until at least 48 hours after `sancta-choir` has actually switched to it.
 
@@ -14,16 +16,18 @@ A dry run on the Pi itself shows the real plan, for this store and these caches,
 
 ## Step
 
-From the checkout you are about to deploy, on the Pi:
+From the checkout you are about to deploy, on the Pi, with `<target>` set to the configuration you will switch (`rpi5` or `rpi5-full`):
 
 ```bash
 sudo nix build --dry-run --no-update-lock-file \
   --option narinfo-cache-positive-ttl 0 \
   --option narinfo-cache-negative-ttl 0 \
   --option allow-import-from-derivation false \
-  .#nixosConfigurations.rpi5-full.config.system.build.toplevel
+  .#nixosConfigurations.<target>.config.system.build.toplevel
 echo "exit: $?"
 ```
+
+**Same checkout, same revision, same target.** Gate and switch run in the same local checkout, with a clean tree (`git status --porcelain` empty), the same `git rev-parse HEAD` and the same `<target>`. Never switch a Pi from a `github:` ref. Record `git rev-parse HEAD` before the gate and check it again just before the switch.
 
 What each part does:
 - **`sudo`** uses the same privilege as the switch, and makes the Nix daemon honour the options.
@@ -50,16 +54,15 @@ Nix prints up to three lists:
 
 ### Known warnings
 
-**Status: confirm on first run.** These lines were seen when the same command was evaluated off the Pi for the current pin; they have not yet been captured on the Pi itself. On the first run on the Pi, check that each warning printed is one of these, character for character. If the Pi prints a different line, it is a STOP; add it here only through a reviewed PR.
+**Status: confirm on first run.** This line was seen when the same command was evaluated off the Pi for the current pin; it has not yet been captured on the Pi itself. On the first run on the Pi, check that each warning printed is this line, character for character. If the Pi prints a different line, it is a STOP; add it here only through a reviewed PR.
 
-A warning line may be ignored only if it is **exactly identical** to one of these lines. Nothing in them is a pattern or a placeholder:
+A warning line may be ignored only if it is **exactly identical** to this line. Nothing in it is a pattern or a placeholder:
 
 ```text
 evaluation warning: 'system' has been renamed to/replaced by 'stdenv.hostPlatform.system'
-warning: Using 'builtins.derivation' to create a derivation named 'options.json' that references the store path '/nix/store/cy6cvjfw0729jx30b2khdbjak8wbbcs1-source' without a proper context. The resulting derivation will not have a correct store reference, so this is unreliable and may stop working in the future.
 ```
 
-The second line may appear twice. Every other `warning:` line is a STOP, including any substituter warning and these same messages with any character changed (for example a different store hash after a nixpkgs pin move). After a pin move, expect the second line to differ: that is a STOP until this list is updated in a reviewed PR.
+Every other `warning:` line is a STOP, including any substituter warning and this message with any character changed. Record the Pi's exact output on the first run; a line not listed here is added only through a reviewed PR.
 
 ### Expected local builds
 

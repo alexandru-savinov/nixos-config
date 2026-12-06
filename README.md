@@ -25,21 +25,12 @@ echo 'experimental-features = nix-command flakes' >> ~/.config/nix/nix.conf
 # Install configuration directly from GitHub
 nix run github:alexandru-savinov/nixos-config -- sancta-choir
 
-# Or for Raspberry Pi 5
-nix run github:alexandru-savinov/nixos-config -- rpi5
+# Pi: see docs/rpi5-switch-cache-check.md
 ```
 
 ### Raspberry Pi 5 Bootstrap (via SSH)
 
-For deploying to a Raspberry Pi 5 from another machine:
-
-```bash
-# SSH into your Pi (running Raspberry Pi OS or NixOS)
-ssh pi@<pi-ip>
-
-# Run the bootstrap script
-curl -L https://raw.githubusercontent.com/alexandru-savinov/nixos-config/main/scripts/bootstrap.sh | sudo bash -s -- rpi5
-```
+Pi: see [docs/rpi5-switch-cache-check.md](./docs/rpi5-switch-cache-check.md). The bootstrap, install and deploy scripts refuse Pi targets; a Pi is switched by hand from that runbook only.
 
 See [hosts/rpi5/README.md](./hosts/rpi5/README.md) for detailed RPi5 setup instructions.
 
@@ -358,7 +349,7 @@ nix run github:alexandru-savinov/nixos-config#install -- <hostname>
 # Deploy updates
 nix run github:alexandru-savinov/nixos-config#deploy -- <hostname>
 
-# Bootstrap remote system (RPi5, etc.)
+# Bootstrap remote system (Pi: see docs/rpi5-switch-cache-check.md)
 nix run github:alexandru-savinov/nixos-config#bootstrap -- <hostname>
 ```
 

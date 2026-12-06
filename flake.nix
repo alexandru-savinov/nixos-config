@@ -236,7 +236,7 @@
         # chromadb/Open-WebUI fail under QEMU - use rpi5 config for SD image builds
         #
         # After first boot with minimal SD image, rebuild natively:
-        #   sudo nixos-rebuild switch --flake github:user/nixos-config#rpi5-full
+        #   sudo nixos-rebuild switch --flake .#rpi5-full (only after the Pi cache gate: `docs/rpi5-switch-cache-check.md`)
         rpi5-full = nixos-raspberrypi.lib.nixosSystem {
           specialArgs = {
             inherit nixos-raspberrypi self claude-code claude-shared;

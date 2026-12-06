@@ -78,8 +78,9 @@ If you can't build the custom image, use the generic NixOS aarch64 image:
    mkdir -p ~/.config/nix
    echo 'experimental-features = nix-command flakes' >> ~/.config/nix/nix.conf
    
-   # Apply configuration (only after the cache gate passed)
-   nixos-rebuild switch --flake github:alexandru-savinov/nixos-config#rpi5
+   # Apply configuration from a local checkout of this repo,
+   # after the gate for target `rpi5` (docs/rpi5-switch-cache-check.md)
+   sudo nixos-rebuild switch --flake .#rpi5
    ```
 
 > ⚠️ **Note:** The generic image may have limited hardware support. The custom SD image (Option A) is strongly recommended.
@@ -139,9 +140,9 @@ Then on your development machine:
    agenix -r
    ```
 3. Commit and push
-4. On the Pi, run the cache gate in `docs/rpi5-switch-cache-check.md`, then rebuild only if it passed:
+4. On the Pi, in a local checkout at that commit, after the gate for target `rpi5` (`docs/rpi5-switch-cache-check.md`), rebuild:
    ```bash
-   nixos-rebuild switch --flake github:alexandru-savinov/nixos-config#rpi5
+   sudo nixos-rebuild switch --flake .#rpi5
    ```
 
 ## Technical Details
@@ -225,7 +226,7 @@ sudo chmod 600 /tmp/swapfile
 sudo mkswap /tmp/swapfile
 sudo swapon /tmp/swapfile
 
-# Rebuild (only after the cache gate passed)
+# Rebuild, after the gate for target `rpi5` (docs/rpi5-switch-cache-check.md)
 sudo nixos-rebuild switch --flake .#rpi5
 ```
 
@@ -306,8 +307,9 @@ curl -s http://127.0.0.1:8080/health
 tailscale status
 tailscale serve status
 
-# Rebuild (only after the cache gate passed)
-sudo nixos-rebuild switch --flake github:alexandru-savinov/nixos-config#rpi5
+# Rebuild from a local checkout, after the gate for target `rpi5`
+# (docs/rpi5-switch-cache-check.md)
+sudo nixos-rebuild switch --flake .#rpi5
 
 # Update flake inputs
 nix flake update

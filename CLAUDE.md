@@ -2,6 +2,8 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+**Pi cache gate:** every Pi build or switch line anywhere in this repo is subject to this gate; none is a standalone instruction. See `docs/rpi5-switch-cache-check.md`.
+
 ## Current Environment
 
 **You are running on rpi5** (Raspberry Pi 5, aarch64-linux). The **primary deploy target** is `rpi5-full`. The `sancta-choir` VPS is the always-on agent host (Sancta worker + herdr).
@@ -39,8 +41,8 @@ Retired 2026-08-20 (destroyed, not coming back — see `docs/retired.md`): `sanc
 ```bash
 # Cache gate: before ANY build or switch of rpi5-full, run the dry run in
 # docs/rpi5-switch-cache-check.md on the Pi and read the result. Stop on any
-# kernel, firmware or device-tree build, any warning or error, or any
-# unexpected local build.
+# kernel, firmware or device-tree build, any error, any unexpected local
+# build, or any warning not allowed by the runbook's exact warning rule.
 
 # Build and validate (only after the cache gate passed)
 nix flake check
