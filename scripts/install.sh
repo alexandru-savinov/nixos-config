@@ -79,7 +79,7 @@ case "$BRANCH" in "" | [!A-Za-z0-9]* | *..* | *[!A-Za-z0-9._/-]*) echo "invalid 
 # generation to switch from, so the guard applies only to a running NixOS.
 if [ "$HOSTNAME" = sancta-choir ] && [ -e /run/current-system ] \
     && [ ! -e /run/current-system/switch-inhibitors ]; then
-    echo "sancta-choir: the running generation has no switch-inhibitors; use a planned boot transition, not a switch"
+    echo "sancta-choir: the running generation has no switch-inhibitors; use a planned boot transition, not a switch (docs/sancta-choir-2611-boot-transition.md)"
     exit 1
 fi
 # end choir-switch-guard

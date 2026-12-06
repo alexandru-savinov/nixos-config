@@ -137,7 +137,7 @@ fi
 # The sancta-choir switch guard. The harness cannot create /run/current-system,
 # so the guard block is cut from each script by its markers, pointed at a
 # fixture directory, and run for the three cases.
-guard_msg='sancta-choir: the running generation has no switch-inhibitors; use a planned boot transition, not a switch'
+guard_msg='sancta-choir: the running generation has no switch-inhibitors; use a planned boot transition, not a switch (docs/sancta-choir-2611-boot-transition.md)'
 for script in deploy.sh install.sh bootstrap.sh; do
     block=$(sed -n '/^# begin choir-switch-guard$/,/^# end choir-switch-guard$/p' "$root/scripts/$script")
     if [ "$(printf '%s\n' "$block" | grep -c 'current-system')" -lt 2 ]; then
