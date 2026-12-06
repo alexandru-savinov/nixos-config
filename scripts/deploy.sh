@@ -56,9 +56,10 @@ fi
 # Check the raw name first: Nix percent-decodes the flake fragment.
 case "$HOSTNAME" in *[!a-z0-9-]*) echo "invalid host name"; exit 1;; esac
 case "$HOSTNAME" in rpi5|rpi5-full) echo "Pi targets are switched by hand only: docs/rpi5-switch-cache-check.md"; exit 1;; esac
-# The flake path must not carry a fragment or a percent-encoded one, and
-# must not start with "-", which nixos-rebuild would read as an option.
-case "$FLAKE_PATH" in -* | *[#%]*) echo "invalid flake path"; exit 1;; esac
+# The flake path is a path or a plain flake URL: no fragment, no query,
+# no percent-encoding, no shell syntax, and no leading "-" (nixos-rebuild
+# would read it as an option).
+case "$FLAKE_PATH" in "" | -* | *[!A-Za-z0-9._/:@+~-]*) echo "invalid flake path"; exit 1;; esac
 
 echo "╔════════════════════════════════════════════════════════════╗"
 echo "║  NixOS Configuration Deployment                             ║"
