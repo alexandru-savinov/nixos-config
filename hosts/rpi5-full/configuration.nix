@@ -8,7 +8,7 @@
 #   nix build .#images.rpi5-sd-image
 #
 # After first boot, rebuild natively with full services:
-#   sudo nixos-rebuild switch --flake github:alexandru-savinov/nixos-config#rpi5-full
+#   sudo nixos-rebuild switch --flake .#rpi5-full (only after the Pi cache gate: `docs/rpi5-switch-cache-check.md`)
 
 { config
 , pkgs
@@ -104,7 +104,7 @@ in
   # placed by hand (off-git, off-store, chmod 600):
   #   claude setup-token   # mint a long-lived token where already logged in
   #   sudo install -m600 /dev/stdin /var/lib/sancta-tick/oauth-token  # paste, Ctrl-D
-  #   sudo nixos-rebuild switch --flake .#rpi5-full
+  #   sudo nixos-rebuild switch --flake .#rpi5-full (only after the Pi cache gate: `docs/rpi5-switch-cache-check.md`)
   # See modules/services/sancta-heartbeat-tick.nix for the architecture.
   # CUTOVER 2026-07-22: Sancta migrated to sancta-choir (its soul + worker +
   # membrane now live on choir's encrypted volume). rpi5's autopilot was still

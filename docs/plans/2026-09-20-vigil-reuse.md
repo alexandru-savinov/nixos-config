@@ -47,7 +47,7 @@ are unchanged. No second incident engine, push credentials, or dashboard fork is
 introduced.
 
 Deployment requires separate approval. Update choir's reader/checker first and
-confirm `/checks/galeria`; then update rpi5's reader/checker and Gatus config.
+confirm `/checks/galeria`; then update rpi5's reader/checker and Gatus config. (only after the Pi cache gate: `docs/rpi5-switch-cache-check.md`)
 Older readers return 404 for detail routes, so do not interpret temporary new-row
 failures as production incidents. Do not deploy during a live acceptance episode.
 
