@@ -401,6 +401,9 @@
           sancta-soul-mirror-cleanup = import ./tests/sancta-soul-mirror-cleanup.nix { inherit pkgs; };
           soul-mirror-pull = import ./tests/soul-mirror-pull.nix { inherit pkgs; };
 
+          # Commit-range secret scanner: catches a value added then removed in one range.
+          gitleaks-commits = import ./tests/gitleaks-commits.nix { inherit pkgs; };
+
           # Read-only diag account dispatcher: fixed verbs, validated args, no eval.
           choir-diag = import ./tests/choir-diag.nix { inherit pkgs; };
           errorflow-alert-vm = import ./tests/errorflow-alert-vm.nix { inherit pkgs; };
