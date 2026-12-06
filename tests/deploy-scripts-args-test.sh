@@ -134,11 +134,13 @@ else
 fi
 # Without /run/current-system/switch-inhibitors (absent in the build sandbox
 # and before NixOS 26.11), deploy.sh refuses sancta-choir before any build.
-refused "deploy.sh refuses a sancta-choir switch without switch-inhibitors" \
-    'sancta-choir: the running generation has no switch-inhibitors; use a planned boot transition, not a switch' \
-    deploy.sh --yes sancta-choir .
-run install.sh sancta-choir feature/x-1.2
-if logged sudo nixos-rebuild build --flake 'github:alexandru-savinov/nixos-config/feature/x-1.2#sancta-choir' --max-jobs 1 --cores 1; then
+for script in deploy.sh install.sh bootstrap.sh; do
+    refused "$script refuses a sancta-choir switch without switch-inhibitors" \
+        'sancta-choir: the running generation has no switch-inhibitors; use a planned boot transition, not a switch' \
+        "$script" sancta-choir
+done
+run install.sh test-host feature/x-1.2
+if logged sudo nixos-rebuild build --flake 'github:alexandru-savinov/nixos-config/feature/x-1.2#test-host' --max-jobs 1 --cores 1; then
     ok "install.sh builds the GitHub ref for a plain branch"
 else
     bad "install.sh builds the GitHub ref for a plain branch (rc=$RC)"
@@ -146,8 +148,8 @@ fi
 # bootstrap.sh stops at its root check (the harness is never root). The
 # retry hint names only the validated host and branch: a trailing argument
 # never reaches it, even when echo would interpret backslashes.
-run BASHOPTS=xpg_echo bootstrap.sh sancta-choir main '\;id'
-if [ "$RC" -eq 1 ] && printf '%s\n' "$OUT" | grep -qxF -- '  re-run as root with: sancta-choir main' \
+run BASHOPTS=xpg_echo bootstrap.sh test-host main '\;id'
+if [ "$RC" -eq 1 ] && printf '%s\n' "$OUT" | grep -qxF -- '  re-run as root with: test-host main' \
     && ! printf '%s\n' "$OUT" | grep -qF -- ';id' && ! called; then
     ok "bootstrap.sh retry hint names only the validated host and branch"
 else

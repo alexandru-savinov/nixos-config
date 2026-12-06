@@ -149,7 +149,17 @@ func TestManagedNewCommandsDisabled(t *testing.T) {
 		"send-telemetry", "skill", "skills", "stack", "telemetry", "webhook"} {
 		t.Run(spelling, func(t *testing.T) {
 			_, err := validateManagedArgs([]string{spelling})
-			require.EqualError(t, err, "this gh command is disabled for the managed account")
+			// Some spellings are registered only on some platforms (`co`
+			// exists on Darwin but not on Linux). Where gh registers one, the
+			// validator must refuse it as disabled; where it does not, gh
+			// rejects it as unknown.
+			root, rootErr := newManagedRoot()
+			require.NoError(t, rootErr)
+			if cmd, _, findErr := root.Find([]string{spelling}); findErr == nil && cmd != root {
+				require.EqualError(t, err, "this gh command is disabled for the managed account")
+			} else {
+				require.ErrorContains(t, err, "unknown command")
+			}
 		})
 	}
 }
