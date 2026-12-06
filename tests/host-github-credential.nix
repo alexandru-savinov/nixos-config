@@ -132,6 +132,9 @@ let
   gitProbe = pkgs.writeShellScript "host-github-credential-git-probe" (builtins.readFile ./host-github-credential-git.sh);
   gitTests = realLauncher.managedGh.overrideAttrs (_: {
     outputs = [ "out" ];
+    # The output is a marker file, not a gh binary, so gh 2.106's
+    # versionCheckHook has nothing to run.
+    doInstallCheck = false;
     buildPhase = ''
       runHook preBuild
       cp ${if lib.versionOlder pkgs.gh.version "2.106.0" then ./host-github-credential-git_test.go else ./host-github-credential-git-2.106_test.go} internal/ghcmd/host_github_credential_git_test.go
