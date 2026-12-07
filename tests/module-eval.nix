@@ -2731,14 +2731,24 @@ let
     # when hub setup fails (26.11 split setup into its own unit).
     crowdsec-choir-hardening =
       let
-        svc = self.nixosConfigurations.sancta-choir.config.systemd.services.crowdsec;
+        services = self.nixosConfigurations.sancta-choir.config.systemd.services;
+        svc = services.crowdsec;
+        setup = services.crowdsec-setup;
+        lib = nixpkgs.lib;
+        hardened = s: (s.serviceConfig.PrivateUsers or false) == true
+          && (s.serviceConfig.ProtectKernelLogs or false) == true
+          && (s.serviceConfig.DynamicUser or false) == true;
+        # No command runs outside the sandbox: no "+" (or "!") prefixed Exec*.
+        privileged = s: lib.any
+          (v: lib.any (c: lib.hasPrefix "+" (toString c) || lib.hasPrefix "!" (toString c)) (lib.toList v))
+          (lib.attrValues (lib.filterAttrs (k: _: lib.hasPrefix "Exec" k) s.serviceConfig));
       in
-      if svc.serviceConfig.PrivateUsers == true
-        && svc.serviceConfig.ProtectKernelLogs == true
+      if hardened svc && hardened setup
+        && !(privileged setup)
         && builtins.elem "crowdsec-setup.service" (svc.requires or [ ])
         && builtins.elem "crowdsec-setup.service" (svc.after or [ ])
       then true
-      else builtins.throw "FAIL: crowdsec on sancta-choir must keep PrivateUsers, ProtectKernelLogs and Requires=crowdsec-setup";
+      else builtins.throw "FAIL: crowdsec and crowdsec-setup on sancta-choir must keep PrivateUsers, ProtectKernelLogs and DynamicUser, setup must run no privileged command, and the daemon must Require crowdsec-setup";
 
     studio-n8n-choir =
       let

@@ -168,17 +168,26 @@ in
     };
   };
 
-  # NixOS 26.11's CrowdSec unit dropped two restrictions the 25.11 unit had
-  # (PrivateUsers=true, ProtectKernelLogs=true); this host reads the SSH
-  # journal only, so both are restored. Hub setup moved to crowdsec-setup,
-  # which the daemon only Wants; Requires makes a failed setup stop the
-  # daemon, so the failure shows on the monitored unit.
+  # NixOS 26.11's CrowdSec units dropped restrictions the 25.11 unit had
+  # (PrivateUsers=true; ProtectKernelLogs=true on the daemon); this host reads
+  # the SSH journal only, so both units get them back. Hub setup moved to
+  # crowdsec-setup, which the daemon only Wants; Requires makes a failed setup
+  # stop the daemon, so the failure shows on the monitored unit.
   systemd.services.crowdsec = {
     requires = [ "crowdsec-setup.service" ];
     serviceConfig = {
       PrivateUsers = lib.mkForce true;
       ProtectKernelLogs = lib.mkForce true;
     };
+  };
+  # The module's setup unit runs `+chown -R crowdsec:crowdsec <plugin_dir>`
+  # as root outside the sandbox, on a directory the crowdsec account can
+  # write. This host configures no notification plugins, so the plugin
+  # copies stay root-owned and the privileged step is removed.
+  systemd.services.crowdsec-setup.serviceConfig = {
+    ExecStartPre = lib.mkForce [ ];
+    PrivateUsers = lib.mkForce true;
+    ProtectKernelLogs = lib.mkForce true;
   };
 
   assertions = [

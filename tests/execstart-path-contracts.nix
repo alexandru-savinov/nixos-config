@@ -413,9 +413,6 @@
   #     FILE paths agetty reads, not commands looked up on $PATH.
   #   logrotate / logrotate-checkconf — nixpkgs' logrotate module; the only
   #     off-store token is `/etc/logrotate.conf`, a CONFIG FILE argument.
-  #   crowdsec-setup — nixpkgs' rewritten crowdsec module; ExecStartPre is
-  #     `+<store>/chown -R crowdsec:crowdsec /etc/crowdsec/plugins`, a DATA
-  #     DIRECTORY argument; ExecStart is a /nix/store script.
   # Excluding these BY NAME, each with its own reason above, is the honest
   # choice — excluding by a shared pattern (e.g. "not sancta-*") would also
   # silently hide a real future sancta-owned unit that happened to match.
@@ -430,18 +427,21 @@
     "home-assistant"
   ];
 
-  # Narrower than vendorExceptions: these units are excluded only while
-  # every Exec* program is a /nix/store path and every off-store token is one
-  # of the listed file operands. Any other off-store token (a new executable,
-  # another path) puts the unit back in scope, where it is UNDECLARED.
+  # Narrower than vendorExceptions, keyed by host and scope: a unit is
+  # excluded only while every in-scope Exec* line uses the listed directive,
+  # runs the listed package's program from /nix/store (matched by store
+  # name), and has off-store tokens only at the listed token positions with
+  # exactly the listed values. Anything else (another executable, another
+  # position, directive or path) puts the unit back in scope as UNDECLARED.
   vendorOperands = {
-    "getty@" = [ "/etc/issue:/etc/issue.d:/run/issue:/run/issue.d" ];
-    "serial-getty@" = [ "/etc/issue:/etc/issue.d:/run/issue:/run/issue.d" ];
-    "container-getty@" = [ "/etc/issue:/etc/issue.d:/run/issue:/run/issue.d" ];
-    "console-getty" = [ "/etc/issue:/etc/issue.d:/run/issue:/run/issue.d" ];
-    "logrotate" = [ "/etc/logrotate.conf" ];
-    "logrotate-checkconf" = [ "/etc/logrotate.conf" ];
-    "crowdsec-setup" = [ "/etc/crowdsec/plugins" ];
+    sancta-choir.system = {
+      "getty@" = { directive = "ExecStart"; pname = "util-linux"; operands = { "4" = "/etc/issue:/etc/issue.d:/run/issue:/run/issue.d"; }; };
+      "serial-getty@" = { directive = "ExecStart"; pname = "util-linux"; operands = { "4" = "/etc/issue:/etc/issue.d:/run/issue:/run/issue.d"; }; };
+      "container-getty@" = { directive = "ExecStart"; pname = "util-linux"; operands = { "4" = "/etc/issue:/etc/issue.d:/run/issue:/run/issue.d"; }; };
+      "console-getty" = { directive = "ExecStart"; pname = "util-linux"; operands = { "4" = "/etc/issue:/etc/issue.d:/run/issue:/run/issue.d"; }; };
+      "logrotate" = { directive = "ExecStart"; pname = "logrotate"; operands = { "1" = "/etc/logrotate.conf"; }; };
+      "logrotate-checkconf" = { directive = "ExecStart"; pname = "logrotate"; operands = { "2" = "/etc/logrotate.conf"; }; };
+    };
   };
 
   # Maintainer-curated map: nixpkgs package `pname` (verified empirically —

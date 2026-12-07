@@ -134,9 +134,13 @@ else
 fi
 # Without /run/current-system/switch-inhibitors (absent in the build sandbox
 # and before NixOS 26.11), deploy.sh refuses sancta-choir before any build.
-# The sancta-choir switch guard. The harness cannot create /run/current-system,
-# so the guard block is cut from each script by its markers, pointed at a
-# fixture directory, and run for the three cases.
+# The sancta-choir switch guard's LOGIC. The harness cannot create
+# /run/current-system, so the guard block is cut from each script by its
+# markers, pointed at a fixture directory, and run for the three cases under
+# env -i. This does not cover the scripts' real startup path: bash reads
+# BASH_ENV and imported functions before the guard runs, so a caller who
+# controls the environment can alter it (accepted residual,
+# docs/sancta-choir-2611-boot-transition.md).
 guard_msg='sancta-choir: the running generation has no switch-inhibitors; use a planned boot transition, not a switch (docs/sancta-choir-2611-boot-transition.md)'
 for script in deploy.sh install.sh bootstrap.sh; do
     block=$(sed -n '/^# begin choir-switch-guard$/,/^# end choir-switch-guard$/p' "$root/scripts/$script")

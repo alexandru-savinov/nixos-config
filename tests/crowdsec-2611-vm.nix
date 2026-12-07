@@ -132,6 +132,22 @@ pkgs.testers.runNixOSTest {
           choir.succeed("cmp ${legacyState}/local_api_credentials.yaml ${credentials}")
           choir.succeed("${cscli} lapi status")
 
+      with subtest("hub setup ran sandboxed, with no privileged step, and left the plugins root-owned"):
+          setup = choir.succeed(
+              "systemctl show crowdsec-setup.service -p Result -p ExecMainStatus -p PrivateUsers -p ExecStartPre"
+          )
+          print(setup)
+          assert "Result=success" in setup, setup
+          assert "ExecMainStatus=0" in setup, setup
+          assert "PrivateUsers=yes" in setup, setup
+          assert "chown" not in setup, setup
+          owners = choir.succeed(
+              "find ${cfg.settings.config.config_paths.plugin_dir} -mindepth 1 -printf '%u:%g %p\\n'"
+          )
+          print(owners)
+          assert owners.strip(), "no plugin files"
+          assert all(line.startswith("root:root ") for line in owners.strip().splitlines()), owners
+
           choir.succeed("systemctl restart crowdsec.service", timeout=120)
           choir.wait_for_unit("crowdsec.service")
           assert database_id() == copied_database

@@ -11,29 +11,63 @@ Requirements:
 
 ## Keep 25.11 as the default and boot 26.11 once
 
-GRUB on sancta-choir supports a one-shot entry: `grub.cfg` uses `load_env` and `next_entry`, and `grub-reboot` is installed. NixOS writes entry 0 ("NixOS") as the system profile's current generation, so the profile stays on 25.11 while 26.11 gets its own entry:
+GRUB on sancta-choir supports a one-shot entry: `grub.cfg` uses `load_env` and `next_entry`, and `grub-reboot` is installed. NixOS writes entry 0 ("NixOS") as the system profile's current generation, so the profile stays on 25.11 while 26.11 gets its own entry. Every command below stops on failure; any abort here leaves 25.11 untouched.
 
 ```bash
+set -euo pipefail
 # On sancta-choir, in a clean checkout at the reviewed merge commit:
 nixos-rebuild build --flake .#sancta-choir --max-jobs 1 --cores 1
 NEW=$(readlink -f result)
-CUR=$(readlink /nix/var/nix/profiles/system)          # system-<N>-link, 25.11
-nix-env -p /nix/var/nix/profiles/system --set "$NEW"   # adds generation N+1
-nix-env -p /nix/var/nix/profiles/system --switch-generation "${CUR//[!0-9]/}"
+CUR=$(readlink -f /run/current-system)                 # the running 25.11
+CURLINK=$(readlink /nix/var/nix/profiles/system)       # system-<N>-link
+nix-env -p /nix/var/nix/profiles/system --set "$NEW"   # prints nothing
+# The new generation is the single system-*-link that resolves to $NEW.
+links=()
+for l in /nix/var/nix/profiles/system-*-link; do
+  [ "$(readlink -f "$l")" = "$NEW" ] && links+=("$l")
+done
+[ "${#links[@]}" -eq 1 ] || { echo "abort: ${#links[@]} links resolve to NEW"; exit 1; }
+NEWGEN=$(basename "${links[0]}" -link); NEWGEN=${NEWGEN#system-}
+# Point the profile back at the running 25.11 and rewrite the menu from it.
+nix-env -p /nix/var/nix/profiles/system --switch-generation "${CURLINK//[!0-9]/}"
+[ "$(readlink -f /nix/var/nix/profiles/system)" = "$CUR" ] || { echo "abort: profile is not 25.11"; exit 1; }
 /nix/var/nix/profiles/system/bin/switch-to-configuration boot   # entry 0 = 25.11
-grep -n '^menuentry\|Configuration' /boot/grub/grub.cfg          # find N+1's title
-grub-reboot "NixOS - All configurations>Configuration <N+1 title>"
-grub-editenv /boot/grub/grubenv list                             # shows next_entry
+# Take the 26.11 entry's title verbatim from grub.cfg (exactly one match).
+mapfile -t titles < <(sed -n "s/^ *menuentry \"\(NixOS - Configuration $NEWGEN (.*)\)\" .*/\1/p" /boot/grub/grub.cfg)
+[ "${#titles[@]}" -eq 1 ] || { echo "abort: ${#titles[@]} menu entries for generation $NEWGEN"; exit 1; }
+grub-reboot "NixOS - All configurations>${titles[0]}"
 ```
 
-Then reboot. If 26.11 does not come up, the next boot returns to entry 0 (25.11) by itself; from the console, pick entry 0.
+Then reboot. If 26.11 does not come up, the next boot returns to entry 0 (25.11) by itself; from the console, pick entry 0. Keep `$NEW` and `$NEWGEN` written down for promotion.
 
 ## Before the reboot
 
 - Save `ip addr`, `ip route`, `ip -6 route`, `/etc/resolv.conf` and `systemctl --failed` to a file.
 - Run `"$NEW"/bin/switch-to-configuration dry-activate` and keep the unit list. `sancta-soul-open` and `sancta-soul-mount` must not be in it.
 - Prove a console login.
-- Keep a copy of `/var/lib/crowdsec` (`tar` with permissions; record its sha256).
+- Take a consistent CrowdSec backup into a root-only directory, with CrowdSec stopped:
+
+  ```bash
+  umask 077
+  B=/root/crowdsec-pre-2611; install -d -m 0700 "$B"
+  systemctl stop crowdsec.service
+  sqlite3 /var/lib/crowdsec/state/crowdsec.db ".backup '$B/crowdsec.db'"
+  install -m 0600 /var/lib/crowdsec/state/local_api_credentials.yaml "$B/"
+  systemctl start crowdsec.service
+  sqlite3 "$B/crowdsec.db" "PRAGMA integrity_check;"   # must print: ok
+  sha256sum "$B"/* > "$B/SHA256SUMS"
+  ```
+
+  Restore (only on the 25.11 generation, if CrowdSec state is unusable after an abort):
+
+  ```bash
+  systemctl stop crowdsec.service
+  sha256sum -c /root/crowdsec-pre-2611/SHA256SUMS
+  rm -f /var/lib/crowdsec/state/crowdsec.db-wal /var/lib/crowdsec/state/crowdsec.db-shm
+  install -m 0600 -o crowdsec -g crowdsec /root/crowdsec-pre-2611/crowdsec.db /var/lib/crowdsec/state/crowdsec.db
+  install -m 0600 -o crowdsec -g crowdsec /root/crowdsec-pre-2611/local_api_credentials.yaml /var/lib/crowdsec/state/
+  systemctl start crowdsec.service
+  ```
 
 ## After booting 26.11
 
@@ -48,14 +82,16 @@ All of these must hold:
 - CrowdSec and the SOC alarms run;
 - `mountpoint /var/lib/sancta/.claude` holds.
 
-**Promote** only then:
+**Promote** only then, and only if the booted system is the reviewed build:
 
 ```bash
-nix-env -p /nix/var/nix/profiles/system --switch-generation <N+1>
+[ "$(readlink -f /run/booted-system)" = "$NEW" ] || { echo "abort: booted system is not NEW"; exit 1; }
+nix-env -p /nix/var/nix/profiles/system --switch-generation "$NEWGEN"
 /nix/var/nix/profiles/system/bin/switch-to-configuration boot   # entry 0 = 26.11
 ```
 
-**Abort** on any route or DNS difference or a new failed unit: reboot into 25.11 from the console, with no live repair. If CrowdSec state is unusable after returning to 25.11:
-1. stop crowdsec;
-2. restore the copy;
-3. start it again.
+**Abort** on any route or DNS difference or a new failed unit: reboot into 25.11 from the console, with no live repair. If CrowdSec state is unusable after returning to 25.11, use the restore commands above.
+
+## Residual
+
+The scripts' switch guard runs after bash has processed the caller's startup environment (`BASH_ENV`, imported functions). A caller who controls that environment can bypass the guard. It protects against mistakes, not against the operator; this runbook is the control.
