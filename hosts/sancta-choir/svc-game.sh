@@ -150,9 +150,11 @@ if [ "$mode" = verify ]; then
   # Parseable but ambiguous output is a mismatch: jq would read only part of it.
   [ "$values" = 1 ] || fail "Serve status holds more than one JSON value"
   jq -n --stream "$no_repeated_keys" <<< "$status" >/dev/null 2>&1 || fail "Serve status repeats a JSON key"
-  if ! mapping=$(jq -c --arg svc "$SVC" '.Services[$svc]' <<< "$status" 2>/dev/null); then
-    status_unavailable
-  fi
+  mapping=$(jq -c --arg svc "$SVC" '
+    if type == "null" then null
+    elif type == "object" and (.Services | type == "object" or type == "null") then .Services[$svc]
+    else error("unexpected Serve status shape") end' <<< "$status" 2>/dev/null) \
+    || fail "Serve status is not a Serve config"
   reset_status=0
   rm -f -- "$miss_file" || reset_status=$?
   if [ "$mapping" != null ]; then

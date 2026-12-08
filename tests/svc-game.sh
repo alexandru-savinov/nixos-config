@@ -179,6 +179,24 @@ reject "duplicate service key" '{"Services":{"svc:game":{"TCP":{"443":{"HTTP":tr
 reject "duplicate Services key" '{"Services":{"svc:game":{"Tun":true}},"Services":{"svc:game":'"$svc_ok"'}}'
 reject "two JSON values" "$game_status"$'\n''{}'
 reject "two JSON values, the pinned mapping last" 'null'$'\n'"$game_status"
+reject "repeated key with a sibling between" '{"Services":{"svc:game":{"TCP":{"443":{"HTTP":true}},"Web":{"game.example.ts.net:443":{"Handlers":{"/":{"Path":'"$file_json"'}}}},"TCP":{"443":{"HTTPS":true}}}}}'
+reject "repeated scalar key" '{"Services":{"svc:game":{"TCP":{"443":{"HTTPS":true}},"Web":{"game.example.ts.net:443":{"Handlers":{"/":{"Path":"/bad","Path":'"$file_json"'}}}}}}}'
+reject "repeated key after an empty object" '{"Services":{"svc:game":{"TCP":{"443":{},"443":{"HTTPS":true}},"Web":{"game.example.ts.net:443":{"Handlers":{"/":{"Path":'"$file_json"'}}}}}}}'
+reject "repeated key spelled with an escape" '{"Services":{"svc:game":{"TCP":{"443":{"HTTPS":true}},"Web":{"game.example.ts.net:443":{"Handlers":{"\u002f":{"Text":"x"},"/":{"Path":'"$file_json"'}}}}}}}'
+reject "HTTPS false" "$(mutated 'g.TCP["443"].HTTPS = false')"
+reject "Path missing" "$(mutated 'h |= del(.Path)')"
+reject "Proxy null" "$(mutated 'h.Proxy = null')"
+reject "Tun null" "$(mutated 'g.Tun = null')"
+reject "AcceptAppCaps object" "$(mutated 'h.AcceptAppCaps = {}')"
+reject "ProxyProtocol string" "$(mutated 'g.TCP["443"].ProxyProtocol = "0"')"
+reject "Serve status is an array" '[]'
+reject "Services is an array" '{"Services":[]}'
+for bad_json in '{broken' "$game_status garbage"; do
+  FAKE_SERVE_STATUS_JSON=$bad_json run verify
+  [ $rc -eq 0 ] && [ -z "$log" ] && [[ "$out" == *"Serve status unavailable"* ]] && ok \
+    || bad "verify treats unparseable status as unavailable: rc=$rc log=$log out=$out err=$err"
+done
+accept "arrays and empty containers elsewhere" "$(mutated '.Services["svc:other"] = {Web: {"x.example.ts.net:443": {Handlers: {"/": {AcceptAppCaps: ["a", "b"]}, "/e": {}}}}, Tun: false} | .Foreground = {"a": {TCP: {}}, "b": {TCP: {}}}')"
 accept "real 1.90.9 serve status" "$(jq -c --arg f "$T/game/$SHA.html" '.Services["svc:game"].Web[].Handlers["/"].Path = $f' "$FIXTURE")"
 accept "reordered fields" "$(mutated 'g = {Web: g.Web, TCP: g.TCP}')"
 accept "documented zero-valued fields" "$(mutated 'g.Tun = false | g.TCP["443"] += {HTTP: false, TCPForward: "", TerminateTLS: "", ProxyProtocol: 0}
