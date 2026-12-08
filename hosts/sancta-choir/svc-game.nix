@@ -20,8 +20,17 @@
 # Bytes changed after a check are served until the next check (root-only path).
 # A mapping left by an unclean shutdown can be reachable briefly at boot before the boot clear.
 # Serve writers on this host share one config ETag, so a concurrent write elsewhere can fail once (game writes retry 3x).
-# After a rollback, the deploy handoff checks that
-# `tailscale serve status --json | jq '.Services["svc:game"]'` returns null.
+# A manual hold does not survive a restart. `serve clear` or `serve drain`
+# by hand lasts only until the boot unit runs again, because that run
+# republishes and re-advertises the service. The unit runs again on every
+# reboot, on a switch that changes the pin or this script, and on any
+# rollback (including the dead-man's), since an older generation has
+# different unit files. The deploy proof records the state before
+# the switch and re-applies a hold afterwards. That state is the
+# `Services["svc:game"]` entry of `tailscale serve status --json`, and
+# whether the service is in `AdvertiseServices` of `tailscale debug prefs`
+# (drain removes it from there and keeps the mapping). For a lasting hold,
+# set `sancta.svcGame.enable = false`.
 # After 5 failed boot runs in an hour the unit stays failed (the alert has fired)
 # until someone restarts it.
 # The host must be approved for the service by hand in the admin console; the
