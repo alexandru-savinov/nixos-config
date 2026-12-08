@@ -4,6 +4,7 @@
 set -u
 unset SERVICE_RESULT VERIFY_STATUS_FAILURE_THRESHOLD
 SCRIPT=$1
+FIXTURE=$2 # tests/fixtures/svc-game-serve-status-1.90.9.json (sanitized `tailscale serve status --json`)
 T=$(mktemp -d); trap 'chmod -R u+w "$T"; find "$T" -xdev -delete' EXIT
 pass=0; failn=0
 ok() { pass=$((pass+1)); }
@@ -129,6 +130,61 @@ FAKE_SERVE_STATUS_JSON=$(jq -c '.Services["svc:game"].Web["game.example.ts.net:4
 
 FAKE_SERVE_STATUS_JSON=$(jq -c '.Services["svc:other"] = {Tun: true}' <<< "$game_status") run verify
 [ $rc -eq 0 ] && [ -z "$log" ] && [[ "$out" == *"verify ok"* ]] && ok || bad "verify ignores other services: rc=$rc log=$log err=$err"
+
+# Exact allow-list (Tailscale ipn ServeConfig structs, 1.90.9 and 1.104.x): map key sets are exact,
+# and only documented struct fields at their zero value may appear beside the expected ones.
+G='def g: .Services["svc:game"]; def h: g.Web["game.example.ts.net:443"].Handlers["/"];'
+mutated() { jq -c "$G $1" <<< "$game_status"; }
+reject() { # reject <name> <serve status json>
+  FAKE_SERVE_STATUS_JSON=$2 run verify
+  [ $rc -eq 1 ] && [ "$log" = "$CLR" ] && ok || bad "verify must clear, $1: rc=$rc log=$log err=$err"
+}
+accept() { # accept <name> <serve status json>
+  FAKE_SERVE_STATUS_JSON=$2 run verify
+  [ $rc -eq 0 ] && [ -z "$log" ] && [[ "$out" == *"verify ok"* ]] && ok || bad "verify must accept, $1: rc=$rc log=$log err=$err"
+}
+reject "extra empty TCP port" "$(mutated 'g.TCP["8443"] = {}')"
+reject "extra null TCP port" "$(mutated 'g.TCP["8443"] = null')"
+reject "extra empty handler" "$(mutated 'g.Web[].Handlers["/extra"] = {}')"
+reject "extra handler with the pinned file" "$(mutated 'g.Web[].Handlers["/extra"] = {Path: "'"$T/game/$SHA.html"'"}')"
+reject "extra empty Web host" "$(mutated 'g.Web["other.example.ts.net:443"] = {}')"
+reject "handler with Proxy" "$(mutated 'h.Proxy = "http://127.0.0.1:8080"')"
+reject "handler with Text" "$(mutated 'h.Text = "hello"')"
+reject "handler with Redirect" "$(mutated 'h.Redirect = "https://example.com/"')"
+reject "handler with AcceptAppCaps" "$(mutated 'h.AcceptAppCaps = ["example.com/cap/x"]')"
+reject "handler with an unknown empty field" "$(mutated 'h.Extra = ""')"
+reject "handler Proxy false" "$(mutated 'h.Proxy = false')"
+reject "handler Path not a string" "$(mutated 'h.Path = ["'"$T/game/$SHA.html"'"]')"
+reject "null handler" "$(mutated 'g.Web[].Handlers["/"] = null')"
+reject "null Handlers" "$(mutated 'g.Web[].Handlers = null')"
+reject "Handlers array" "$(mutated 'g.Web[].Handlers = []')"
+reject "TCP array" "$(mutated 'g.TCP = []')"
+reject "TCP missing" "$(mutated 'g |= del(.TCP)')"
+reject "HTTPS 1" "$(mutated 'g.TCP["443"].HTTPS = 1')"
+reject "HTTP beside HTTPS" "$(mutated 'g.TCP["443"].HTTP = true')"
+reject "TCPForward set" "$(mutated 'g.TCP["443"].TCPForward = "127.0.0.1:80"')"
+reject "TerminateTLS set" "$(mutated 'g.TCP["443"].TerminateTLS = "game.example.ts.net"')"
+reject "ProxyProtocol 1" "$(mutated 'g.TCP["443"].ProxyProtocol = 1')"
+reject "ProxyProtocol false" "$(mutated 'g.TCP["443"].ProxyProtocol = false')"
+reject "Tun 0" "$(mutated 'g.Tun = 0')"
+reject "Tun empty string" "$(mutated 'g.Tun = ""')"
+reject "AllowFunnel inside the service" "$(mutated 'g.AllowFunnel = {}')"
+reject "Funnel inside the service" "$(mutated 'g.Funnel = true')"
+# jq keeps the last of two equal keys, so these would pass a parse-then-compare check.
+file_json=$(jq -cn --arg f "$T/game/$SHA.html" '$f')
+svc_ok='{"TCP":{"443":{"HTTPS":true}},"Web":{"game.example.ts.net:443":{"Handlers":{"/":{"Path":'"$file_json"'}}}}}'
+reject "duplicate handler key" '{"Services":{"svc:game":{"TCP":{"443":{"HTTPS":true}},"Web":{"game.example.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:8080"},"/":{"Path":'"$file_json"'}}}}}}}'
+reject "duplicate TCP port key" '{"Services":{"svc:game":{"TCP":{"443":{"HTTP":true},"443":{"HTTPS":true}},"Web":{"game.example.ts.net:443":{"Handlers":{"/":{"Path":'"$file_json"'}}}}}}}'
+reject "duplicate service key" '{"Services":{"svc:game":{"TCP":{"443":{"HTTP":true}}},"svc:game":'"$svc_ok"'}}'
+reject "duplicate Services key" '{"Services":{"svc:game":{"Tun":true}},"Services":{"svc:game":'"$svc_ok"'}}'
+reject "two JSON values" "$game_status"$'\n''{}'
+reject "two JSON values, the pinned mapping last" 'null'$'\n'"$game_status"
+accept "real 1.90.9 serve status" "$(jq -c --arg f "$T/game/$SHA.html" '.Services["svc:game"].Web[].Handlers["/"].Path = $f' "$FIXTURE")"
+accept "reordered fields" "$(mutated 'g = {Web: g.Web, TCP: g.TCP}')"
+accept "documented zero-valued fields" "$(mutated 'g.Tun = false | g.TCP["443"] += {HTTP: false, TCPForward: "", TerminateTLS: "", ProxyProtocol: 0}
+  | h += {Proxy: "", Text: "", Redirect: "", AcceptAppCaps: []}')"
+accept "null AcceptAppCaps" "$(mutated 'h.AcceptAppCaps = null')"
+accept "equal keys in different objects" "$(mutated '.Services["svc:other"] = {Web: {"game.example.ts.net:443": {Handlers: {"/": {Text: "x"}}}}}')"
 
 for miss in 1 2; do
   FAKE_SERVE_STATUS_FAIL=1 run verify

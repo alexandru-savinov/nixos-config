@@ -59,6 +59,44 @@ fail() {
   if clear_svc; then echo "svc-game: $1; $SVC cleared" >&2; else echo "svc-game: $1" >&2; fi
   exit 1
 }
+# jq keeps only the last of two equal object keys, so a repeated key could hide a second mapping.
+# This walks the token stream instead (jq --stream -n) and fails on any key seen twice in one object.
+no_repeated_keys='
+  reduce inputs as $e ({seen: {}, open: {}};
+    ($e[0]) as $p
+    | if ($e | length) == 2 then
+        reduce range(0; $p | length) as $i (.;
+          ($p[:$i] | tojson) as $c | $p[$i] as $k
+          | if .open[$c] == [$k] then .
+            elif (.seen[$c] // {}) | has($k | tostring) then error("repeated key")
+            else .seen[$c] += {($k | tostring): true}
+              | .open[$c] = (if $i < ($p | length) - 1 then [$k] else null end)
+            end)
+      else
+        ($p[:-1] | tojson) as $c
+        | del(.seen[$c]) | del(.open[$c])
+        | if ($p | length) > 1 then .open[$p[:-2] | tojson] = null else . end
+      end)
+  | empty'
+# The service mapping must be exactly one HTTPS file mapping on 443. Map key sets (TCP ports, Web hosts,
+# handler mount points) are exact. Besides the expected fields, a struct may carry only its documented
+# fields (Tailscale ipn ServiceConfig, TCPPortHandler, WebServerConfig, HTTPHandler; 1.90.9 to 1.104.x)
+# at their zero value. Equality in jq is type-strict, and no // default is used (it would treat false as absent).
+pinned_mapping='
+  def fields($required; $optional):
+    type == "object" and ($required - keys) == [] and (keys - $required - $optional) == [];
+  def zero($k; $v): (has($k) | not) or .[$k] == $v;
+  fields(["TCP", "Web"]; ["Tun"]) and zero("Tun"; false)
+  and (.TCP | type == "object" and keys == ["443"])
+  and (.TCP["443"] | fields(["HTTPS"]; ["HTTP", "TCPForward", "TerminateTLS", "ProxyProtocol"])
+    and .HTTPS == true and zero("HTTP"; false) and zero("TCPForward"; "")
+    and zero("TerminateTLS"; "") and zero("ProxyProtocol"; 0))
+  and (.Web | type == "object" and length == 1 and (keys[0] | endswith(":443")))
+  and (.Web[] | fields(["Handlers"]; [])
+    and (.Handlers | type == "object" and keys == ["/"])
+    and (.Handlers["/"] | fields(["Path"]; ["Proxy", "Text", "Redirect", "AcceptAppCaps"])
+      and .Path == $file and zero("Proxy"; "") and zero("Text"; "") and zero("Redirect"; "")
+      and (zero("AcceptAppCaps"; []) or .AcceptAppCaps == null)))'
 status_unavailable() {
   local misses=0 threshold=${VERIFY_STATUS_FAILURE_THRESHOLD:-3}
   if [ -e "$miss_file" ]; then
@@ -104,21 +142,22 @@ got=$(sha256sum -- "$f" | cut -d' ' -f1) || fail "cannot hash file"
 [ "$got" = "$SHA" ] || fail "sha256 differs from the pin"
 if [ "$mode" = verify ]; then
   miss_file=${RUNTIME_DIRECTORY:?}/serve-status-misses
+  # No output, output that is not JSON, or a failed CLI call counts as unavailable.
   if ! status=$(tailscale_cli "$ts_timeout" serve status --json 2>/dev/null) \
-    || ! mapping=$(jq -cs --arg svc "$SVC" '
-      if length == 1 then .[0].Services[$svc] else error("expected one Serve status value") end
-      ' <<< "$status" 2>/dev/null); then
+    || ! values=$(jq -n '[inputs] | length' <<< "$status" 2>/dev/null) || [ "$values" = 0 ]; then
+    status_unavailable
+  fi
+  # Parseable but ambiguous output is a mismatch: jq would read only part of it.
+  [ "$values" = 1 ] || fail "Serve status holds more than one JSON value"
+  jq -n --stream "$no_repeated_keys" <<< "$status" >/dev/null 2>&1 || fail "Serve status repeats a JSON key"
+  if ! mapping=$(jq -c --arg svc "$SVC" '.Services[$svc]' <<< "$status" 2>/dev/null); then
     status_unavailable
   fi
   reset_status=0
   rm -f -- "$miss_file" || reset_status=$?
   if [ "$mapping" != null ]; then
-    # Match the full HTTPS file mapping using its current Web key before checking the hostname.
-    jq -e --arg file "$f" '
-      (.Web | keys_unsorted[0]) as $hostport
-      | ($hostport | endswith(":443"))
-        and . == {TCP: {"443": {HTTPS: true}}, Web: {($hostport): {Handlers: {"/": {Path: $file}}}}}
-      ' <<< "$mapping" >/dev/null 2>&1 || fail "Serve mapping does not match the pinned file"
+    jq -e --arg file "$f" "$pinned_mapping" <<< "$mapping" >/dev/null 2>&1 \
+      || fail "Serve mapping does not match the pinned file"
     # Tailscale 1.90.9 derives the service's host from its name and CurrentTailnet.MagicDNSSuffix.
     if ! suffix=$(tailscale_cli "$ts_timeout" status --json --peers=false 2>/dev/null \
       | jq -er '.CurrentTailnet.MagicDNSSuffix | select(type == "string" and length > 0)' 2>/dev/null); then
