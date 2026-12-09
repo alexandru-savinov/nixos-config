@@ -627,7 +627,8 @@ in
   # used by the turn-on automation (samsungtv's implicit WoL is deprecated).
   #
   # A component toggle here is a CACHE HIT, NOT a rebuild: on nixpkgs 25.11
-  # extraComponents only feeds the systemd PYTHONPATH; the home-assistant drv is
+  # extraComponents only feeds the systemd PYTHONPATH (and, for a serial component
+  # such as zha, the unit's DeviceAllow and dialout group); the home-assistant drv is
   # unchanged and the deps (samsungtvws/wakeonlan/getmac/async-upnp-client) are
   # pure-python, already in the store. (A real HA rebuild — version bump or a
   # propagatedBuildInputs overlay — is the only OOM hazard, not this.) Note:
@@ -660,6 +661,11 @@ in
     # LAN (hardware power/source/EQ still require SmartThings). Auto-discovers via
     # zeroconf (default_config) — no credentials needed.
     "cast"
+    # Zigbee through a USB radio (SkyConnect). zha is a serial component, so the HA
+    # module grants the unit tty DeviceAllow and the dialout group. sky_connect adds
+    # the radio's hardware/firmware integration.
+    "zha"
+    "homeassistant_sky_connect"
   ];
 
   # al-one/hass-xiaomi-miot ("Xiaomi Miot Auto") for the Xiaomi humidifier (and
