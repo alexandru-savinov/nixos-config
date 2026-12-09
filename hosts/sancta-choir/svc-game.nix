@@ -20,8 +20,26 @@
 # Bytes changed after a check are served until the next check (root-only path).
 # A mapping left by an unclean shutdown can be reachable briefly at boot before the boot clear.
 # Serve writers on this host share one config ETag, so a concurrent write elsewhere can fail once (game writes retry 3x).
-# After a rollback, the deploy handoff checks that
-# `tailscale serve status --json | jq '.Services["svc:game"]'` returns null.
+# A manual hold does not survive a restart. `serve clear` or `serve drain`
+# by hand lasts only until the boot unit runs again, because that run
+# republishes and re-advertises the service. The unit runs again on every
+# reboot, and on any switch or rollback (the dead-man's included) whose
+# rendered svc-game.service differs from the running one: a new pin or
+# svc-game.sh, but also new tailscale, bash, jq, coreutils or util-linux
+# store paths, or other module options. A switch or rollback that leaves
+# that unit file unchanged does not re-run it (RemainAfterExit). The
+# deploy proof records the state before a switch and re-applies a hold
+# afterwards, so the service is reachable between the restart and the
+# re-apply. No proof runs after a reboot or a dead-man's rollback, so
+# nothing re-applies a hold then. That state is the `Services["svc:game"]`
+# entry of `tailscale serve status --json`, and whether the service is in
+# `AdvertiseServices` of `tailscale debug prefs` (drain removes it from
+# there and keeps the mapping). For a lasting hold, set
+# `sancta.svcGame.enable = false`. Disabling it, or rolling back to a
+# generation without svc-game, stops the unit, and ExecStop clears the
+# service; no verify timer remains. If the unit was already inactive or
+# the clear failed, the mapping stays, so the deploy handoff then checks
+# that `tailscale serve status --json | jq '.Services["svc:game"]'` is null.
 # After 5 failed boot runs in an hour the unit stays failed (the alert has fired)
 # until someone restarts it.
 # The host must be approved for the service by hand in the admin console; the
