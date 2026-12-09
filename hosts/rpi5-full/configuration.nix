@@ -660,6 +660,10 @@ in
     # LAN (hardware power/source/EQ still require SmartThings). Auto-discovers via
     # zeroconf (default_config) — no credentials needed.
     "cast"
+    # Zigbee through a USB radio (SkyConnect). Listing these lets the HA module
+    # grant the unit serial device access (DeviceAllow + dialout).
+    "zha"
+    "homeassistant_sky_connect"
   ];
 
   # al-one/hass-xiaomi-miot ("Xiaomi Miot Auto") for the Xiaomi humidifier (and
