@@ -692,6 +692,95 @@ in
         }
       ];
     }
+    # Zigbee button (LUMI lumi.sensor_switch, paired via ZHA) for the Coridor vacuum.
+    # Bound to this button's IEEE and one explicit ZHA command per trigger; never
+    # "release" or attribute_updated. Fixed actions only: no event data reaches a
+    # service call. Short press starts the Coridor routine only when the vacuum is
+    # docked and outside quiet hours; long press sends it home. mode single plus the
+    # final 5 s delay drops repeat presses.
+    {
+      id = "zigbee_button_coridor";
+      alias = "Zigbee button - Coridor vacuum";
+      mode = "single";
+      max_exceeded = "silent";
+      trigger = [
+        {
+          platform = "event";
+          id = "short";
+          event_type = "zha_event";
+          # A nested dict here makes HA match with a voluptuous schema (extra keys
+          # allowed), so args.click_type must equal "single".
+          event_data = {
+            device_ieee = "00:15:8d:00:03:95:59:90";
+            command = "click";
+            args.click_type = "single";
+          };
+        }
+        {
+          platform = "event";
+          id = "long";
+          event_type = "zha_event";
+          event_data = {
+            device_ieee = "00:15:8d:00:03:95:59:90";
+            command = "hold";
+          };
+        }
+      ];
+      action = [
+        {
+          choose = [
+            {
+              conditions = [
+                {
+                  condition = "trigger";
+                  id = "short";
+                }
+                {
+                  condition = "state";
+                  entity_id = "vacuum.saros_10";
+                  state = "docked";
+                }
+                {
+                  condition = "time";
+                  after = "08:00:00";
+                  before = "22:00:00";
+                }
+              ];
+              sequence = [
+                {
+                  service = "button.press";
+                  target.entity_id = "button.saros_10_coridor_vacuum";
+                }
+              ];
+            }
+            {
+              conditions = [
+                {
+                  condition = "trigger";
+                  id = "long";
+                }
+                {
+                  condition = "state";
+                  entity_id = "vacuum.saros_10";
+                  state = [
+                    "cleaning"
+                    "paused"
+                    "returning"
+                  ];
+                }
+              ];
+              sequence = [
+                {
+                  service = "vacuum.return_to_base";
+                  target.entity_id = "vacuum.saros_10";
+                }
+              ];
+            }
+          ];
+        }
+        { delay.seconds = 5; }
+      ];
+    }
   ];
 
   # ── Aspirator: ordered multi-room cleaning queue ───────────────────────
