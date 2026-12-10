@@ -20,9 +20,10 @@
 #   «Пятнадцатилетний капитан», Jules Verne, tr. Игнатий Петров (1934)
 #   «Капитанская дочка», Александр Пушкин (1836)
 #   «Приключения Тома Сойера», Марк Твен, tr. Михаил Энгельгардт (1911)
+#   «Аэлита», Алексей Толстой (1923)
 # "/" is the shelf; "/b/<slug>" resumes a book; "/r/<id>" is a chapter
-# ("1-1".."2-20", "d-1".."d-15", or "t-0".."t-36") or a contents page
-# ("index", "d-index", "t-index"). Each page keeps its book's position in
+# ("1-1".."2-20", "d-1".."d-15", "t-0".."t-36", or "a-1".."a-30") or a contents
+# page ("index", "d-index", "t-index", "a-index"). Each page keeps its book's position in
 # localStorage and also sends it to "/pos", which stores it per book under
 # StateDirectory, so a wiped Kindle browser still resumes. "/img/<name>.jpg"
 # serves the pictures pictures.json places in the text (public-domain

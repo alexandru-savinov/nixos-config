@@ -25,8 +25,15 @@ let
     url = "https://ru.wikisource.org/w/index.php?oldid=5783244&action=raw";
     hash = "sha256-NTE7lAZ31ARdCQ40kMMpc06CGof+CG+xH1+fcJpPvQg=";
   };
+
+  # https://ru.wikisource.org/wiki/Аэлита_(Толстой), revision 5248277 (2025-02-21), PD-old.
+  aelitaText = pkgs.fetchurl {
+    name = "aelita-5248277.wiki";
+    url = "https://ru.wikisource.org/w/index.php?oldid=5248277&action=raw";
+    hash = "sha256-f1HaxvAzaSkeDumw9Grhl+OySblXHvphyaJ1qoelY0U=";
+  };
 in
 pkgs.runCommand "kindle-reader" { nativeBuildInputs = [ pkgs.nodejs ]; } ''
-  node ${./test.js} ${./build.js} ${./page.tpl.html} ${bookText} ${dochkaText} ${./pictures.json} ${tomText}
-  node ${./build.js} ${./page.tpl.html} $out ${bookText} ${dochkaText} ${./pictures.json} ${tomText}
+  node ${./test.js} ${./build.js} ${./page.tpl.html} ${bookText} ${dochkaText} ${./pictures.json} ${tomText} ${aelitaText} ${./server.js}
+  node ${./build.js} ${./page.tpl.html} $out ${bookText} ${dochkaText} ${./pictures.json} ${tomText} ${aelitaText}
 ''

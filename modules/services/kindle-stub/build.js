@@ -2,7 +2,8 @@
 //   «Пятнадцатилетний капитан» (Verne, tr. Petrov 1934, PD-old)
 //   «Капитанская дочка» (Pushkin 1836, 1978 edition text, PD-old)
 //   «Приключения Тома Сойера» (Twain, tr. Engelhardt 1911, PD-old)
-// usage: node build.js <page.tpl.html> <outdir> <kapitan.wiki> <dochka.wiki> <pictures.json> <tom.wiki>
+//   «Аэлита» (Alexei Tolstoy 1923, text of the 1958 collected works, PD-old)
+// usage: node build.js <page.tpl.html> <outdir> <kapitan.wiki> <dochka.wiki> <pictures.json> <tom.wiki> <aelita.wiki>
 //
 // Output: book/<id>.html per chapter and contents page, b-<slug>.html (resume) per book,
 // shelf.html ("/"), and books.json, which tells the server which ids exist, where
@@ -54,7 +55,7 @@ function modernizeRussian(text, undecided) {
 module.exports = { modernizeRussian };
 if (require.main !== module) return;
 
-const [tplPath, out, kapitanPath, dochkaPath, picsPath, tomPath] = process.argv.slice(2);
+const [tplPath, out, kapitanPath, dochkaPath, picsPath, tomPath, aelitaPath] = process.argv.slice(2);
 const PICS = JSON.parse(fs.readFileSync(picsPath, "utf8"));
 const tpl = fs.readFileSync(tplPath, "utf8");
 
@@ -212,6 +213,36 @@ function parseTom(text) {
   return chapters;
 }
 
+// «Аэлита»: "== Аэлита ==", then 30 "=== <title> ===" chapters. The editors' "== Комментарии =="
+// (1958) after them are not part of the novel and are not built. The text is modern; its only
+// markup is ''italic'' and the {{***}} section break. Any other markup fails the build. Ids a-1..a-30.
+function parseAelita(text) {
+  const open = "\n== Аэлита ==\n";
+  const start = text.indexOf(open), end = text.indexOf("\n== Комментарии ==\n");
+  if (start < 0 || end < start) throw new Error("aelita: could not delimit the book text");
+  const chapters = [];
+  let cur = null;
+  for (const raw of text.slice(start + open.length, end).split("\n")) {
+    const l = raw.trim();
+    if (!l) continue;
+    const h = l.match(/^=== ([^=]+?) ===$/);
+    if (h) {
+      const n = chapters.length + 1;
+      cur = { id: "a-" + n, head: "<h2>" + esc(h[1]) + "</h2>", toc: h[1], label: "гл. " + n, doc: String(n), paras: [] };
+      chapters.push(cur);
+      continue;
+    }
+    if (!cur || /^=/.test(l)) throw new Error("aelita: unexpected heading or text before chapter 1: " + l.slice(0, 60));
+    if (l === "{{***}}") { cur.paras.push('<p class="c">* * *</p>'); continue; }
+    if (/\{\{|\}\}|\[\[|<\/?[a-z]|^__|'''/i.test(l)) throw new Error("aelita: unexpected markup in " + cur.id + ": " + l.slice(0, 60));
+    cur.paras.push("<p>" + inline(l) + "</p>");
+  }
+  if (chapters.length !== 30) throw new Error("aelita: expected 30 chapters, got " + chapters.length);
+  const empty = chapters.filter(c => !c.paras.some(p => p.startsWith("<p>")));
+  if (empty.length) throw new Error("aelita: empty chapters " + empty.map(c => c.id).join(", "));
+  return chapters;
+}
+
 const books = [
   {
     slug: "kapitan", key: "k", toc: "index", def: "2-8", posFile: "position.json",
@@ -230,6 +261,12 @@ const books = [
     chRe: "^t-[0-9]{1,2}$", short: "Том Сойер", anchorOrLater: true,
     title: "Приключения Тома Сойера", by: "Марк Твен · перевод М. Энгельгардта, 1911",
     chapters: parseTom(fs.readFileSync(tomPath, "utf8")),
+  },
+  {
+    slug: "aelita", key: "ka", toc: "a-index", def: "a-1", posFile: "position-aelita.json",
+    chRe: "^a-[0-9]{1,2}$", short: "Аэлита",
+    title: "Аэлита", by: "Алексей Толстой · 1923",
+    chapters: parseAelita(fs.readFileSync(aelitaPath, "utf8")),
   },
 ];
 
