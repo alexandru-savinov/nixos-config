@@ -68,7 +68,7 @@ Every other `warning:` line is a STOP, including any substituter warning and thi
 
 #### Gate run without `sudo`: the TTL options are ignored
 
-In `/home/nixos/nixos-config` on the Pi, `sudo nix build` fails because libgit2 refuses a checkout that root does not own. So the gate runs as `nixos`, which is not in `trusted-users` (only `root` is). The Nix daemon then ignores the two TTL options and prints these two lines, each possibly several times. They are known only when the gate runs without `sudo`, and only if each line is **exactly identical** to one of these:
+In the checkout on the Pi, which the `nixos` user owns, `sudo nix build` fails because libgit2 refuses a checkout that root does not own. So the gate runs as `nixos`, which is not in `trusted-users` (only `root` is). The Nix daemon then ignores the two TTL options and prints these two lines, each possibly several times. They are known only when the gate runs without `sudo`, and only if each line is **exactly identical** to one of these:
 
 ```text
 warning: ignoring the client-specified setting 'narinfo-cache-negative-ttl', because it is a restricted setting and you are not a trusted user
