@@ -2,13 +2,15 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const net = require("node:net");
 const vm = require("node:vm");
-const { spawnSync } = require("node:child_process");
+const { spawn, spawnSync } = require("node:child_process");
 const { test } = require("node:test");
 
-const [build, tpl, kapitan, dochka, pictures, tom] = process.argv.slice(2);
+const [build, tpl, kapitan, dochka, pictures, tom, flatland, figures, server] = process.argv.slice(2);
 
-function fixture(t, editPictures, editText) {
+// editFlatland gets the Flatland text with LF line ends (the pinned file has a BOM and CRLF).
+function fixture(t, editPictures, editText, editFlatland) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kindle-test-"));
   t.after(() => fs.rmSync(dir, { recursive: true }));
   const spec = JSON.parse(fs.readFileSync(pictures, "utf8"));
@@ -17,8 +19,10 @@ function fixture(t, editPictures, editText) {
   fs.writeFileSync(pics, JSON.stringify(spec));
   const text = path.join(dir, "tom.wiki");
   fs.writeFileSync(text, editText ? editText(fs.readFileSync(tom, "utf8")) : fs.readFileSync(tom));
+  const flat = path.join(dir, "flatland.txt");
+  fs.writeFileSync(flat, editFlatland ? editFlatland(fs.readFileSync(flatland, "utf8").replace(/\r\n/g, "\n")) : fs.readFileSync(flatland));
   const out = path.join(dir, "reader");
-  const result = spawnSync(process.execPath, [build, tpl, out, kapitan, dochka, pics, text], { encoding: "utf8" });
+  const result = spawnSync(process.execPath, [build, tpl, out, kapitan, dochka, pics, text, flat, figures], { encoding: "utf8" });
   return { out, result };
 }
 
@@ -87,12 +91,12 @@ test("shelf, complete Tom Sawyer text, and offline pages", t => {
   const { out, result } = fixture(t);
   assert.equal(result.status, 0, result.stderr);
   const books = JSON.parse(fs.readFileSync(path.join(out, "books.json")));
-  assert.deepEqual(books.map(book => book.slug), ["kapitan", "dochka", "tomsawyer"]);
+  assert.deepEqual(books.map(book => book.slug), ["kapitan", "dochka", "tomsawyer", "flatland"]);
   const tomBook = books[2];
   assert.deepEqual(tomBook.ids, ["t-0", ...Array.from({ length: 36 }, (_, index) => "t-" + (index + 1))]);
   assert.ok(tomBook.imgs.length >= 15 && tomBook.imgs.length <= 20);
   const shelf = fs.readFileSync(path.join(out, "shelf.html"), "utf8");
-  assert.equal((shelf.match(/href="\/b\//g) || []).length, 3);
+  assert.equal((shelf.match(/href="\/b\//g) || []).length, 4);
   assert.ok(shelf.includes("Приключения Тома Сойера"));
   const authorNote = fs.readFileSync(path.join(out, "book", "t-21.html"), "utf8");
   assert.match(authorNote, /<i>Примечание автора\.<\/i> Приведенные выше/);
@@ -145,4 +149,176 @@ test("repagination cannot float a Tom Sawyer plate before its anchor", t => {
   vm.runInNewContext(source + "\nplaceArt(); placeArt();", context);
   assert.deepEqual(children, [earlier, anchor, later, marker, plate]);
   assert.equal(marker.home, anchor);
+});
+
+// Flatland: the section each [Illustration N] marker is in, and the end of the paragraph before it.
+const FIGS = [
+  ["f-1", "but a straight line."], ["f-2", "should approach without circumspection."],
+  ["f-6", "distinguish them?"], ["f-6", "towards the extremities C and D."],
+  ["f-9", "HALF RED, HALF GREEN."], ["f-13", "the same Straight Line?\""],
+  ["f-14", "and the interval between each.\""], ["f-16", "to a point and finally vanishes."],
+  ["f-18", "of which the Sphere had made mention."], ["f-19", "to condole with him. Follow me.\""],
+];
+const FIG_NAMES = [...FIGS.map((_, i) => "fl-" + String(i + 1).padStart(2, "0") + ".png"), "fl-end.png", "fl-intro.png"];
+const FLAT_IDS = Array.from({ length: 23 }, (_, i) => "f-" + i);
+const reEsc = s => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+test("Flatland: preface, 22 sections, each figure at its marker, English pages", t => {
+  const { out, result } = fixture(t);
+  assert.equal(result.status, 0, result.stderr);
+  const books = JSON.parse(fs.readFileSync(path.join(out, "books.json")));
+  const book = books.find(b => b.slug === "flatland");
+  assert.deepEqual(book, { slug: "flatland", toc: "f-index", posFile: "position-flatland.json",
+    ids: FLAT_IDS, imgs: [], figs: [...FIG_NAMES].sort() });
+  for (const b of books.slice(0, 3)) assert.equal(b.figs, undefined, b.slug);
+  for (const f of FIG_NAMES) {
+    const src = { "fl-intro.png": "ill_intro.png", "fl-end.png": "ill_ending.png" }[f] || "ill_0" + f.slice(3, 5) + ".png";
+    assert.ok(fs.readFileSync(path.join(out, "img", f)).equals(fs.readFileSync(path.join(figures, src))), f);
+  }
+  const page = id => fs.readFileSync(path.join(out, "book", id + ".html"), "utf8");
+  // The chapter text only: the template's script has its own "--".
+  const body = id => page(id).split('<div id="col">\n')[1].split("\n</div></div>\n<script>")[0];
+  const all = FLAT_IDS.map(body).join("\n");
+  FIGS.forEach(([id, before], i) => {
+    const img = FIG_NAMES[i];
+    assert.equal(all.split('data-d="/img/' + img + '"').length, 2, img + " appears once");
+    assert.match(page(id), new RegExp(reEsc(before) + '</p>\\n<div class="artmk"></div><div class="art"><img class="pic" data-d="/img/' +
+      reEsc(img) + '" alt=""><p class="cap">Illustration ' + (i + 1) + "</p></div>"), img);
+  });
+  assert.match(page("f-0"), /data-d="\/img\/fl-intro\.png"/);
+  assert.match(page("f-22"), /baseless fabric of a dream\.<\/p>\n<div class="artmk"><\/div><div class="art"><img class="pic" data-d="\/img\/fl-end\.png"/);
+  assert.doesNotMatch(all, /ASCII approximation|\[Illustration|octogon|Gutenberg|\*\*\*|CONTENTS|--|\|  /);
+  for (const id of [...FLAT_IDS, "f-index"]) assert.match(page(id), /^<!DOCTYPE html>\n<html lang="en"><head>/, id);
+  for (const id of ["2-8", "d-1", "t-0", "index"]) assert.match(page(id), /^<!DOCTYPE html>\n<html><head>/, id);
+
+  const f0 = page("f-0");
+  assert.match(f0, /<h2>Preface to the Second and Revised Edition, 1884<\/h2>/);
+  assert.match(f0, /To<br>The Inhabitants of SPACE IN GENERAL<br>And H\. C\. IN PARTICULAR/);
+  assert.match(f0, /"Fie, fie, how franticly I square my talk!"/);
+  assert.match(f0, /<p>If my poor Flatland friend retained the vigour of mind which he enjoyed when he began/);
+  assert.match(f0, /'One touch of Nature makes all worlds akin'\."/);
+  assert.match(page("f-1"), /<h3>Part I: This World<\/h3>\n<p class="c"><i>"Be patient, for the world is broad and wide\."<\/i><\/p>\n<h2>Section 1\. Of the Nature of Flatland<\/h2>/);
+  assert.match(page("f-13"), /<h3>Part II: Other Worlds<\/h3>/);
+  assert.match(page("f-16"), /<h2>Section 16\. How the Stranger vainly endeavoured to reveal to me in words the mysteries of Spaceland<\/h2>/);
+  assert.match(page("f-3"), /parents\. \[Note: "What need of a certificate\?" a Spaceland critic may/);
+  assert.match(body("f-12"), /—/);
+  for (const id of FLAT_IDS) assert.ok((page(id).match(/<p>[^<]/g) || []).length >= 3, id);
+  const toc = page("f-index");
+  assert.equal((toc.match(/<li id="c-f-[0-9]+"><a href="\/r\/f-[0-9]+">/g) || []).length, 23);
+  assert.match(toc, /<li class="part">Part I: This World<\/li>\n<li id="c-f-1">/);
+  assert.match(toc, /<li class="part">Part II: Other Worlds<\/li>\n<li id="c-f-13">/);
+  const start = fs.readFileSync(path.join(out, "b-flatland.html"), "utf8");
+  assert.match(start, /\/\^f-\[0-9\]\{1,2\}\$\/\.test\(c\)/);
+  assert.match(start, /location\.replace\("\/r\/f-0"\)/);
+});
+
+test("Flatland: a surprise in the text fails the build", t => {
+  const swapSection = (text, from, to) => text.replace("\nSection " + from + ".  ", "\nSection " + to + ".  ");
+  for (const [edit, re] of [
+    [text => text.replace(/^\*\*\* START OF .*$/m, ""), /flatland: no START marker/],
+    [text => text.replace(/^\*\*\* END OF .*$/m, ""), /flatland: no END marker/],
+    [text => text.replace(/^Section 7\.  Concerning Irregular Figures\n/m, ""), /flatland: expected section 7, got 8/],
+    [text => swapSection(text, 8, 9), /flatland: expected section 8, got 9/],
+    [text => text.replace(/^(Section 22\.  How I then tried to diffuse the Theory)$/m, "Section 23.  An extra one\n\nText.\n\n$1"), /flatland: expected section 22, got 23/],
+    [text => text.replace(/\nSection 22\.  [\s\S]*?(?=\n\*\*\* END OF)/, "\n"), /flatland: expected 22 sections, got 21/],
+    [text => text.replace(/(^Section 11\.  Concerning our Priests\n)[\s\S]*?(?=^Section 12\.)/m, "$1\n\n"), /flatland: section 11 is empty/],
+    [text => text.replace("Section 3.  Concerning", "Section 3. Concerning"), /flatland: unexpected heading: Section 3\. Concerning/],
+    [text => text.replace("[Illustration 5]\n", ""), /flatland: an ASCII approximation without its \[Illustration\] marker in section 9/],
+    [text => text.replace("[Illustration 5]\n", "[Illustration 6]\n"), /flatland: expected illustration 5, got 6/],
+    [text => text.replace(/^\[Illustration 10\]$/m, "[Illustration 10]\n\n[ASCII approximation follows]\n\n   x\n\nA paragraph.\n\n[Illustration 11]"), /flatland: expected 10 illustrations, got 11/],
+    [text => text.replace(/(\[Illustration 4\]\n\n)\[ASCII approximation follows\]\n/, "$1"), /flatland: illustration 4 is not followed by its ASCII approximation/],
+    [text => text.replace("but a straight line.\n", "but a straight line.\n\n    an indented surprise\n"), /flatland: unexpected indented line in section 1/],
+    [text => text.replace("PART II:  OTHER WORLDS\n\n\"O brave", "PART III:  OTHER WORLDS\n\n\"O brave"), /flatland: unexpected/],
+    [text => text.replace("  20.  How the Sphere encouraged me in a Vision", "  20.  How the Sphere encouraged me"), /flatland: contents entry 20 does not match/],
+    [text => text.replace("Preface to the Second and Revised Edition, 1884.", "Preface."), /flatland: no preface/],
+  ]) {
+    const { result } = fixture(t, null, null, edit);
+    assert.notEqual(result.status, 0, String(re));
+    assert.match(result.stderr, re);
+  }
+});
+
+test("Flatland: a figure file that is missing or not a PNG fails the build", t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kindle-figs-"));
+  t.after(() => fs.rmSync(dir, { recursive: true }));
+  // Read and write rather than copy: the store's files are read-only.
+  for (const f of fs.readdirSync(figures)) fs.writeFileSync(path.join(dir, f), fs.readFileSync(path.join(figures, f)));
+  const run = () => spawnSync(process.execPath, [build, tpl, path.join(dir, "out"), kapitan, dochka, pictures, tom, flatland, dir], { encoding: "utf8" });
+  fs.writeFileSync(path.join(dir, "ill_007.png"), "<html>not a picture</html>");
+  assert.match(run().stderr, /flatland: ill_007\.png is not a PNG/);
+  fs.unlinkSync(path.join(dir, "ill_007.png"));
+  assert.match(run().stderr, /ENOENT.*ill_007\.png/);
+});
+
+// Start server.js the way systemd does: a listening socket on fd 3, LISTEN_PID = its own pid.
+async function serve(t, out) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kindle-srv-"));
+  const state = path.join(dir, "state");
+  fs.mkdirSync(state);
+  fs.writeFileSync(path.join(dir, "wifistub"), "x");
+  const sock = net.createServer();
+  await new Promise(resolve => sock.listen(0, "127.0.0.1", resolve));
+  const { port } = sock.address();
+  const child = spawn("/bin/sh", ["-c", 'LISTEN_PID=$$ LISTEN_FDS=1 exec "$0" "$1"', process.execPath, server], {
+    stdio: ["ignore", "pipe", "pipe", sock._handle.fd],
+    env: { PATH: process.env.PATH, STATE_DIR: state, READER_DIR: out, WIFISTUB: path.join(dir, "wifistub") },
+  });
+  sock.close();
+  t.after(() => { child.kill(); fs.rmSync(dir, { recursive: true }); });
+  let log = "";
+  await new Promise((resolve, reject) => {
+    child.stdout.on("data", d => { log += d; if (log.includes("listening")) resolve(); });
+    child.stderr.on("data", d => { log += d; });
+    child.on("exit", code => reject(new Error("server exited " + code + ": " + log)));
+  });
+  const get = async p => {
+    const r = await fetch("http://127.0.0.1:" + port + p);
+    return { status: r.status, type: r.headers.get("content-type"), body: Buffer.from(await r.arrayBuffer()) };
+  };
+  return { state, get };
+}
+
+test("server: /pos, /r and /img accept the Flatland ids and figures the build emits, and nothing else", async t => {
+  const { out, result } = fixture(t);
+  assert.equal(result.status, 0, result.stderr);
+  const { state, get } = await serve(t, out);
+  const posOf = f => JSON.parse(fs.readFileSync(path.join(state, f), "utf8"));
+
+  for (const ch of ["f-0", "f-22"]) {
+    assert.equal((await get("/pos?ch=" + ch + "&f=0.25")).status, 204, ch);
+    assert.deepEqual(posOf("position-flatland.json"), { ch, f: 0.25 });
+  }
+  assert.match(String((await get("/b/flatland")).body), /\{"ch":"f-22","f":0\.25\}/);
+  assert.match(String((await get("/")).body), /\{"ch":"f-22","f":0\.25\}/);
+  for (const ch of ["f-23", "f-100", "f-1x", "x-1", "ff-1", "f-index", "F-1", "a-1", "a-30"]) {
+    assert.equal((await get("/pos?ch=" + ch + "&f=0.5")).status, 400, ch);
+  }
+  assert.deepEqual(posOf("position-flatland.json"), { ch: "f-22", f: 0.25 });
+  // The book comes from the id, so a Flatland id never lands in another book's file.
+  for (const f of ["position.json", "position-dochka.json", "position-tomsawyer.json"]) {
+    assert.ok(!fs.existsSync(path.join(state, f)), f);
+  }
+  assert.doesNotMatch(String((await get("/b/kapitan")).body), /f-22/);
+
+  for (const p of ["/r/f-0", "/r/f-22", "/r/f-index"]) assert.equal((await get(p)).status, 200, p);
+  for (const p of ["/r/f-23", "/r/f-100", "/r/ff-1", "/r/a-1", "/r/a-index"]) assert.equal((await get(p)).status, 404, p);
+
+  for (const f of FIG_NAMES) {
+    const r = await get("/img/" + f);
+    assert.equal(r.status, 200, f);
+    assert.equal(r.type, "image/png", f);
+    assert.ok(r.body.equals(fs.readFileSync(path.join(out, "img", f))), f);
+  }
+  for (const p of ["/img/fl-11.png", "/img/fl-01.jpg", "/img/fl-01.PNG", "/img/..%2Fbooks.json", "/img/books.json"]) {
+    assert.equal((await get(p)).status, 404, p);
+  }
+
+  // The three other books behave as before.
+  for (const [ch, f] of [["2-8", "position.json"], ["d-3", "position-dochka.json"], ["t-0", "position-tomsawyer.json"], ["t-36", "position-tomsawyer.json"]]) {
+    assert.equal((await get("/pos?ch=" + ch + "&f=0.5")).status, 204, ch);
+    assert.deepEqual(posOf(f), { ch, f: 0.5 });
+  }
+  for (const ch of ["2-21", "d-16", "t-37", "3-1"]) assert.equal((await get("/pos?ch=" + ch + "&f=0.5")).status, 400, ch);
+  for (const p of ["/r/index", "/r/d-index", "/r/t-index", "/r/2-8", "/r/d-3", "/r/t-36"]) assert.equal((await get(p)).status, 200, p);
+  assert.deepEqual(posOf("position-flatland.json"), { ch: "f-22", f: 0.25 });
 });

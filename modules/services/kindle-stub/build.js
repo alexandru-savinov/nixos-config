@@ -2,7 +2,9 @@
 //   «Пятнадцатилетний капитан» (Verne, tr. Petrov 1934, PD-old)
 //   «Капитанская дочка» (Pushkin 1836, 1978 edition text, PD-old)
 //   «Приключения Тома Сойера» (Twain, tr. Engelhardt 1911, PD-old)
+//   Flatland (Abbott 1884, 2nd ed., Project Gutenberg #201 text, the author's figures)
 // usage: node build.js <page.tpl.html> <outdir> <kapitan.wiki> <dochka.wiki> <pictures.json> <tom.wiki>
+//                      <flatland.txt> <flatland-images-dir>
 //
 // Output: book/<id>.html per chapter and contents page, b-<slug>.html (resume) per book,
 // shelf.html ("/"), and books.json, which tells the server which ids exist, where
@@ -54,7 +56,7 @@ function modernizeRussian(text, undecided) {
 module.exports = { modernizeRussian };
 if (require.main !== module) return;
 
-const [tplPath, out, kapitanPath, dochkaPath, picsPath, tomPath] = process.argv.slice(2);
+const [tplPath, out, kapitanPath, dochkaPath, picsPath, tomPath, flatlandPath, flatlandImgs] = process.argv.slice(2);
 const PICS = JSON.parse(fs.readFileSync(picsPath, "utf8"));
 const tpl = fs.readFileSync(tplPath, "utf8");
 
@@ -212,6 +214,182 @@ function parseTom(text) {
   return chapters;
 }
 
+// Flatland (Abbott, 1884, 2nd ed.), Project Gutenberg #201 plain text. Ids f-0 (title page,
+// dedication and the editor's preface) and f-1..f-22. The parser expects this exact edition and
+// throws on anything it does not account for. Prose paragraphs are hard-wrapped, so their lines are
+// joined; everything indented is a layout the parser knows (title box, dedication, quotation,
+// contents, figure stand-ins, end box) or an error. Each "[Illustration N]" marker is followed by a
+// transcriber's "[ASCII approximation follows]" and a drawing in characters: the author's own figure
+// (from the HTML edition) takes its place, right after the paragraph before the marker.
+const FLAT_FIGS = 10;
+function figure(img, caption) {
+  return '<div class="artmk"></div><div class="art"><img class="pic" data-d="/img/' + img + '" alt="">' +
+    (caption ? '<p class="cap">' + esc(caption) + "</p>" : "") + "</div>";
+}
+function parseFlatland(text) {
+  const fail = msg => { throw new Error("flatland: " + msg); };
+  const all = text.replace(/^﻿/, "").replace(/\r\n/g, "\n").split("\n");
+  const startAt = all.findIndex(l => /^\*\*\* START OF THE PROJECT GUTENBERG EBOOK FLATLAND/.test(l));
+  const endAt = all.findIndex(l => /^\*\*\* END OF THE PROJECT GUTENBERG EBOOK FLATLAND/.test(l));
+  if (startAt < 0) fail("no START marker");
+  if (endAt < 0) fail("no END marker");
+  if (endAt < startAt) fail("END marker before START marker");
+  const lines = all.slice(startAt + 1, endAt);
+  const prose = s => esc(s.replace(/--/g, "—").replace(/ {2,}/g, " "));
+  const indented = l => /^ /.test(l);
+  const titleCase = s => s.toLowerCase().replace(/\b[a-z]/g, c => c.toUpperCase());
+  const PARTS = ["I", "II"];
+
+  // Split into blocks of non-blank lines; an indented block may contain blank lines only where
+  // the caller asks (figure stand-ins and boxes are read line by line below).
+  let i = 0;
+  const skipBlank = () => { while (i < lines.length && lines[i] === "") i++; };
+  const block = () => { const b = []; while (i < lines.length && lines[i] !== "") b.push(lines[i++]); return b; };
+  const expect = (re, what) => { skipBlank(); if (!re.test(lines[i] || "")) fail("expected " + what + ", got: " + (lines[i] || "").slice(0, 60)); return lines[i++]; };
+  const box = () => {                                      // a 65-wide character box, kept only as text lines
+    const edge = /^ {2}-{65}$/;
+    if (!edge.test(lines[i] || "")) fail("expected a box at: " + (lines[i] || "").slice(0, 60));
+    const inner = [];
+    for (i++; i < lines.length && !edge.test(lines[i]); i++) {
+      if (!/^ {2}\|.{63}\|$/.test(lines[i])) fail("unexpected line in a box: " + lines[i].slice(0, 60));
+      inner.push(lines[i].slice(3, -1).trim());
+    }
+    if (i >= lines.length) fail("unclosed box");
+    i++;
+    return inner;
+  };
+
+  // Title page.
+  const pre = [];
+  expect(/^Flatland: {2}A Romance of Many Dimensions$/, "the title");
+  pre.push('<p class="c">Flatland: A Romance of Many Dimensions</p>');
+  pre.push('<p class="c">' + prose(expect(/^Edwin A\. Abbott \(1838-1926\. /, "the author line")) + "</p>");
+  skipBlank();
+  const title = box();
+  if (title[0] !== '"O day and night, but this is wondrous strange"' || title[title.length - 1] !== '"Fie, fie, how franticly I square my talk!"') {
+    fail("unexpected title box");
+  }
+  // The drawn title page has the first quotation but not the last.
+  pre.push(figure("fl-intro.png", ""), '<p class="c"><i>' + esc(title[title.length - 1]) + "</i></p>");
+  pre.push('<p class="c">' + prose(expect(/^With Illustrations by the Author, A SQUARE/, "the illustrations line")) + "</p>");
+  skipBlank();
+  const dedication = block();
+  if (!/^ +To$/.test(dedication[0]) || !dedication.every(indented)) fail("unexpected dedication");
+  pre.push('<p class="c">' + dedication.map(l => esc(l.trim())).join("<br>") + "</p>");
+  skipBlank();
+  if (lines[i] !== "Preface to the Second and Revised Edition, 1884.") fail("no preface");
+  i++;
+  expect(/^By the Editor$/, "the preface byline");
+  const preface = { id: "f-0", part: 0, toc: "Preface", label: "Preface", doc: "Preface",
+    head: pre.join("\n") + "\n<h2>Preface to the Second and Revised Edition, 1884</h2>\n<p class=\"c\">By the Editor</p>", paras: [] };
+  for (skipBlank(); i < lines.length && lines[i] !== "CONTENTS:"; skipBlank()) {
+    const b = block();
+    if (b.every(indented)) preface.paras.push('<p class="c">' + b.map(l => esc(l.trim())).join("<br>") + "</p>");
+    else if (b.some(indented)) fail("unexpected indented line in the preface: " + b.find(indented).slice(0, 60));
+    else preface.paras.push("<p>" + prose(b.join(" ")) + "</p>");
+  }
+  if (i >= lines.length) fail("no contents");
+  i++;
+
+  // Contents: read for a cross-check of the section titles, not shown (f-index is built instead).
+  const contents = [];
+  for (;;) {
+    skipBlank();
+    const l = lines[i];
+    if (l === undefined) fail("unterminated contents");
+    let m;
+    if ((m = l.match(/^ {9}(\S.*)$/)) && contents.length) contents[contents.length - 1].title += " " + m[1];
+    else if (contents.length === 22) break;
+    else if ((m = l.match(/^ {2,3}(\d+)\. {2}(\S.*)$/))) contents.push({ n: +m[1], title: m[2] });
+    else if (!/^PART [IVX]+: {2}/.test(l) && l !== "Section") fail("unexpected contents line: " + l.slice(0, 60));
+    i++;
+  }
+
+  // The parts and their sections.
+  const chapters = [preface];
+  let part = 0, partName = "", partHead = "", cur = null, figs = 0;
+  while (true) {
+    skipBlank();
+    if (i >= lines.length) break;
+    const l = lines[i];
+    let m;
+    if ((m = l.match(/^PART ([IVX]+): {2}(\S.*)$/))) {
+      if (m[1] !== PARTS[part]) fail("unexpected " + l);
+      part++;
+      partName = "Part " + m[1] + ": " + titleCase(m[2]);
+      i++;
+      skipBlank();
+      const motto = block();
+      if (motto.length !== 1 || !/^".*"$/.test(motto[0])) fail("expected the motto of part " + m[1]);
+      partHead = "<h3>" + partName + "</h3>\n<p class=\"c\"><i>" + esc(motto[0]) + "</i></p>\n";
+      continue;
+    }
+    if (/^Section\b/.test(l)) {
+      m = l.match(/^Section (\d+)\. {2}(\S.*)$/);
+      if (!m) fail("unexpected heading: " + l.slice(0, 60));
+      const n = chapters.length;
+      if (+m[1] !== n) fail("expected section " + n + ", got " + m[1]);
+      if (cur && !cur.paras.length) fail("section " + cur.n + " is empty");
+      if (part !== (n <= 12 ? 1 : 2)) fail("section " + n + " is in the wrong part");
+      let t = m[2];
+      for (i++; i < lines.length && /^ +\S/.test(lines[i]); i++) t += " " + lines[i].trim();
+      const c = contents.find(x => x.n === n);
+      if (!c || c.title !== t) fail("contents entry " + n + " does not match its heading: " + t);
+      cur = { id: "f-" + n, n, part, partName,
+        title: "Section " + n + ". " + t, toc: n + ". " + t, label: "Section " + n, doc: String(n), paras: [] };
+      cur.head = partHead + "<h2>" + esc(cur.title) + "</h2>";
+      partHead = "";
+      chapters.push(cur);
+      continue;
+    }
+    if (!cur) fail("text before section 1: " + l.slice(0, 60));
+    if ((m = l.match(/^\[Illustration (\d+)\]$/))) {
+      if (+m[1] !== figs + 1) fail("expected illustration " + (figs + 1) + ", got " + m[1]);
+      figs++;
+      i++;
+      skipBlank();
+      if (lines[i] !== "[ASCII approximation follows]") fail("illustration " + figs + " is not followed by its ASCII approximation");
+      i++;
+      skipBlank();
+      if (/^\[[^\]]*\]$/.test(lines[i]) && !/^\[Illustration/.test(lines[i])) i++;      // a transcriber's note on the stand-in
+      let art = 0;
+      for (; i < lines.length && (lines[i] === "" || indented(lines[i])); i++) if (lines[i]) art++;
+      if (!art) fail("illustration " + figs + " has no ASCII approximation");
+      if (!cur.paras.length) fail("illustration " + figs + " has no paragraph before it");
+      if (figs > FLAT_FIGS) continue;                                                  // counted, reported below
+      cur.paras[cur.paras.length - 1] += "\n" + figure("fl-" + String(figs).padStart(2, "0") + ".png", "Illustration " + figs);
+      continue;
+    }
+    if (/^ +THE END of FLATLAND$/.test(l)) {
+      if (cur.n !== 22) fail("the end in section " + cur.n);
+      i++;
+      const end = box();
+      if (end[0] !== "THE END of" || end[end.length - 1] !== "Such stuff as dreams are made of") fail("unexpected end box");
+      skipBlank();
+      if (i < lines.length) fail("text after the end: " + lines[i].slice(0, 60));
+      cur.paras[cur.paras.length - 1] += "\n" + figure("fl-end.png", "");
+      continue;
+    }
+    const b = block();
+    if (b.some(indented)) fail("unexpected indented line in section " + cur.n + ": " + b.find(indented).slice(0, 60));
+    if (b[0] === "[ASCII approximation follows]") fail("an ASCII approximation without its [Illustration] marker in section " + cur.n);
+    if (/^\[(?!Note: )/.test(b[0])) fail("unexpected bracketed line in section " + cur.n + ": " + b[0].slice(0, 60));
+    cur.paras.push("<p>" + prose(b.join(" ")) + "</p>");
+  }
+  if (cur && !cur.paras.length) fail("section " + cur.n + " is empty");
+  if (chapters.length !== 23) fail("expected 22 sections, got " + (chapters.length - 1));
+  if (figs !== FLAT_FIGS) fail("expected " + FLAT_FIGS + " illustrations, got " + figs);
+  if (contents.length !== 22) fail("expected 22 contents entries, got " + contents.length);
+  if (!chapters[22].paras[chapters[22].paras.length - 1].includes('"/img/fl-end.png"')) fail("no end box");
+  return chapters;
+}
+
+// The figures named in the text, copied from the HTML edition's images/ into out/img and served from there.
+const FLAT_FIG_FILES = [...Array.from({ length: FLAT_FIGS }, (_, k) => {
+  const n = String(k + 1).padStart(2, "0");
+  return ["fl-" + n + ".png", "ill_0" + n + ".png"];
+}), ["fl-intro.png", "ill_intro.png"], ["fl-end.png", "ill_ending.png"]];
+
 const books = [
   {
     slug: "kapitan", key: "k", toc: "index", def: "2-8", posFile: "position.json",
@@ -230,6 +408,12 @@ const books = [
     chRe: "^t-[0-9]{1,2}$", short: "Том Сойер", anchorOrLater: true,
     title: "Приключения Тома Сойера", by: "Марк Твен · перевод М. Энгельгардта, 1911",
     chapters: parseTom(fs.readFileSync(tomPath, "utf8")),
+  },
+  {
+    slug: "flatland", key: "kf", toc: "f-index", def: "f-0", posFile: "position-flatland.json",
+    chRe: "^f-[0-9]{1,2}$", short: "Flatland", lang: "en", figs: FLAT_FIG_FILES,
+    title: "Flatland: A Romance of Many Dimensions", by: "Edwin A. Abbott · 1884",
+    chapters: parseFlatland(fs.readFileSync(flatlandPath, "utf8")),
   },
 ];
 
@@ -285,20 +469,30 @@ for (const bk of books) {
   }
 }
 
+// A book with its own figures (Flatland) never floats one before its marker, like Tom Sawyer.
 const fill = (o) => tpl
+  .replace("%%LANG%%", o.lang ? ' lang="' + o.lang + '"' : "")
   .replace("%%DOCTITLE%%", o.doctitle).replace("%%ID%%", o.id).replace(/%%KEY%%/g, o.key)
-  .replace("%%ART_BACKTRACK%%", o.anchorOrLater ? 1 : 4)
+  .replace("%%ART_BACKTRACK%%", o.anchorOrLater || o.figs ? 1 : 4)
   .replace("%%TOC%%", o.toc)
   .replace("%%PREV%%", o.prev).replace("%%NEXT%%", o.next)
   .replace("%%ISCH%%", o.isCh ? "true" : "false").replace("%%BODY%%", o.body);
 
 fs.mkdirSync(path.join(out, "book"), { recursive: true });
 for (const bk of books) {
+  for (const [name, src] of bk.figs || []) {
+    const png = fs.readFileSync(path.join(flatlandImgs, src));
+    if (!png.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) {
+      throw new Error(bk.slug + ": " + src + " is not a PNG");
+    }
+    fs.mkdirSync(path.join(out, "img"), { recursive: true });
+    fs.writeFileSync(path.join(out, "img", name), png);
+  }
   const chs = bk.chapters;
   chs.forEach((c, i) => {
     fs.writeFileSync(path.join(out, "book", c.id + ".html"), fill({
       doctitle: bk.short + " · " + c.doc, id: c.id, key: bk.key, toc: bk.toc, isCh: true,
-      body: c.head + "\n" + c.paras.join("\n"), anchorOrLater: bk.anchorOrLater,
+      body: c.head + "\n" + c.paras.join("\n"), anchorOrLater: bk.anchorOrLater, lang: bk.lang, figs: bk.figs,
       prev: i > 0 ? chs[i - 1].id : "", next: i < chs.length - 1 ? chs[i + 1].id : "",
     }));
   });
@@ -312,7 +506,7 @@ for (const bk of books) {
   }
   toc += "</ul>";
   fs.writeFileSync(path.join(out, "book", bk.toc + ".html"),
-    fill({ doctitle: bk.short + " · содержание", id: bk.toc, key: bk.key, toc: bk.toc, isCh: false, body: toc, prev: "", next: "", anchorOrLater: bk.anchorOrLater }));
+    fill({ doctitle: bk.short + " · содержание", id: bk.toc, key: bk.key, toc: bk.toc, isCh: false, body: toc, prev: "", next: "", anchorOrLater: bk.anchorOrLater, lang: bk.lang, figs: bk.figs }));
 
   // /b/<slug> -> resume: this browser's position first, else the server's copy (embedded at serve time),
   // else the book's default chapter.
@@ -354,11 +548,12 @@ fs.writeFileSync(path.join(out, "shelf.html"), shelf);
 // the server accepts /r/<id> and /pos only for these ids
 fs.writeFileSync(path.join(out, "books.json"), JSON.stringify(books.map(bk => ({
   slug: bk.slug, toc: bk.toc, posFile: bk.posFile, ids: bk.chapters.map(c => c.id), imgs: [...bk.imgs].sort(),
+  ...(bk.figs ? { figs: bk.figs.map(([name]) => name).sort() } : {}),
 }))) + "\n");
 
 for (const bk of books) {
   const chs = bk.chapters, total = chs.reduce((a, c) => a + c.paras.length, 0);
-  console.log(bk.slug + ": chapters", chs.length, "paragraphs", total, "pictures", bk.imgs.size,
+  console.log(bk.slug + ": chapters", chs.length, "paragraphs", total, "pictures", bk.imgs.size + (bk.figs || []).length,
     "| sizes KB min", Math.min(...chs.map(c => c.paras.join("").length)) / 1000 | 0,
     "max", Math.max(...chs.map(c => c.paras.join("").length)) / 1000 | 0);
 }
