@@ -261,6 +261,8 @@ test("Flatland: a surprise in the text fails the build", t => {
     [text => text.replace("Melted into air into thin air |", "Melted into air, into thin air|"), /flatland: unexpected end box/],
     [text => text.replace("FLATLAND                                       SPACELAND", "FLATLAND                                       SPACELAND!"), /flatland: unexpected/],
     [text => text.replace(/\n\nOnce more we ascended into space\./, "\n\nA paragraph more.\n\nOnce more we ascended into space."), /flatland: section 19: expected \d+ paragraphs, got \d+/],
+    // Codex r4: only the pinned centred block of the preface is accepted as one.
+    [text => text.replace(/^If my poor Flatland friend[\s\S]*?\n\n/m, p => p.replace(/^(?=\S)/gm, "    ")), /flatland: unexpected centred block in the preface/],
     // Codex r3: an exact END marker line; the motto gets the bracket and heading checks.
     [text => text.replace(/^(\*\*\* END OF THE PROJECT GUTENBERG EBOOK FLATLAND: A ROMANCE OF MANY DIMENSIONS \*\*\*)$/m, "$1 and some prose"), /flatland: no END marker/],
     [text => text.replace(/^(\*\*\* START OF THE PROJECT GUTENBERG EBOOK FLATLAND: A ROMANCE OF MANY DIMENSIONS \*\*\*)$/m, "$1 and some prose"), /flatland: no START marker/],
@@ -396,6 +398,8 @@ async function serve(t, out, imgDir) {
 test("server: /pos, /r and /img accept the Flatland ids and figures the build emits, and nothing else", async t => {
   const { out, result } = fixture(t);
   assert.equal(result.status, 0, result.stderr);
+  // Valid PNGs next to the listed ones, but not in books.json: the server must not serve them.
+  for (const f of ["fl-11.png", "extra.png"]) fs.writeFileSync(path.join(out, "img", f), fs.readFileSync(path.join(out, "img", "fl-01.png")));
   const { state, get } = await serve(t, out);
   const posOf = f => JSON.parse(fs.readFileSync(path.join(state, f), "utf8"));
 
@@ -424,7 +428,7 @@ test("server: /pos, /r and /img accept the Flatland ids and figures the build em
     assert.equal(r.type, "image/png", f);
     assert.ok(r.body.equals(fs.readFileSync(path.join(out, "img", f))), f);
   }
-  for (const p of ["/img/fl-11.png", "/img/fl-01.jpg", "/img/fl-01.PNG", "/img/..%2Fbooks.json", "/img/books.json"]) {
+  for (const p of ["/img/fl-11.png", "/img/extra.png", "/img/fl-01.jpg", "/img/fl-01.PNG", "/img/..%2Fbooks.json", "/img/books.json"]) {
     assert.equal((await get(p)).status, 404, p);
   }
 

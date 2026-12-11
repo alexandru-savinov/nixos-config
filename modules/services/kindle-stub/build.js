@@ -226,7 +226,7 @@ const sha = lines => crypto.createHash("sha256").update(lines.join("\n")).digest
 // The pinned text's layouts the parser drops or replaces, by hash: a change in any of them (a line
 // of prose slipped into a drawing, say) fails the build instead of being dropped with it.
 const FLAT_PINNED = {
-  title: "33bb375d321cf5a9", dedication: "5a1593a45b104065", contents: "2bb85e2f843c6731", words: "fed590b9715bf12d:34159", end: "b44c3bc11754b0ec",
+  title: "33bb375d321cf5a9", dedication: "5a1593a45b104065", centred: ["472753886975437a"], contents: "2bb85e2f843c6731", words: "fed590b9715bf12d:34159", end: "b44c3bc11754b0ec",
   standIns: ["2dde36e95d8a31b8", "00795f3967b1c84a", "fae362e594e5f730", "f75f0ded1d43d397", "fbdcdc15b93d2376", "7e7595743d42f32c", "004f501529840496", "acff4da9e986da01", "0a288d0ea03ae122", "dc03c50007203934"],
   // Paragraphs per page (f-0..f-22), centered blocks included, so lost or added text fails too.
   paras: [9, 9, 7, 14, 18, 12, 20, 8, 7, 12, 14, 9, 16, 16, 25, 18, 73, 12, 19, 38, 14, 8, 15],
@@ -321,6 +321,8 @@ function parseFlatland(text) {
   for (skipBlank(); i < lines.length && lines[i] !== "CONTENTS:"; skipBlank()) {
     const b = block();
     if (b.every(indented)) {
+      DEBUG("centred", sha(b));
+      if (!FLAT_PINNED.centred.includes(sha(b))) fail("unexpected centred block in the preface: " + b[0].trim().slice(0, 60));
       para(b, "the preface");                             // the same bracket and heading checks
       preface.paras.push('<p class="c">' + b.map(l => esc(l.trim())).join("<br>") + "</p>");
     }
