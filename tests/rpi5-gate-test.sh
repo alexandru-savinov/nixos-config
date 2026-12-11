@@ -268,7 +268,7 @@ scen env-values; stage2 HOME=/ PATH="$C/bin:$REAL"; expect_stop "env-values" "HO
 scen tools; T=$(token); rm "$REAL/jq"; run switch rpi5-full "$T"; ln -s "$(command -v jq)" "$REAL/jq"; expect_stop "tools" "jq not found"
 scen lock; T=$(token); flock "$C/home/.rpi5-gate.lock" sleep 30 & LP=$!; sleep 1; run switch rpi5-full "$T"; kill $LP; wait $LP 2> /dev/null || :; expect_stop "lock" "holds"
 scen clean-start dirty_from=1; run switch rpi5-full x; expect_stop "clean-start" "not clean"
-scen git-fails git_fail=1; run switch rpi5-full x; expect_stop "git status failing reads as dirty, not clean"
+scen git-fails git_fail=1; run switch rpi5-full x; expect_stop "git-status: a failing git status stops the run" "git status failed"
 scen rev rev=notarev; run switch rpi5-full x; expect_stop "rev" "bad revision"
 scen fallback fallback=true; run switch rpi5-full x; expect_stop "fallback" "fallback is true"
 scen dry-exit dry1_rc=1; run switch rpi5-full x; expect_stop "dry-exit" "exited 1"
