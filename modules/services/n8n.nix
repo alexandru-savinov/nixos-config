@@ -54,6 +54,15 @@ let
                   fi
                 done
 
+                # A managed directory an older setup left root-owned goes back to n8n.
+                # tmpfiles cannot do this (unsafe path transition under an n8n-owned dir).
+                # find -P never follows a link, and -execdir changes it from inside its parent.
+                ${pkgs.findutils}/bin/find /var/lib/n8n -xdev -mindepth 1 -maxdepth 2 \( -path /var/lib/n8n/.n8n -o -path /var/lib/n8n/.n8n/nodes -o -path /var/lib/n8n/anki-decks -o -path /var/lib/n8n/jobs -o -path /var/lib/n8n/cache \) -type d -user root -execdir chown -h n8n:n8n {} +
+                # n8n's persisted config is private; n8n itself tightens it.
+                if [[ -e /var/lib/n8n/.n8n/config ]]; then
+                  ${pkgs.util-linux}/bin/runuser -u n8n -- chmod 0600 /var/lib/n8n/.n8n/config
+                fi
+
                 # Port configuration
                 echo "N8N_PORT=${toString cfg.port}" >> "$ENV_FILE"
 
@@ -530,16 +539,6 @@ in
 
     users.groups.n8n = { };
 
-    # State from before the 0700 change is tightened on activation and boot. "z" only adjusts
-    # a path that exists and never creates one: n8n creates .n8n and its config itself.
-    systemd.tmpfiles.rules = [
-      "z /var/lib/n8n/.n8n 0700 n8n n8n -"
-      "z /var/lib/n8n/.n8n/config 0600 n8n n8n -"
-      "z /var/lib/n8n/.n8n/nodes 0700 n8n n8n -"
-      "z /var/lib/n8n/anki-decks 0700 n8n n8n -"
-      "z /var/lib/n8n/jobs 0700 n8n n8n -"
-      "z /var/lib/n8n/cache 0700 n8n n8n -"
-    ];
 
     # The workflow diagnostic, run as n8n (see scripts/diagnose-n8n-workflow.sh).
     environment.systemPackages = [ diagnoseWorkflowScript ];
