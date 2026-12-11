@@ -30,7 +30,7 @@ echo "exit: $?"
 **Same checkout, same revision, same target.** Gate and switch run in the same local checkout, with a clean tree (`git status --porcelain` empty), the same `git rev-parse HEAD` and the same `<target>`. Never switch a Pi from a `github:` ref. Record `git rev-parse HEAD` before the gate and check it again just before the switch.
 
 What each part does:
-- **`sudo`** uses the same privilege as the switch, and makes the Nix daemon honour the options.
+- **`sudo`** uses the same privilege as the switch, and makes the Nix daemon honour the options. Where `sudo nix build` cannot run, see "Gate run without `sudo`" below.
 - **The two TTL options** make Nix ask the caches again instead of reusing remembered answers, so a recent eviction shows up.
 - **`allow-import-from-derivation false`** stops evaluation from building anything.
 - **`--no-update-lock-file`** stops Nix from changing the `flake.lock` you reviewed. If Nix reports that it needs to update the lock file, stop: the checkout is not the one you reviewed.
@@ -44,7 +44,7 @@ Nix prints up to three lists:
 
 **Stop and do not switch** if any of these happens:
 1. The exit code is not 0, or Nix prints any `error:` line.
-2. Nix prints any `warning:` line that is not exactly identical to a line in the known-warnings list below, for example an unreachable substituter or an ignored setting.
+2. Nix prints any `warning:` line that is not exactly identical to a line in the known-warnings list below, for example an unreachable substituter or an ignored setting. The two "ignored setting" lines for the TTL options are known only under the condition in "Gate run without `sudo`".
 3. A "don't know how to build these paths" list appears.
 4. The "will be built" list has **any kernel, firmware or device-tree derivation**. The names below are examples only, not a complete list:
    - kernel: `linux_rpi`, `linux-rpi`, `linux-config-`, `linux-6.`;
@@ -56,7 +56,7 @@ Nix prints up to three lists:
 
 ### Known warnings
 
-**Status: confirm on first run.** This line was seen when the same command was evaluated off the Pi for the current pin; it has not yet been captured on the Pi itself. On the first run on the Pi, check that each warning printed is this line, character for character. If the Pi prints a different line, it is a STOP; add it here only through a reviewed PR.
+**Status: captured on the Pi.** The first gate run on the Pi was on 2026-12-11, at `23e954d`, as the `nixos` user. It printed the evaluation warning below and the two "not a trusted user" lines in the next subsection, and no other `warning:` line.
 
 A warning line may be ignored only if it is **exactly identical** to this line. Nothing in it is a pattern or a placeholder:
 
@@ -64,7 +64,39 @@ A warning line may be ignored only if it is **exactly identical** to this line. 
 evaluation warning: 'system' has been renamed to/replaced by 'stdenv.hostPlatform.system'
 ```
 
-Every other `warning:` line is a STOP, including any substituter warning and this message with any character changed. Record the Pi's exact output on the first run; a line not listed here is added only through a reviewed PR.
+Every other `warning:` line is a STOP, including any substituter warning and this message with any character changed, except the two lines in the next subsection, under the condition stated there. A line not listed here is added only through a reviewed PR.
+
+#### Gate run without `sudo`: the TTL options are ignored
+
+In `/home/nixos/nixos-config` on the Pi, `sudo nix build` fails because libgit2 refuses a checkout that root does not own. So the gate runs as `nixos`, which is not in `trusted-users` (only `root` is). The Nix daemon then ignores the two TTL options and prints these two lines, each possibly several times. They are known only when the gate runs without `sudo`, and only if each line is **exactly identical** to one of these:
+
+```text
+warning: ignoring the client-specified setting 'narinfo-cache-negative-ttl', because it is a restricted setting and you are not a trusted user
+warning: ignoring the client-specified setting 'narinfo-cache-positive-ttl', because it is a restricted setting and you are not a trusted user
+```
+
+These lines mean the dry run used the daemon's remembered cache answers: a "present" answer is reused for up to 30 days (`narinfo-cache-positive-ttl` 2592000 on the Pi). A path evicted from the cache since then can still show as "will be fetched". So when these lines appear, the dry run alone does not clear the gate. Do these steps, in the same checkout, at the same revision, with a clean tree, before any switch:
+
+1. Read the dry run as usual. Rules 1, 3, 4 and 5 above still apply in full. Do not continue past any STOP.
+2. Build the toplevel without switching, using the same options, and do not pass `--fallback`:
+
+   ```bash
+   nix build --no-link --print-out-paths --no-update-lock-file \
+     --option narinfo-cache-positive-ttl 0 \
+     --option narinfo-cache-negative-ttl 0 \
+     --option allow-import-from-derivation false \
+     .#nixosConfigurations.<target>.config.system.build.toplevel
+   echo "exit: $?"
+   ```
+
+   This really downloads each "will be fetched" path. `fallback` is `false` on the Pi, so a path the cache no longer holds fails the build with an error; Nix does not build it from source. It builds only what the dry run listed in "will be built", which step 1 has already checked.
+3. The exit code must be 0, with no `error:` line, and no `warning:` line other than those in "Known warnings". Otherwise STOP.
+4. Run the dry run again. It must exit 0 and print neither a "will be built" nor a "will be fetched" list. Otherwise STOP.
+5. Record `git rev-parse HEAD` and the toplevel store path printed in step 2. The switch must be from the same revision.
+
+This build does not create a GC root, so a garbage collection between the build and the switch can remove what it fetched. If one runs, start again from step 1.
+
+With `sudo`, these two lines must not appear. If they appear on a `sudo` run, it is a STOP.
 
 ### Expected local builds
 
