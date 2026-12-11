@@ -37,6 +37,156 @@ let
     ${builtins.readFile "${self}/scripts/generate-apkg.py"}
   '';
 
+  # The n8n unit's root setup (ExecStartPre with "+"): writes /run/n8n/env from the secret
+  # files and prepares the state directory. Exposed read-only as setupScript for the tests.
+  setupEnvScript = pkgs.writeShellScript "n8n-setup-env" ''
+                        set -euo pipefail
+
+                        ENV_FILE="/run/n8n/env"
+                        : > "$ENV_FILE"
+
+                        # Port configuration
+                        echo "N8N_PORT=${toString cfg.port}" >> "$ENV_FILE"
+
+                        # Bind to localhost only - access is via Tailscale Serve (HTTPS)
+                        echo "N8N_LISTEN_ADDRESS=127.0.0.1" >> "$ENV_FILE"
+
+                        # Privacy settings
+                        echo "N8N_DIAGNOSTICS_ENABLED=false" >> "$ENV_FILE"
+                        echo "N8N_VERSION_NOTIFICATIONS_ENABLED=false" >> "$ENV_FILE"
+
+                        # Security: disable public API by default (access via UI)
+                        echo "N8N_PUBLIC_API_DISABLED=true" >> "$ENV_FILE"
+
+                        # Load secret files into environment variables
+                        ${concatMapStrings mkSecretEnvSnippet secretFileOptions}
+
+                        # Admin password (if provided) - for REST API authentication
+                        ${optionalString (cfg.adminPasswordFile != null) ''
+                          if [[ ! -f "${cfg.adminPasswordFile}" ]]; then
+                            echo "ERROR: Admin password file not found: ${cfg.adminPasswordFile}" >&2
+                            exit 1
+                          fi
+                          ADMIN_PASSWORD=$(cat "${cfg.adminPasswordFile}")
+                          if [[ -z "$ADMIN_PASSWORD" ]]; then
+                            echo "ERROR: Admin password file is empty: ${cfg.adminPasswordFile}" >&2
+                            exit 1
+                          fi
+
+                          # Generate bcrypt hash using python
+                          ADMIN_HASH=$(${pkgs.python3.withPackages (ps: [ps.bcrypt])}/bin/python3 -c "
+            import bcrypt
+            import sys
+            password = sys.stdin.read().strip().encode()
+            hash = bcrypt.hashpw(password, bcrypt.gensalt(10))
+            print(hash.decode())
+            " <<< "$ADMIN_PASSWORD")
+
+                          # Update admin user password in database (create user if not exists)
+                          DB_PATH="/var/lib/n8n/.n8n/database.sqlite"
+                          if [[ -f "$DB_PATH" ]]; then
+                            # Check if admin user exists
+                            ADMIN_EXISTS=$(${pkgs.sqlite}/bin/sqlite3 "$DB_PATH" \
+                              "SELECT COUNT(*) FROM user WHERE email='admin@localhost.com';")
+
+                            if [[ "$ADMIN_EXISTS" -eq 0 ]]; then
+                              # Create admin user with generated UUID
+                              ADMIN_ID=$(${pkgs.util-linux}/bin/uuidgen)
+                              ${pkgs.sqlite}/bin/sqlite3 "$DB_PATH" "
+                                INSERT INTO user (id, email, firstName, lastName, password, role, disabled, createdAt, updatedAt)
+                                VALUES ('$ADMIN_ID', 'admin@localhost.com', 'Admin', 'User', '$ADMIN_HASH', 'global:owner', 0, datetime('now'), datetime('now'));
+                              "
+                              echo "Created admin user: admin@localhost.com"
+                            else
+                              # Update existing admin password
+                              ${pkgs.sqlite}/bin/sqlite3 "$DB_PATH" \
+                                "UPDATE user SET password='$ADMIN_HASH', updatedAt=datetime('now') WHERE email='admin@localhost.com';"
+                              echo "Updated admin user password"
+                            fi
+                          else
+                            echo "Database not yet created, admin password will be set on first n8n run"
+                          fi
+                        ''}
+
+                        # Credentials file (if provided)
+                        ${optionalString (cfg.credentialsFile != null) ''
+                          if [[ ! -f "${cfg.credentialsFile}" ]]; then
+                            echo "ERROR: Credentials file not found: ${cfg.credentialsFile}" >&2
+                            exit 1
+                          fi
+                          # Validate JSON syntax before copying (fail fast)
+                          if ! ${pkgs.jq}/bin/jq empty "${cfg.credentialsFile}" 2>/dev/null; then
+                            echo "ERROR: Credentials file is not valid JSON: ${cfg.credentialsFile}" >&2
+                            exit 1
+                          fi
+                          # Copy to runtime dir - chmod 644 is safe because dir is 0700
+                          cp "${cfg.credentialsFile}" /run/n8n/credentials.json
+                          chmod 644 /run/n8n/credentials.json
+                          echo "CREDENTIALS_OVERWRITE_DATA_FILE=/run/n8n/credentials.json" >> "$ENV_FILE"
+                          echo "Credentials file configured: /run/n8n/credentials.json"
+                        ''}
+
+                        # Execution pruning settings
+                        echo "EXECUTIONS_DATA_PRUNE=${boolToString cfg.executionsPrune.enable}" >> "$ENV_FILE"
+                        echo "EXECUTIONS_DATA_MAX_AGE=${toString cfg.executionsPrune.maxAge}" >> "$ENV_FILE"
+                        echo "EXECUTIONS_DATA_PRUNE_MAX_COUNT=${toString cfg.executionsPrune.maxCount}" >> "$ENV_FILE"
+
+                        # Security: Block env access in Code nodes
+                        echo "N8N_BLOCK_ENV_ACCESS_IN_NODE=${boolToString cfg.blockEnvAccessInCode}" >> "$ENV_FILE"
+
+                        # Concurrency limit
+                        echo "N8N_CONCURRENCY_PRODUCTION_LIMIT=${toString cfg.concurrencyLimit}" >> "$ENV_FILE"
+
+                        # Node.js built-ins allowed in Code nodes (typed option)
+                        ${optionalString (cfg.allowBuiltinModules != [ ]) ''
+                          echo "NODE_FUNCTION_ALLOW_BUILTIN=${concatStringsSep "," cfg.allowBuiltinModules}" >> "$ENV_FILE"
+                        ''}
+
+                        # Extra environment variables (values escaped to prevent shell injection)
+                        ${concatStringsSep "\n" (mapAttrsToList (name: value: ''
+                          echo "${name}=${escapeShellArg value}" >> "$ENV_FILE"
+                        '') cfg.extraEnvironment)}
+
+                        # Community packages - enable support (actual installation via REST API service)
+                        ${optionalString (cfg.communityPackages != []) ''
+                          echo "N8N_COMMUNITY_PACKAGES_ENABLED=true" >> "$ENV_FILE"
+
+                          # Create the nodes directory for community packages, owned by n8n.
+                          # This script runs as root under the unit's UMask 0077: a plain
+                          # create would leave a missing .n8n root-owned 0700, and n8n could
+                          # not start. So each level is created as n8n:n8n 0700, parent first.
+                          install -d -o n8n -g n8n -m 0700 /var/lib/n8n/.n8n /var/lib/n8n/.n8n/nodes
+                        ''}
+
+                        # Fix npm cache ownership (ExecStartPre runs as root, but n8n needs write access)
+                        if [[ -d "/var/lib/n8n/.npm" ]]; then
+                          chown -R n8n:n8n /var/lib/n8n/.npm
+                        fi
+
+                        # Create data directories under StateDirectory for persistence and security
+                        # anki-decks: APKG output for image-to-anki workflow
+                        # jobs: async workflow status tracking (cleaned by n8n-cleanup-jobs timer)
+                        # cache: generated image/audio cache for Anki (cleaned by n8n-cleanup-cache timer)
+                        for dir in /var/lib/n8n/anki-decks /var/lib/n8n/jobs /var/lib/n8n/cache; do
+                          # Owned by n8n and private, made in one step (no root-owned window)
+                          if ! install -d -o n8n -g n8n -m 0700 "$dir"; then
+                            echo "ERROR: Failed to create $dir as n8n:n8n 0700" >&2
+                            exit 1
+                          fi
+                        done
+
+                        # Make readable only by n8n user (600 + dir 0700 = secure)
+                        chmod 600 "$ENV_FILE"
+'';
+
+  # Compare a workflow's source JSON (on stdin) with the deployed copy in n8n's database.
+  # Runs only as the n8n user: sudo -u n8n n8n-diagnose-workflow <name> < n8n-workflows/<name>.json
+  diagnoseWorkflowScript = pkgs.writeShellApplication {
+    name = "n8n-diagnose-workflow";
+    runtimeInputs = [ pkgs.jq pkgs.sqlite pkgs.coreutils pkgs.curl pkgs.gnugrep pkgs.gnused pkgs.systemd ];
+    text = builtins.readFile "${self}/scripts/diagnose-n8n-workflow.sh";
+  };
+
   # Secret file options that follow the same pattern: nullable path with Nix-store assertion
   secretFileOptions = [
     { attr = "encryptionKeyFile"; envVar = "N8N_ENCRYPTION_KEY"; label = "encryption key"; }
@@ -75,6 +225,14 @@ let
 in
 {
   options.services.n8n-tailscale = {
+    setupScript = mkOption {
+      type = types.package;
+      default = setupEnvScript;
+      readOnly = true;
+      internal = true;
+      description = "The root setup script of the n8n unit (read by tests).";
+    };
+
     enable = mkEnableOption "n8n workflow automation with Tailscale access";
 
     port = mkOption {
@@ -364,6 +522,16 @@ in
 
     users.groups.n8n = { };
 
+    # State from before the 0700 change is tightened on activation and boot. "z" only adjusts
+    # a path that exists and never creates one: n8n creates .n8n and its config itself.
+    systemd.tmpfiles.rules = [
+      "z /var/lib/n8n/.n8n 0700 n8n n8n -"
+      "z /var/lib/n8n/.n8n/config 0600 n8n n8n -"
+    ];
+
+    # The workflow diagnostic, run as n8n (see scripts/diagnose-n8n-workflow.sh).
+    environment.systemPackages = [ diagnoseWorkflowScript ];
+
     # Security assertions: prevent secrets in Nix store and require encryption key
     assertions = map mkStoreAssertion secretFileOptions ++ [
       {
@@ -405,6 +573,9 @@ in
         User = "n8n";
         Group = "n8n";
         StateDirectory = "n8n";
+        # The state directory and everything n8n writes in it are private to n8n.
+        StateDirectoryMode = "0700";
+        UMask = "0077";
         RuntimeDirectory = "n8n";
         RuntimeDirectoryMode = "0700";
         # Dash prefix: don't fail if file missing (allows service to start during initial setup)
@@ -412,144 +583,7 @@ in
         EnvironmentFile = "-/run/n8n/env";
         # Run setup as root (+ prefix) for reading secrets, then main process as n8n user
         ExecStartPre = [
-          ("+" + pkgs.writeShellScript "n8n-setup-env" ''
-                        set -euo pipefail
-
-                        ENV_FILE="/run/n8n/env"
-                        : > "$ENV_FILE"
-
-                        # Port configuration
-                        echo "N8N_PORT=${toString cfg.port}" >> "$ENV_FILE"
-
-                        # Bind to localhost only - access is via Tailscale Serve (HTTPS)
-                        echo "N8N_LISTEN_ADDRESS=127.0.0.1" >> "$ENV_FILE"
-
-                        # Privacy settings
-                        echo "N8N_DIAGNOSTICS_ENABLED=false" >> "$ENV_FILE"
-                        echo "N8N_VERSION_NOTIFICATIONS_ENABLED=false" >> "$ENV_FILE"
-
-                        # Security: disable public API by default (access via UI)
-                        echo "N8N_PUBLIC_API_DISABLED=true" >> "$ENV_FILE"
-
-                        # Load secret files into environment variables
-                        ${concatMapStrings mkSecretEnvSnippet secretFileOptions}
-
-                        # Admin password (if provided) - for REST API authentication
-                        ${optionalString (cfg.adminPasswordFile != null) ''
-                          if [[ ! -f "${cfg.adminPasswordFile}" ]]; then
-                            echo "ERROR: Admin password file not found: ${cfg.adminPasswordFile}" >&2
-                            exit 1
-                          fi
-                          ADMIN_PASSWORD=$(cat "${cfg.adminPasswordFile}")
-                          if [[ -z "$ADMIN_PASSWORD" ]]; then
-                            echo "ERROR: Admin password file is empty: ${cfg.adminPasswordFile}" >&2
-                            exit 1
-                          fi
-
-                          # Generate bcrypt hash using python
-                          ADMIN_HASH=$(${pkgs.python3.withPackages (ps: [ps.bcrypt])}/bin/python3 -c "
-            import bcrypt
-            import sys
-            password = sys.stdin.read().strip().encode()
-            hash = bcrypt.hashpw(password, bcrypt.gensalt(10))
-            print(hash.decode())
-            " <<< "$ADMIN_PASSWORD")
-
-                          # Update admin user password in database (create user if not exists)
-                          DB_PATH="/var/lib/n8n/.n8n/database.sqlite"
-                          if [[ -f "$DB_PATH" ]]; then
-                            # Check if admin user exists
-                            ADMIN_EXISTS=$(${pkgs.sqlite}/bin/sqlite3 "$DB_PATH" \
-                              "SELECT COUNT(*) FROM user WHERE email='admin@localhost.com';")
-
-                            if [[ "$ADMIN_EXISTS" -eq 0 ]]; then
-                              # Create admin user with generated UUID
-                              ADMIN_ID=$(${pkgs.util-linux}/bin/uuidgen)
-                              ${pkgs.sqlite}/bin/sqlite3 "$DB_PATH" "
-                                INSERT INTO user (id, email, firstName, lastName, password, role, disabled, createdAt, updatedAt)
-                                VALUES ('$ADMIN_ID', 'admin@localhost.com', 'Admin', 'User', '$ADMIN_HASH', 'global:owner', 0, datetime('now'), datetime('now'));
-                              "
-                              echo "Created admin user: admin@localhost.com"
-                            else
-                              # Update existing admin password
-                              ${pkgs.sqlite}/bin/sqlite3 "$DB_PATH" \
-                                "UPDATE user SET password='$ADMIN_HASH', updatedAt=datetime('now') WHERE email='admin@localhost.com';"
-                              echo "Updated admin user password"
-                            fi
-                          else
-                            echo "Database not yet created, admin password will be set on first n8n run"
-                          fi
-                        ''}
-
-                        # Credentials file (if provided)
-                        ${optionalString (cfg.credentialsFile != null) ''
-                          if [[ ! -f "${cfg.credentialsFile}" ]]; then
-                            echo "ERROR: Credentials file not found: ${cfg.credentialsFile}" >&2
-                            exit 1
-                          fi
-                          # Validate JSON syntax before copying (fail fast)
-                          if ! ${pkgs.jq}/bin/jq empty "${cfg.credentialsFile}" 2>/dev/null; then
-                            echo "ERROR: Credentials file is not valid JSON: ${cfg.credentialsFile}" >&2
-                            exit 1
-                          fi
-                          # Copy to runtime dir - chmod 644 is safe because dir is 0700
-                          cp "${cfg.credentialsFile}" /run/n8n/credentials.json
-                          chmod 644 /run/n8n/credentials.json
-                          echo "CREDENTIALS_OVERWRITE_DATA_FILE=/run/n8n/credentials.json" >> "$ENV_FILE"
-                          echo "Credentials file configured: /run/n8n/credentials.json"
-                        ''}
-
-                        # Execution pruning settings
-                        echo "EXECUTIONS_DATA_PRUNE=${boolToString cfg.executionsPrune.enable}" >> "$ENV_FILE"
-                        echo "EXECUTIONS_DATA_MAX_AGE=${toString cfg.executionsPrune.maxAge}" >> "$ENV_FILE"
-                        echo "EXECUTIONS_DATA_PRUNE_MAX_COUNT=${toString cfg.executionsPrune.maxCount}" >> "$ENV_FILE"
-
-                        # Security: Block env access in Code nodes
-                        echo "N8N_BLOCK_ENV_ACCESS_IN_NODE=${boolToString cfg.blockEnvAccessInCode}" >> "$ENV_FILE"
-
-                        # Concurrency limit
-                        echo "N8N_CONCURRENCY_PRODUCTION_LIMIT=${toString cfg.concurrencyLimit}" >> "$ENV_FILE"
-
-                        # Node.js built-ins allowed in Code nodes (typed option)
-                        ${optionalString (cfg.allowBuiltinModules != [ ]) ''
-                          echo "NODE_FUNCTION_ALLOW_BUILTIN=${concatStringsSep "," cfg.allowBuiltinModules}" >> "$ENV_FILE"
-                        ''}
-
-                        # Extra environment variables (values escaped to prevent shell injection)
-                        ${concatStringsSep "\n" (mapAttrsToList (name: value: ''
-                          echo "${name}=${escapeShellArg value}" >> "$ENV_FILE"
-                        '') cfg.extraEnvironment)}
-
-                        # Community packages - enable support (actual installation via REST API service)
-                        ${optionalString (cfg.communityPackages != []) ''
-                          echo "N8N_COMMUNITY_PACKAGES_ENABLED=true" >> "$ENV_FILE"
-
-                          # Create nodes directory for community packages
-                          NODES_DIR="/var/lib/n8n/.n8n/nodes"
-                          mkdir -p "$NODES_DIR"
-                          chown n8n:n8n "$NODES_DIR"
-                        ''}
-
-                        # Fix npm cache ownership (ExecStartPre runs as root, but n8n needs write access)
-                        if [[ -d "/var/lib/n8n/.npm" ]]; then
-                          chown -R n8n:n8n /var/lib/n8n/.npm
-                        fi
-
-                        # Create data directories under StateDirectory for persistence and security
-                        # anki-decks: APKG output for image-to-anki workflow
-                        # jobs: async workflow status tracking (cleaned by n8n-cleanup-jobs timer)
-                        # cache: generated image/audio cache for Anki (cleaned by n8n-cleanup-cache timer)
-                        for dir in /var/lib/n8n/anki-decks /var/lib/n8n/jobs /var/lib/n8n/cache; do
-                          mkdir -p "$dir"
-                          if ! chown n8n:n8n "$dir"; then
-                            echo "ERROR: Failed to set ownership of $dir to n8n:n8n" >&2
-                            exit 1
-                          fi
-                        done
-
-                        # Make readable only by n8n user (600 + dir 0700 = secure)
-                        chmod 600 "$ENV_FILE"
-          '')
+          ("+" + setupEnvScript)
         ];
       };
 

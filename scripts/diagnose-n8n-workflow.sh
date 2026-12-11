@@ -3,10 +3,35 @@
 # Diagnostic script for n8n workflow deployment issues
 # Compares source workflow file against deployed database version
 #
-# Usage: ./diagnose-n8n-workflow.sh <workflow-name>
-# Example: ./diagnose-n8n-workflow.sh image-to-anki-worker
+# Installed by modules/services/n8n.nix as n8n-diagnose-workflow. It reads n8n's private
+# state directory, so it runs only as the n8n user, never as root, and takes the source
+# workflow JSON on stdin (the caller's checkout need not be readable by n8n):
+#
+#   sudo -u n8n n8n-diagnose-workflow <workflow-name> < n8n-workflows/<workflow-name>.json
+#   e.g. sudo -u n8n n8n-diagnose-workflow image-to-anki-worker < n8n-workflows/image-to-anki-worker.json
+#
+# The database is opened read-only (sqlite3 -readonly).
 
 set -euo pipefail
+
+WORKFLOW_NAME="${1:-}"
+if [[ ! "$WORKFLOW_NAME" =~ ^[a-zA-Z0-9_-]+$ ]]; then
+  echo "Usage: sudo -u n8n n8n-diagnose-workflow <workflow-name> < n8n-workflows/<workflow-name>.json" >&2
+  exit 1
+fi
+RUN_AS="sudo -u n8n n8n-diagnose-workflow $WORKFLOW_NAME < n8n-workflows/$WORKFLOW_NAME.json"
+
+# n8n's state directory is 0700 n8n: only the n8n user may read it, and root must not write it.
+if [[ "$(id -un)" != n8n ]]; then
+  echo "ERROR: run this as the n8n user, never as root:" >&2
+  echo "  $RUN_AS" >&2
+  exit 1
+fi
+if [[ -t 0 ]]; then
+  echo "ERROR: give the source workflow JSON on stdin:" >&2
+  echo "  $RUN_AS" >&2
+  exit 1
+fi
 
 # Check required dependencies
 for cmd in jq sqlite3 sha256sum curl; do
@@ -33,21 +58,15 @@ if [[ ! -x "$N8N_BIN" ]]; then
   exit 1
 fi
 
-WORKFLOW_NAME="${1:-}"
-if [[ -z "$WORKFLOW_NAME" ]]; then
-  echo "Usage: $0 <workflow-name>" >&2
-  echo "Example: $0 image-to-anki-worker" >&2
-  exit 1
-fi
-
 # Paths
 N8N_DIR="/var/lib/n8n"
 # n8n stores its database in ~/.n8n/ which is /var/lib/n8n/.n8n/ when run as n8n user
 DB_PATH="$N8N_DIR/.n8n/database.sqlite"
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(dirname "$SCRIPT_DIR")"
-SOURCE_DIR="$REPO_ROOT/n8n-workflows"
-SOURCE_FILE="$SOURCE_DIR/${WORKFLOW_NAME}.json"
+SOURCE_NAME="n8n-workflows/${WORKFLOW_NAME}.json"
+SOURCE_FILE=$(mktemp)
+TEMP_EXPORT=$(mktemp)
+trap 'rm -f "$SOURCE_FILE" "$TEMP_EXPORT" "${TEMP_EXPORT}.tmp"' EXIT
+cat > "$SOURCE_FILE"
 
 # Colors for output
 RED='\033[0;31m'
@@ -59,15 +78,15 @@ NC='\033[0m' # No Color
 echo -e "${BLUE}=== n8n Workflow Diagnostic Tool ===${NC}"
 echo -e "Workflow: ${YELLOW}${WORKFLOW_NAME}${NC}\n"
 
-# Check if source file exists
-if [[ ! -f "$SOURCE_FILE" ]]; then
-  echo -e "${RED}ERROR: Source file not found: $SOURCE_FILE${NC}" >&2
+# Check that stdin carried something
+if [[ ! -s "$SOURCE_FILE" ]]; then
+  echo -e "${RED}ERROR: Source JSON on stdin is empty${NC}" >&2
   exit 1
 fi
 
 # Validate source file is valid JSON
 if ! jq empty "$SOURCE_FILE" 2>/dev/null; then
-  echo -e "${RED}ERROR: Source file is not valid JSON: $SOURCE_FILE${NC}" >&2
+  echo -e "${RED}ERROR: Source JSON on stdin is not valid JSON${NC}" >&2
   exit 1
 fi
 
@@ -87,7 +106,7 @@ if [[ ! "$WORKFLOW_ID" =~ ^[a-zA-Z0-9_-]+$ ]]; then
 fi
 
 echo -e "${BLUE}[1] Source File Analysis${NC}"
-echo "  File: $SOURCE_FILE"
+echo "  File: $SOURCE_NAME (stdin)"
 echo "  Workflow ID: $WORKFLOW_ID"
 echo "  Nodes count: $(jq '.nodes | length' "$SOURCE_FILE")"
 echo "  Connections count: $(jq '.connections | length' "$SOURCE_FILE")"
@@ -95,18 +114,16 @@ echo ""
 
 # Check if workflow exists in database
 echo -e "${BLUE}[2] Database Check${NC}"
-DB_EXISTS=$(sqlite3 "$DB_PATH" "SELECT COUNT(*) FROM workflow_entity WHERE id='$WORKFLOW_ID';")
+DB_EXISTS=$(sqlite3 -readonly "$DB_PATH" "SELECT COUNT(*) FROM workflow_entity WHERE id='$WORKFLOW_ID';")
 if [[ "$DB_EXISTS" == "0" ]]; then
   echo -e "${RED}  ✗ Workflow NOT found in database${NC}"
-  echo -e "  ${YELLOW}Action: Run 'n8n import:workflow --input=$SOURCE_FILE' to create it${NC}"
+  echo -e "  ${YELLOW}Action: Run 'n8n import:workflow --input=$SOURCE_NAME' as n8n to create it${NC}"
   exit 0
 else
   echo -e "${GREEN}  ✓ Workflow found in database${NC}"
 fi
 
 # Export current workflow from database
-TEMP_EXPORT=$(mktemp)
-trap 'rm -f "$TEMP_EXPORT" "${TEMP_EXPORT}.tmp"' EXIT
 
 echo -e "\n${BLUE}[3] Exporting Current Database Version${NC}"
 EXPORT_ERR=$(N8N_USER_FOLDER="$N8N_DIR" N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS=false "$N8N_BIN" export:workflow --id="$WORKFLOW_ID" --output="$TEMP_EXPORT" 2>&1 >/dev/null) || {
@@ -167,10 +184,10 @@ fi
 
 # Check for duplicates
 echo -e "\n${BLUE}[7] Duplicate Workflow Check${NC}"
-DUPLICATE_COUNT=$(sqlite3 "$DB_PATH" "SELECT COUNT(*) FROM workflow_entity WHERE name=(SELECT name FROM workflow_entity WHERE id='$WORKFLOW_ID');")
+DUPLICATE_COUNT=$(sqlite3 -readonly "$DB_PATH" "SELECT COUNT(*) FROM workflow_entity WHERE name=(SELECT name FROM workflow_entity WHERE id='$WORKFLOW_ID');")
 if [[ "$DUPLICATE_COUNT" -gt 1 ]]; then
   echo -e "${RED}  ✗ Found $DUPLICATE_COUNT workflows with the same name!${NC}"
-  sqlite3 "$DB_PATH" "SELECT id, name, active, updatedAt FROM workflow_entity WHERE name=(SELECT name FROM workflow_entity WHERE id='$WORKFLOW_ID');" | while read -r line; do
+  sqlite3 -readonly "$DB_PATH" "SELECT id, name, active, updatedAt FROM workflow_entity WHERE name=(SELECT name FROM workflow_entity WHERE id='$WORKFLOW_ID');" | while read -r line; do
     echo "    $line"
   done
 else
@@ -187,7 +204,7 @@ if [[ -n "$WEBHOOK_PATH" && "$WEBHOOK_PATH" != "null" ]]; then
     echo -e "${YELLOW}  Webhook path contains unexpected characters, skipping DB check${NC}"
     WEBHOOK_COUNT=0
   else
-    WEBHOOK_COUNT=$(sqlite3 "$DB_PATH" "SELECT COUNT(*) FROM webhook_entity WHERE webhookPath='$WEBHOOK_PATH';")
+    WEBHOOK_COUNT=$(sqlite3 -readonly "$DB_PATH" "SELECT COUNT(*) FROM webhook_entity WHERE webhookPath='$WEBHOOK_PATH';")
   fi
   echo "  Registered in database: $WEBHOOK_COUNT"
   if [[ "$WEBHOOK_COUNT" -gt 1 ]]; then
@@ -233,13 +250,13 @@ if [[ "$SOURCE_HASH" != "$DB_HASH" ]]; then
   echo "  - Database still contains old workflow definition"
   echo "  - Service restarts load old code from database"
   echo ""
-  N8N_ENV="N8N_USER_FOLDER=$N8N_DIR N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS=false"
-  echo -e "${BLUE}Recommended fix:${NC}"
+  N8N_ENV="sudo -u n8n N8N_USER_FOLDER=$N8N_DIR N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS=false"
+  echo -e "${BLUE}Recommended fix (as n8n, never as root):${NC}"
   echo "  1. Delete existing workflow: $N8N_ENV $N8N_BIN delete:workflow --id='$WORKFLOW_ID'"
-  echo "  2. Re-import from source: $N8N_ENV $N8N_BIN import:workflow --input='$SOURCE_FILE'"
+  echo "  2. Re-import from source: copy $SOURCE_NAME to a file n8n can read, then: $N8N_ENV $N8N_BIN import:workflow --input=<that file>"
   echo "  3. Activate workflow: $N8N_ENV $N8N_BIN update:workflow --id='$WORKFLOW_ID' --active=true"
   echo "  4. Restart n8n: sudo systemctl restart n8n"
-  echo "  5. Verify: ./scripts/diagnose-n8n-workflow.sh $WORKFLOW_NAME"
+  echo "  5. Verify: $RUN_AS"
 else
   echo -e "${GREEN}  ✓ Workflows are IDENTICAL${NC}"
   echo "  The database version matches the source file."
