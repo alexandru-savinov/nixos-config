@@ -289,8 +289,8 @@ formatting failures.
 1. **State the hypothesis** — one sentence: *"I believe the root cause is X because Y."* Name the exact option, file, or behavior.
 2. **Design a minimal test** — the smallest command that confirms or refutes the hypothesis *without making changes*:
    ```bash
-   nix build --dry-run --no-update-lock-file --option allow-import-from-derivation false \
-     .#nixosConfigurations.rpi5-full.config.system.build.toplevel > /tmp/dry-run.txt 2>&1  # capture current state; read the whole file
+   out=$(mktemp) && rc=0 && nix build --dry-run --no-update-lock-file --option allow-import-from-derivation false \
+     .#nixosConfigurations.rpi5-full.config.system.build.toplevel > "$out" 2>&1 || rc=$?; echo "exit $rc, output in $out"  # capture current state; read the whole file
    nix eval .#nixosConfigurations.rpi5-full.config.<option>                   # inspect value
    grep -r "optionName" modules/                                              # find where it's set
    ```
