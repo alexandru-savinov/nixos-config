@@ -14,7 +14,7 @@
 // Each picture goes right after the paragraph of its chapter whose text ends with `anchor`
 // (the zero-based `nth` match when the anchor repeats). Tom Sawyer also specifies a 1-based
 // `after` paragraph, which must be at or beyond the anchor. The server reads JPEGs from imagesDir.
-const fs = require("fs"), path = require("path"), crypto = require("crypto");
+const fs = require("fs"), path = require("path"), crypto = require("crypto"), zlib = require("zlib");
 
 const OLD_LETTERS = { "ѣ": "е", "і": "и", "ѳ": "ф", "ѵ": "и" };
 // Only apply grammatical changes to reviewed forms. For example, an -ія noun ends
@@ -574,25 +574,41 @@ const fill = (o) => tpl
   .replace("%%PREV%%", () => o.prev).replace("%%NEXT%%", () => o.next)
   .replace("%%ISCH%%", () => o.isCh ? "true" : "false").replace("%%BODY%%", () => o.body);
 
-// A PNG: the signature, then whole chunks (length, type, data, CRC): one IHDR of 13 bytes,
-// first; at least one IDAT; an empty IEND that ends the file. Each rule is its own line, and
-// test.js has a figure that only that line refuses.
+// A PNG a decoder will draw: the signature, then whole chunks (length, type, data, CRC): one
+// IHDR of 13 bytes, first, with a valid non-interlaced format; the IDAT chunks in one unbroken
+// run, whose zlib stream inflates to exactly the size IHDR implies; an empty IEND that ends the
+// file (no IDAT at all fails the inflate). Each rule is its own line, and test.js has a
+// figure that only that line refuses.
+// colour type -> [samples per pixel, allowed bit depths]
+const PNG_BITS = { 0: [1, [1, 2, 4, 8, 16]], 2: [3, [8, 16]], 3: [1, [1, 2, 4, 8]], 4: [2, [8, 16]], 6: [4, [8, 16]] };
 function isPng(b) {
   if (b.length < 8 || !b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return false;
-  let at = 8, n = 0, idat = false;
+  let at = 8, n = 0, ihdr = null, idatRun = 0;               // idatRun: 0 before, 1 inside, 2 after the IDAT run
+  const idat = [];
   while (at + 12 <= b.length) {
     const len = b.readUInt32BE(at), type = b.toString("latin1", at + 4, at + 8);
     if (at + 12 + len > b.length) return false;              // the chunk fits the file
+    const data = b.subarray(at + 8, at + 8 + len);
     if (n === 0 && type !== "IHDR") return false;              // PNG-GUARD ihdr-first
     if (type === "IHDR" && len !== 13) return false;           // PNG-GUARD ihdr-13
-    if (type === "IHDR" && n > 0) return false;                // PNG-GUARD one-ihdr
-    if (type === "IDAT") idat = true;
+    if (type === "IHDR" && ihdr) return false;                 // PNG-GUARD one-ihdr
+    if (type === "IHDR") {
+      ihdr = { w: data.readUInt32BE(0), h: data.readUInt32BE(4), depth: data[8], colour: data[9] };
+      const f = PNG_BITS[ihdr.colour];
+      if (!ihdr.w || !ihdr.h || !f || !f[1].includes(ihdr.depth) || data[10] || data[11] || data[12]) return false; // PNG-GUARD ihdr-format
+      ihdr.bits = f ? f[0] * ihdr.depth : 0;
+    }
+    if (type === "IDAT" && idatRun === 2) return false;        // PNG-GUARD idat-run
+    if (type === "IDAT") { idatRun = 1; idat.push(data); } else if (idatRun === 1) idatRun = 2;
     at += 12 + len;
     n++;
     if (type === "IEND") {
       if (len !== 0) return false;                             // PNG-GUARD iend-empty
-      if (!idat) return false;                                 // PNG-GUARD idat
       if (at !== b.length) return false;                       // PNG-GUARD iend-last
+      let raw = null;
+      try { raw = zlib.inflateSync(Buffer.concat(idat)); } catch (e) { /* refused on the next line */ }
+      if (raw === null) return false;                          // PNG-GUARD inflate
+      if (raw.length !== ihdr.h * (1 + Math.ceil(ihdr.w * ihdr.bits / 8))) return false; // PNG-GUARD data-length
       return true;
     }
   }

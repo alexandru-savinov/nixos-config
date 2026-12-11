@@ -5,6 +5,7 @@ const path = require("node:path");
 const net = require("node:net");
 const vm = require("node:vm");
 const { spawn, spawnSync } = require("node:child_process");
+const zlib = require("node:zlib");
 const { test } = require("node:test");
 
 const [build, tpl, kapitan, dochka, pictures, tom, flatland, figures, server] = process.argv.slice(2);
@@ -378,16 +379,34 @@ test("Flatland: a figure file that is missing or not a PNG fails the build", t =
   assert.equal(IHDR.toString("latin1", 4, 8), "IHDR");
   assert.equal(IEND.toString("latin1", 4, 8), "IEND");
   assert.ok(MIDDLE.includes(Buffer.from("IDAT")));
-  // Codex #750 r1: one figure per rule in isPng, which only that rule refuses (checked by
-  // removing each PNG-GUARD line in turn: each removal fails this test).
+  // The real figure's chunks: PLTE and pHYs, then its one IDAT.
+  const parts = []; for (let at = 33; at < good.length - 12;) { const l = good.readUInt32BE(at); parts.push({ type: good.toString("latin1", at + 4, at + 8), raw: good.subarray(at, at + 12 + l), data: good.subarray(at + 8, at + 8 + l) }); at += 12 + l; }
+  const BEFORE = Buffer.concat(parts.filter(p => p.type !== "IDAT").map(p => p.raw));
+  const Z = Buffer.concat(parts.filter(p => p.type === "IDAT").map(p => p.data));
+  assert.deepEqual(parts.map(p => p.type), ["PLTE", "pHYs", "IDAT"]);
+  const withIdat = (...idats) => Buffer.concat([SIG, IHDR, BEFORE, ...idats, IEND]);
+  assert.ok(withIdat(...parts.filter(p => p.type === "IDAT").map(p => p.raw)).equals(good)); // the builder reproduces the real file
+  const ihdrWith = (k, v) => { const c = Buffer.from(IHDR); c[8 + k] = v; return c; };
+  // Codex #750 r1 and r2: one figure per rule in isPng, which only that rule refuses (checked
+  // by removing each PNG-GUARD line in turn: each removal fails this test).
   const onlyOne = {
-    "ihdr-first": Buffer.concat([SIG, chunk("tEXt", Buffer.alloc(13)), MIDDLE, IEND]),
+    "ihdr-first": Buffer.concat([SIG, chunk("tEXt", Buffer.alloc(13)), IHDR, MIDDLE, IEND]),
     "ihdr-13": Buffer.concat([SIG, chunk("IHDR", Buffer.concat([IHDR.subarray(8, 21), Buffer.alloc(1)])), MIDDLE, IEND]),
     "one-ihdr": Buffer.concat([SIG, IHDR, IHDR, MIDDLE, IEND]),
+    "ihdr-format": Buffer.concat([SIG, ihdrWith(10, 1), MIDDLE, IEND]),                 // compression method 1
+    "idat-run": withIdat(chunk("IDAT", Z.subarray(0, 100)), chunk("tEXt", Buffer.alloc(4)), chunk("IDAT", Z.subarray(100))),
     "iend-empty": Buffer.concat([SIG, IHDR, MIDDLE, chunk("IEND", Buffer.alloc(4))]),
-    "idat": Buffer.concat([SIG, IHDR, IEND]),
     "iend-last": Buffer.concat([good, chunk("tEXt", Buffer.alloc(4))]),
+    "inflate": withIdat(chunk("IDAT", Z.subarray(0, Z.length - 20))),                   // a truncated zlib stream
+    "data-length": withIdat(chunk("IDAT", zlib.deflateSync(Buffer.concat([zlib.inflateSync(Z), Buffer.alloc(1)])))),
   };
+  const more = [
+    withIdat(chunk("IDAT", Buffer.alloc(0))),                                              // one empty IDAT
+    Buffer.concat([SIG, IHDR, BEFORE, IEND]),                                              // no IDAT
+    Buffer.concat([SIG, ihdrWith(12, 1), MIDDLE, IEND]),                                   // interlaced
+    Buffer.concat([SIG, ihdrWith(9, 5), MIDDLE, IEND]),                                    // colour type 5
+    withIdat(chunk("IDAT", zlib.deflateSync(zlib.inflateSync(Z).subarray(1)))),            // one byte short
+  ];
   for (const bad of [
     Buffer.from("<html>not a picture</html>"),
     SIG,                                                   // the signature alone
@@ -396,6 +415,7 @@ test("Flatland: a figure file that is missing or not a PNG fails the build", t =
     Buffer.concat([good, Buffer.from("trailing")]),        // bytes after IEND
     Buffer.concat([SIG, good.subarray(good.length - 12)]), // signature + IEND, no IHDR
     ...Object.values(onlyOne),
+    ...more,
   ]) {
     fs.writeFileSync(path.join(dir, "ill_007.png"), bad);
     fails(notPng);
