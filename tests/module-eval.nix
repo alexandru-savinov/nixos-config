@@ -453,6 +453,146 @@ let
       ];
     };
 
+    # The state directory is private to the service user (Mythos G 12-08 item 5,
+    # SOC 12-11 item 3). Shape only: tests/n8n-declarative.nix checks the modes
+    # on a fresh VM, with community packages on (the .n8n/nodes handoff).
+    n8n-state-dir-private =
+      let
+        inherit (nixpkgs) lib;
+        cfg = evalConfig {
+          modules = [
+            ../modules/services/n8n.nix
+            {
+              services.n8n-tailscale = {
+                enable = true;
+                encryptionKeyFile = "/run/secrets/n8n-encryption-key";
+                tailscaleServe.enable = false;
+                communityPackages = [ "n8n-nodes-example" ];
+                adminPasswordFile = "/run/secrets/n8n-admin-password";
+                workflows = [ "/etc/n8n-test-workflow.json" ];
+              };
+            }
+          ];
+        };
+        sc = cfg.systemd.services.n8n.serviceConfig;
+        # The root setup script ExecStartPre runs; ExecStartPre itself holds "+<path>".
+        setup = cfg.services.n8n-tailscale.setupScript or null;
+        pre = if setup == null then "" else setup.text or "";
+        preWired = setup != null && builtins.elem (toString setup) (map toString (lib.toList (cfg.systemd.services.n8n-setup.serviceConfig.ExecStart or [ ])));
+        rules = cfg.systemd.tmpfiles.rules or [ ];
+        diag = lib.findFirst (p: (p.name or "") == "n8n-diagnose-workflow") null cfg.environment.systemPackages;
+        diagText = if diag == null then "" else diag.text or "";
+        # Every line that opens the database: sqlite3 on "$DB_PATH".
+        sqlitePre = builtins.filter (l: lib.hasInfix "sqlite3" l && !(lib.hasPrefix "#" (lib.trim l))) (lib.splitString "\n" pre);
+        sqliteSync = builtins.filter (l: lib.hasInfix "sqlite3" l && !(lib.hasPrefix "#" (lib.trim l)))
+          (lib.splitString "\n" (cfg.systemd.services.n8n-workflow-sync.script or ""));
+        # Every sqlite3 invocation in the diagnostic (a "sqlite3 -" line; the database is
+        # then reached through it).
+        sqliteCalls = builtins.filter (l: lib.hasInfix "sqlite3 -" l && !(lib.hasPrefix "#" (lib.trim l)))
+          (lib.splitString "\n" diagText);
+        checks = {
+          stateDirMode = (sc.StateDirectoryMode or null) == "0700";
+          umask = (sc.UMask or null) == "0077";
+          # No tmpfiles z rule under the n8n-owned state dir: tmpfiles refuses the unsafe
+          # path transition to a root-owned child, so the setup hands such children back.
+          noTmpfilesInState = !(builtins.any (r: lib.hasInfix "/var/lib/n8n/" r) rules);
+          # Root hands a root-owned managed directory back without following links:
+          # find -P discovers it, -execdir chown -h changes it from inside its parent.
+          rootHandback = lib.hasInfix "-type d -user root -execdir chown -h n8n:n8n {} +" pre;
+          configModeAsN8n = lib.hasInfix "runuser -u n8n -- chmod 0600 /var/lib/n8n/.n8n/config" pre;
+          # The setup runs as root under the same umask: every directory it makes is
+          # created owned by n8n, parent before child, never by a bare mkdir -p.
+          # The root setup never creates, chowns or writes inside the state directory as
+          # root: directories are made by n8n itself (runuser), after refusing a symlink,
+          # and the admin-password update runs as n8n too.
+          handoffParentFirst = lib.hasInfix "runuser -u n8n -- install -d -m 0700 /var/lib/n8n/.n8n /var/lib/n8n/.n8n/nodes" pre;
+          dataDirsHandoff = lib.hasInfix ''runuser -u n8n -- install -d -m 0700 "$dir"'' pre;
+          refusesSymlinks = lib.hasInfix ''[[ -L "$p" ]]'' pre;
+          noRootChownInstall = !(lib.hasInfix "install -d -o" pre);
+          preRead = lib.hasInfix "ENV_FILE" pre;
+          inherit preWired;
+          noMkdir = !(lib.hasInfix "mkdir" pre);
+          adminSqliteAsN8n = sqlitePre != [ ] && builtins.all (l: lib.hasInfix "runuser -u n8n --" l) sqlitePre;
+          # No sqlite3 call reads an rc file (n8n's home is its state dir), and the
+          # root setup takes the admin count only as a plain number, never as arithmetic.
+          noSqliteRc = sqliteSync != [ ] && builtins.all (l: lib.hasInfix "-init /dev/null" l) (sqlitePre ++ sqliteCalls ++ sqliteSync);
+          adminCountChecked = lib.hasInfix ''[[ ! "$ADMIN_EXISTS" =~ ^[0-9]+$ ]]'' pre && !(lib.hasInfix ''"$ADMIN_EXISTS" -eq'' pre);
+          # The diagnostic: installed, n8n-only with the exact command, stdin source,
+          # reads the database only with sqlite3 -readonly (no n8n CLI, which migrates),
+          # makes no network request, compares settings too, and sanitizes what it prints.
+          diagInstalled = diag != null;
+          diagUserGuard = lib.hasInfix ''if [[ "$(id -un)" != n8n ]]'' diagText
+            && lib.hasInfix "sudo -u n8n n8n-diagnose-workflow" diagText;
+          diagStdin = lib.hasInfix "SOURCE_FILE=" diagText && !(lib.hasInfix "REPO_ROOT" diagText);
+          diagReadonly = sqliteCalls != [ ] && builtins.all (l: lib.hasInfix "sqlite3 -readonly " l) sqliteCalls;
+          diagNoNetwork = !(lib.hasInfix "curl" diagText) && !(lib.hasInfix "wget" diagText);
+          diagNoN8nCli = !(lib.hasInfix "export:workflow" diagText) && !(lib.hasInfix "N8N_BIN" diagText);
+          diagComparesSettings = lib.hasInfix ".settings" diagText;
+          diagSanitizes = lib.hasInfix "clean()" diagText && !(lib.hasInfix "echo -e" diagText);
+          # Printed values are JSON strings (newlines visibly escaped); the id is checked
+          # inside jq; the verdict is on the published version n8n runs.
+          diagEscapes = lib.hasInfix "@json" diagText && lib.hasInfix ''test("\\A[A-Za-z0-9_-]+\\z")'' diagText;
+          diagPublished = lib.hasInfix "workflow_history" diagText && lib.hasInfix "activeVersionId" diagText;
+          diagWebhookScoped = lib.hasInfix "AND workflowId='$WORKFLOW_ID'" diagText;
+        };
+        failed = builtins.attrNames (lib.filterAttrs (_: v: !v) checks);
+      in
+      if failed == [ ] then true
+      else builtins.throw "FAIL: n8n state directory — failed checks: ${builtins.toJSON failed}";
+
+    # The root setup is its own unit with nothing n8n writes in its environment; the env
+    # file systemd loads for n8n, and the copied credentials, live in a root-owned
+    # directory; no root unit loads that env file.
+    n8n-runtime-env-root =
+      let
+        inherit (nixpkgs) lib;
+        mk = extra: evalConfig {
+          modules = [
+            ../modules/services/n8n.nix
+            {
+              services.n8n-tailscale = {
+                enable = true;
+                encryptionKeyFile = "/run/secrets/n8n-encryption-key";
+                tailscaleServe.enable = false;
+                workflows = [ "/etc/n8n-test-workflow.json" ];
+                communityPackages = [ "n8n-nodes-example" ];
+                adminPasswordFile = "/run/secrets/n8n-admin-password";
+              } // extra;
+            }
+          ];
+        };
+        cfg = mk { credentialsFile = "/run/secrets/n8n-credentials.json"; };
+        noCreds = mk { };
+        svcs = cfg.systemd.services;
+        envOf = u: lib.toList (svcs.${u}.serviceConfig.EnvironmentFile or [ ]);
+        allEnvFiles = lib.concatMap (u: lib.toList (u.serviceConfig.EnvironmentFile or [ ])) (builtins.attrValues svcs);
+        execs = u: lib.concatMap (k: map toString (lib.toList (svcs.${u}.serviceConfig.${k} or [ ])))
+          [ "ExecStartPre" "ExecStart" "ExecStartPost" "ExecStop" "ExecStopPost" "ExecReload" ];
+        elevated = u: builtins.any (e: lib.hasPrefix "+" e || lib.hasPrefix "!" e) (execs u);
+        isRoot = u: (svcs.${u}.serviceConfig.User or "root") == "root";
+        n8nUnits = builtins.filter (n: lib.hasPrefix "n8n" n) (builtins.attrNames svcs);
+        setupText = s: s.services.n8n-tailscale.setupScript.text or "";
+        st = svcs.n8n-setup.serviceConfig;
+        checks = {
+          n8nEnv = envOf "n8n" == [ "-/run/n8n-setup/env" ];
+          noElevatedSteps = !(builtins.any elevated n8nUnits);
+          rootUnitsLoadNoEnvFile = builtins.all (u: !(isRoot u) || envOf u == [ ]) n8nUnits;
+          setupUnit = (st.Type or null) == "oneshot" && (st.User or null) == "root" && (st.UMask or null) == "0077"
+            && (svcs.n8n-setup.environment.HOME or null) == "/root" && envOf "n8n-setup" == [ ]
+            && !(st.RemainAfterExit or false);
+          n8nRequiresSetup = builtins.elem "n8n-setup.service" (svcs.n8n.requires or [ ])
+            && builtins.elem "n8n-setup.service" (svcs.n8n.after or [ ]);
+          tmpfilesDir = builtins.elem "d /run/n8n-setup 0750 root n8n -" (cfg.systemd.tmpfiles.rules or [ ]);
+          setupDirFirst = lib.hasInfix "install -d -m 0750 -o root -g n8n \"$SETUP_DIR\"" (setupText cfg);
+          noServiceUserDir = builtins.all (f: !(lib.hasInfix "/run/n8n/" (toString f))) allEnvFiles;
+          credsInstalled = lib.hasInfix "install -m 0640 -o root -g n8n" (setupText cfg);
+          staleCredsRemoved = lib.hasInfix "rm -f \"$SETUP_DIR/credentials.json\"" (setupText noCreds);
+        };
+        failed = builtins.attrNames (lib.filterAttrs (_: v: !v) checks);
+      in
+      if failed == [ ] then true
+      else builtins.throw "FAIL: n8n runtime env — failed checks: ${builtins.toJSON failed}";
+
     n8n-disabled = shouldEval "n8n: disabled" {
       modules = [
         ../modules/services/n8n.nix
@@ -2794,7 +2934,7 @@ let
             (extend (on ++ [{ services.n8n-tailscale.extraEnvironment.GENERIC_TIMEZONE = "Europe/Chisinau"; }]))
             modelWall;
           unitEnvFileRejected = fires
-            (extend (on ++ [{ systemd.services.n8n.serviceConfig.EnvironmentFile = lib.mkForce [ "-/run/n8n/env" "/run/agenix/openrouter-api-key" ]; }]))
+            (extend (on ++ [{ systemd.services.n8n.serviceConfig.EnvironmentFile = lib.mkForce [ "-/run/n8n-setup/env" "/run/agenix/openrouter-api-key" ]; }]))
             modelWall;
           modelKeyRejectedWhileOff = fires
             (extend [{ services.n8n-tailscale.openrouterApiKeyFile = "/run/agenix/openrouter-api-key"; }])

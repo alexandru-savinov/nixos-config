@@ -24,7 +24,7 @@ let
   modelVendors = "OPENROUTER|OPENAI|ANTHROPIC|CLAUDE|GEMINI|GOOGLE|VERTEX|MISTRAL|GROQ|COHERE|DEEPSEEK|XAI|GROK|PERPLEXITY|TOGETHER|FIREWORKS|HUGGINGFACE|HF|REPLICATE|OLLAMA|AZURE_OPENAI|BEDROCK|JEV";
   # Fail closed for vendors not in the list: any credential-shaped name is
   # refused too. n8n's own secret (N8N_ENCRYPTION_KEY) never passes through
-  # these attrsets; the wrapper writes it into /run/n8n/env from the file.
+  # these attrsets; the wrapper writes it into /run/n8n-setup/env from the file.
   # The credential word may sit anywhere in the name (FOO_API_KEY_ID,
   # FOO_SECRET_ARN, FOO_TOKEN_V2 are all refused), not only at its end.
   credentialShaped = ".*(API_?KEY|TOKEN|SECRET|PASSWORD|CREDENTIALS?).*";
@@ -39,7 +39,7 @@ let
   # The wrapper's only EnvironmentFile is the one its root ExecStartPre
   # writes from the typed options above; anything else is a side door.
   envFiles = lib.toList (serviceConfig.EnvironmentFile or [ ]);
-  extraEnvFiles = builtins.filter (f: f != "-/run/n8n/env") envFiles;
+  extraEnvFiles = builtins.filter (f: f != "-/run/n8n-setup/env") envFiles;
   credentialKeys = builtins.filter (k: serviceConfig ? ${k})
     [ "LoadCredential" "LoadCredentialEncrypted" "SetCredential" "SetCredentialEncrypted" ];
 
