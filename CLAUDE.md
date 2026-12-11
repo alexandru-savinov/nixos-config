@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-**rpi5 host rule:** On the rpi5 host itself, agents run evaluations and dry runs only. No `nix build`, `nix flake check`, `nix-store --realise`, image builds, `nix fmt` or other checkout writes, and no `nixos-rebuild` of any kind. Every build or switch of an rpi5 target is the owner's, per the Owner override in docs/rpi5-switch-cache-check.md. This rule overrides any recipe in this file or in the repository's docs.
+**rpi5 host rule:** On the rpi5 host itself, agents run evaluations and dry runs only. No `nix build`, `nix flake check`, `nix-store --realise`, image builds, `nix fmt` or other checkout writes, and no `nixos-rebuild` of any kind. Every build or switch of an rpi5 target is the owner's, by `scripts/rpi5-gate.sh switch` (docs/rpi5-switch-cache-check.md). This rule overrides any recipe in this file or in the repository's docs.
 
 **Pi cache gate:** every Pi build or switch line anywhere in this repo is subject to this gate; none is a standalone instruction. See `docs/rpi5-switch-cache-check.md`.
 
@@ -12,10 +12,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 | Task | Command | Notes |
 |------|---------|-------|
-| Cache gate (first) | see `docs/rpi5-switch-cache-check.md` | **Before any build or switch of `rpi5-full`**: dry run on the Pi, read the list, stop on any kernel/firmware build. On the Pi the dry run runs as `nixos` (`sudo nix build` fails on the checkout) and prints the two TTL warnings: an agent then stops and gathers evidence by dry runs and reads only, never a build; only the owner switches, by the "Owner override" in that runbook, not by the "Build for deploy" and "Deploy locally" rows below |
+| Cache gate (first) | see `docs/rpi5-switch-cache-check.md` | **Before any build or switch of `rpi5-full`**: dry run on the Pi, read the list, stop on any kernel/firmware build. On the Pi the dry run runs as `nixos` (`sudo nix build` fails on the checkout) and prints the two TTL warnings: an agent then stops and gathers evidence by dry runs and reads only, never a build; only the owner switches, with `scripts/rpi5-gate.sh switch` (see that runbook), not by any other command |
 | Build & validate | `nix flake check` | Evaluates all configs |
-| Build for deploy | owner only, as step 3 of that override | Agents do not build the Pi system while the two TTL warnings are printed. **Always use `rpi5-full`**, not `rpi5` |
-| Deploy locally | owner only: the "Owner override" in `docs/rpi5-switch-cache-check.md` | Agents do not switch the Pi; no `sudo nixos-rebuild switch` |
+| Build for deploy | owner only: `scripts/rpi5-gate.sh switch` builds as part of the gate | Agents do not build the Pi system. **Always use `rpi5-full`**, not `rpi5` |
+| Deploy locally | owner only: `scripts/rpi5-gate.sh switch rpi5-full <token>` (see `docs/rpi5-switch-cache-check.md`) | Agents may run `scripts/rpi5-gate.sh plan` only; no `sudo nixos-rebuild switch` |
 | SD image (rare) | `nix build .#images.rpi5-sd-image` | Uses minimal `rpi5` config |
 
 ### Default Deploy Target
@@ -51,7 +51,7 @@ nix flake check
 nix fmt
 
 # rpi5: agents run dry runs and reads only; builds and switches are the
-# owner's, per the Owner override in docs/rpi5-switch-cache-check.md.
+# owner's, by `scripts/rpi5-gate.sh switch` (docs/rpi5-switch-cache-check.md).
 
 # Tests
 nix-shell --run "pytest tests/ -v"
@@ -160,7 +160,7 @@ nix flake check
 #    gate runs only on a clean, committed tree.
 
 # 4. rpi5: agents run dry runs and reads only; builds and switches are the
-#    owner's, per the Owner override in docs/rpi5-switch-cache-check.md.
+#    owner's, by `scripts/rpi5-gate.sh switch` (docs/rpi5-switch-cache-check.md).
 ```
 
 This ensures broken code isn't left behind when context-switching. On a
@@ -248,7 +248,7 @@ cd ~/nixos-config && git fetch origin && git switch main && git pull --ff-only \
 # 3. Run the cache gate's dry run in docs/rpi5-switch-cache-check.md and
 #    read the result; stop here if it says STOP.
 # 4. rpi5: agents run dry runs and reads only; builds and switches are the
-#    owner's, per the Owner override in docs/rpi5-switch-cache-check.md.
+#    owner's, by `scripts/rpi5-gate.sh switch` (docs/rpi5-switch-cache-check.md).
 ```
 
 See `~/.claude-shared/README.md` for the full rebuild matrix.
