@@ -45,5 +45,15 @@ pkgs.testers.nixosTest {
 
     # Check that TAVILY_API_KEY is loaded
     machine.succeed(f"grep -z 'TAVILY_API_KEY=mock-tavily-key' /proc/{pid}/environ")
+
+    # The secrets env is in a root-owned directory: open-webui can read, not write.
+    def mode(p):
+        return machine.succeed(f"stat -c '%a %U %G' {p}").strip()
+    assert mode("/run/open-webui-setup") == "750 root open-webui", mode("/run/open-webui-setup")
+    assert mode("/run/open-webui-setup/secrets.env") == "640 root open-webui", mode("/run/open-webui-setup/secrets.env")
+    machine.succeed("sudo -u open-webui cat /run/open-webui-setup/secrets.env > /dev/null")
+    machine.fail("sudo -u open-webui touch /run/open-webui-setup/x")
+    machine.fail("sudo -u open-webui mv /run/open-webui-setup/secrets.env /run/open-webui-setup/old")
+    machine.succeed("test ! -e /run/open-webui/secrets.env")
   '';
 }
