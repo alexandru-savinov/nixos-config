@@ -70,7 +70,7 @@ let
         echo "ERROR: ${label} file is empty: ${cfg.${attr}}" >&2
         exit 1
       fi
-      echo "${envVar}=$_secret_val" >> "$ENV_FILE"
+      echo "${envVar}=$_secret_val" >&3
     '';
 in
 {
@@ -227,7 +227,7 @@ in
       example = literalExpression "config.age.secrets.n8n-credentials.path";
       description = ''
         Path to JSON file containing n8n credential overwrites.
-        The file is copied to /run/n8n/credentials.json at startup.
+        The file is copied to /run/n8n-setup/credentials.json at startup.
 
         Format: { "credentialType": { "field": "value", ... }, ... }
 
@@ -364,6 +364,10 @@ in
 
     users.groups.n8n = { };
 
+    # Root-owned runtime directory for the env file systemd loads into the n8n units
+    # (as root) and for the copied credentials; the service user may only read it.
+    systemd.tmpfiles.rules = [ "d /run/n8n-setup 0750 root n8n -" ];
+
     # Security assertions: prevent secrets in Nix store and require encryption key
     assertions = map mkStoreAssertion secretFileOptions ++ [
       {
@@ -408,28 +412,35 @@ in
         RuntimeDirectory = "n8n";
         RuntimeDirectoryMode = "0700";
         # Dash prefix: don't fail if file missing (allows service to start during initial setup)
-        # ExecStartPre with set -euo pipefail ensures file is created with proper error handling
-        EnvironmentFile = "-/run/n8n/env";
+        # ExecStartPre with set -euo pipefail ensures file is created with proper error handling.
+        # /run/n8n-setup is root-owned (0750 root:n8n); systemd reads the file as root.
+        EnvironmentFile = "-/run/n8n-setup/env";
         # Run setup as root (+ prefix) for reading secrets, then main process as n8n user
         ExecStartPre = [
           ("+" + pkgs.writeShellScript "n8n-setup-env" ''
                         set -euo pipefail
 
-                        ENV_FILE="/run/n8n/env"
-                        : > "$ENV_FILE"
+                        # The runtime env lives in a root-owned directory the service user
+                        # cannot write; the file is written beside it and renamed into place.
+                        SETUP_DIR="/run/n8n-setup"
+                        install -d -m 0750 -o root -g n8n "$SETUP_DIR"
+                        ENV_FILE="$SETUP_DIR/env"
+                        ENV_TMP=$(mktemp "$SETUP_DIR/env.XXXXXX")
+                        trap 'rm -f "$ENV_TMP"' EXIT
+                        exec 3> "$ENV_TMP"
 
                         # Port configuration
-                        echo "N8N_PORT=${toString cfg.port}" >> "$ENV_FILE"
+                        echo "N8N_PORT=${toString cfg.port}" >&3
 
                         # Bind to localhost only - access is via Tailscale Serve (HTTPS)
-                        echo "N8N_LISTEN_ADDRESS=127.0.0.1" >> "$ENV_FILE"
+                        echo "N8N_LISTEN_ADDRESS=127.0.0.1" >&3
 
                         # Privacy settings
-                        echo "N8N_DIAGNOSTICS_ENABLED=false" >> "$ENV_FILE"
-                        echo "N8N_VERSION_NOTIFICATIONS_ENABLED=false" >> "$ENV_FILE"
+                        echo "N8N_DIAGNOSTICS_ENABLED=false" >&3
+                        echo "N8N_VERSION_NOTIFICATIONS_ENABLED=false" >&3
 
                         # Security: disable public API by default (access via UI)
-                        echo "N8N_PUBLIC_API_DISABLED=true" >> "$ENV_FILE"
+                        echo "N8N_PUBLIC_API_DISABLED=true" >&3
 
                         # Load secret files into environment variables
                         ${concatMapStrings mkSecretEnvSnippet secretFileOptions}
@@ -492,37 +503,36 @@ in
                             echo "ERROR: Credentials file is not valid JSON: ${cfg.credentialsFile}" >&2
                             exit 1
                           fi
-                          # Copy to runtime dir - chmod 644 is safe because dir is 0700
-                          cp "${cfg.credentialsFile}" /run/n8n/credentials.json
-                          chmod 644 /run/n8n/credentials.json
-                          echo "CREDENTIALS_OVERWRITE_DATA_FILE=/run/n8n/credentials.json" >> "$ENV_FILE"
-                          echo "Credentials file configured: /run/n8n/credentials.json"
+                          # Copy into the root-owned runtime dir: readable by n8n, not writable
+                          install -m 0640 -o root -g n8n "${cfg.credentialsFile}" "$SETUP_DIR/credentials.json"
+                          echo "CREDENTIALS_OVERWRITE_DATA_FILE=$SETUP_DIR/credentials.json" >&3
+                          echo "Credentials file configured: $SETUP_DIR/credentials.json"
                         ''}
 
                         # Execution pruning settings
-                        echo "EXECUTIONS_DATA_PRUNE=${boolToString cfg.executionsPrune.enable}" >> "$ENV_FILE"
-                        echo "EXECUTIONS_DATA_MAX_AGE=${toString cfg.executionsPrune.maxAge}" >> "$ENV_FILE"
-                        echo "EXECUTIONS_DATA_PRUNE_MAX_COUNT=${toString cfg.executionsPrune.maxCount}" >> "$ENV_FILE"
+                        echo "EXECUTIONS_DATA_PRUNE=${boolToString cfg.executionsPrune.enable}" >&3
+                        echo "EXECUTIONS_DATA_MAX_AGE=${toString cfg.executionsPrune.maxAge}" >&3
+                        echo "EXECUTIONS_DATA_PRUNE_MAX_COUNT=${toString cfg.executionsPrune.maxCount}" >&3
 
                         # Security: Block env access in Code nodes
-                        echo "N8N_BLOCK_ENV_ACCESS_IN_NODE=${boolToString cfg.blockEnvAccessInCode}" >> "$ENV_FILE"
+                        echo "N8N_BLOCK_ENV_ACCESS_IN_NODE=${boolToString cfg.blockEnvAccessInCode}" >&3
 
                         # Concurrency limit
-                        echo "N8N_CONCURRENCY_PRODUCTION_LIMIT=${toString cfg.concurrencyLimit}" >> "$ENV_FILE"
+                        echo "N8N_CONCURRENCY_PRODUCTION_LIMIT=${toString cfg.concurrencyLimit}" >&3
 
                         # Node.js built-ins allowed in Code nodes (typed option)
                         ${optionalString (cfg.allowBuiltinModules != [ ]) ''
-                          echo "NODE_FUNCTION_ALLOW_BUILTIN=${concatStringsSep "," cfg.allowBuiltinModules}" >> "$ENV_FILE"
+                          echo "NODE_FUNCTION_ALLOW_BUILTIN=${concatStringsSep "," cfg.allowBuiltinModules}" >&3
                         ''}
 
                         # Extra environment variables (values escaped to prevent shell injection)
                         ${concatStringsSep "\n" (mapAttrsToList (name: value: ''
-                          echo "${name}=${escapeShellArg value}" >> "$ENV_FILE"
+                          echo "${name}=${escapeShellArg value}" >&3
                         '') cfg.extraEnvironment)}
 
                         # Community packages - enable support (actual installation via REST API service)
                         ${optionalString (cfg.communityPackages != []) ''
-                          echo "N8N_COMMUNITY_PACKAGES_ENABLED=true" >> "$ENV_FILE"
+                          echo "N8N_COMMUNITY_PACKAGES_ENABLED=true" >&3
 
                           # Create nodes directory for community packages
                           NODES_DIR="/var/lib/n8n/.n8n/nodes"
@@ -547,8 +557,10 @@ in
                           fi
                         done
 
-                        # Make readable only by n8n user (600 + dir 0700 = secure)
-                        chmod 600 "$ENV_FILE"
+                        # Root-only (systemd reads it as root), then into place
+                        exec 3>&-
+                        chmod 600 "$ENV_TMP"
+                        mv -f "$ENV_TMP" "$ENV_FILE"
           '')
         ];
       };
@@ -574,7 +586,7 @@ in
       # preventing database ownership conflicts (see issue #127).
       serviceConfig = {
         Type = "oneshot";
-        EnvironmentFile = "-/run/n8n/env";
+        EnvironmentFile = "-/run/n8n-setup/env";
         # Security hardening compatible with root + systemctl restart
         ProtectHome = true;
         PrivateTmp = true;
