@@ -34,6 +34,14 @@ pkgs.testers.nixosTest {
     };
 
     # Test workflow (minimal valid workflow - MUST have stable id!)
+    # A workflow whose id would be interpolated into SQL: the diagnostic must refuse it.
+    environment.etc."n8n-bad-id-workflow.json".text = builtins.toJSON {
+      id = "x' OR '1'='1";
+      name = "Bad id";
+      nodes = [ ];
+      connections = { };
+    };
+
     environment.etc."n8n-test-workflow.json".text = builtins.toJSON {
       id = "test-declarative-import"; # REQUIRED for idempotency
       name = "Test Declarative Import";
@@ -57,6 +65,9 @@ pkgs.testers.nixosTest {
       encryptionKeyFile = "/etc/n8n-encryption-key";
       credentialsFile = "/etc/n8n-credentials.json";
       workflows = [ "/etc/n8n-test-workflow.json" ];
+      # Turns on the .n8n/nodes setup in the root ExecStartPre (no installer runs without
+      # adminPasswordFile): the fresh-state handoff under UMask 0077 is what this exercises.
+      communityPackages = [ "n8n-nodes-placeholder" ];
       tailscaleServe.enable = false; # No tailscale in test VM
       # Enable public API for testing workflow verification
       extraEnvironment.N8N_PUBLIC_API_DISABLED = "false";
@@ -119,6 +130,27 @@ pkgs.testers.nixosTest {
     print(f"Database query result: {result}")
     assert "Test Declarative Import" in result, \
         f"Workflow not found in database! Query returned: {result}"
+
+    # 6. The state directory is private to n8n on a fresh start, including what the root
+    # setup creates under UMask 0077 (.n8n and .n8n/nodes, parent first) and the data dirs.
+    print("Checking state directory modes...")
+    def mode(p):
+        return machine.succeed(f"stat -c '%a %U %G' {p}").strip()
+    for p in ["/var/lib/n8n", "/var/lib/n8n/.n8n", "/var/lib/n8n/.n8n/nodes",
+              "/var/lib/n8n/anki-decks", "/var/lib/n8n/jobs", "/var/lib/n8n/cache"]:
+        assert mode(p) == "700 n8n n8n", f"{p}: {mode(p)}"
+    machine.succeed("test ! -e /var/lib/n8n/.n8n/config || test \"$(stat -c '%a %U' /var/lib/n8n/.n8n/config)\" = '600 n8n'")
+    machine.succeed("test -z \"$(find /var/lib/n8n -xdev -user root -print -quit)\"")
+
+    # 7. The diagnostic runs only as n8n, from stdin, and refuses an id it would put into SQL.
+    print("Checking n8n-diagnose-workflow...")
+    out = machine.fail("n8n-diagnose-workflow test-declarative-import < /etc/n8n-test-workflow.json 2>&1")
+    assert "sudo -u n8n n8n-diagnose-workflow test-declarative-import < n8n-workflows/test-declarative-import.json" in out, out
+    out = machine.succeed("sudo -u n8n n8n-diagnose-workflow test-declarative-import < /etc/n8n-test-workflow.json 2>&1")
+    assert "Workflow found in database" in out, out
+    out = machine.fail("sudo -u n8n n8n-diagnose-workflow bad-id < /etc/n8n-bad-id-workflow.json 2>&1")
+    assert "Invalid workflow ID" in out, out
+    machine.fail("sudo -u n8n n8n-diagnose-workflow '../x' < /etc/n8n-test-workflow.json")
 
     print("All n8n declarative tests passed!")
   '';

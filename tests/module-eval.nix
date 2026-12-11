@@ -453,6 +453,61 @@ let
       ];
     };
 
+    # The state directory is private to the service user (Mythos G 12-08 item 5,
+    # SOC 12-11 item 3). Shape only: tests/n8n-declarative.nix checks the modes
+    # on a fresh VM, with community packages on (the .n8n/nodes handoff).
+    n8n-state-dir-private =
+      let
+        inherit (nixpkgs) lib;
+        cfg = evalConfig {
+          modules = [
+            ../modules/services/n8n.nix
+            {
+              services.n8n-tailscale = {
+                enable = true;
+                encryptionKeyFile = "/run/secrets/n8n-encryption-key";
+                tailscaleServe.enable = false;
+                communityPackages = [ "n8n-nodes-example" ];
+              };
+            }
+          ];
+        };
+        sc = cfg.systemd.services.n8n.serviceConfig;
+        # The root setup script ExecStartPre runs; ExecStartPre itself holds "+<path>".
+        setup = cfg.services.n8n-tailscale.setupScript or null;
+        pre = if setup == null then "" else setup.text or "";
+        preWired = setup != null && builtins.elem ("+" + setup) (lib.toList (sc.ExecStartPre or [ ]));
+        rules = cfg.systemd.tmpfiles.rules or [ ];
+        diag = lib.findFirst (p: (p.name or "") == "n8n-diagnose-workflow") null cfg.environment.systemPackages;
+        diagText = if diag == null then "" else diag.text or "";
+        # Every line that opens the database: sqlite3 on "$DB_PATH".
+        sqliteCalls = builtins.filter (l: lib.hasInfix "sqlite3" l && lib.hasInfix "\"$DB_PATH\"" l && !(lib.hasPrefix "#" (lib.trim l)))
+          (lib.splitString "\n" diagText);
+        checks = {
+          stateDirMode = (sc.StateDirectoryMode or null) == "0700";
+          umask = (sc.UMask or null) == "0077";
+          tmpfilesDotN8n = builtins.elem "z /var/lib/n8n/.n8n 0700 n8n n8n -" rules;
+          tmpfilesConfig = builtins.elem "z /var/lib/n8n/.n8n/config 0600 n8n n8n -" rules;
+          # The setup runs as root under the same umask: every directory it makes is
+          # created owned by n8n, parent before child, never by a bare mkdir -p.
+          handoffParentFirst = lib.hasInfix "install -d -o n8n -g n8n -m 0700 /var/lib/n8n/.n8n /var/lib/n8n/.n8n/nodes" pre;
+          dataDirsHandoff = lib.hasInfix ''install -d -o n8n -g n8n -m 0700 "$dir"'' pre;
+          preRead = lib.hasInfix "ENV_FILE" pre;
+          inherit preWired;
+          noMkdir = !(lib.hasInfix "mkdir" pre);
+          # The diagnostic is installed, refuses any user but n8n with the exact
+          # command, reads its workflow on stdin, and opens the database read-only.
+          diagInstalled = diag != null;
+          diagUserGuard = lib.hasInfix ''if [[ "$(id -un)" != n8n ]]'' diagText
+            && lib.hasInfix "sudo -u n8n n8n-diagnose-workflow" diagText;
+          diagStdin = lib.hasInfix "SOURCE_FILE=" diagText && !(lib.hasInfix "REPO_ROOT" diagText);
+          diagReadonly = sqliteCalls != [ ] && builtins.all (l: lib.hasInfix "sqlite3 -readonly " l) sqliteCalls;
+        };
+        failed = builtins.attrNames (lib.filterAttrs (_: v: !v) checks);
+      in
+      if failed == [ ] then true
+      else builtins.throw "FAIL: n8n state directory — failed checks: ${builtins.toJSON failed}";
+
     n8n-disabled = shouldEval "n8n: disabled" {
       modules = [
         ../modules/services/n8n.nix
