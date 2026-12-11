@@ -1,5 +1,7 @@
 # Raspberry Pi 5 NixOS Configuration
 
+> **rpi5 host rule** (see the top of [`CLAUDE.md`](../../CLAUDE.md)): on the rpi5 host itself, agents run evaluations and dry runs only; every build or switch of an rpi5 target is the owner's, per the Owner override in [`docs/rpi5-switch-cache-check.md`](../../docs/rpi5-switch-cache-check.md). This overrides the recipes below.
+
 > **Before any build or switch of the Pi system** (every `nixos-rebuild` below), run the cache gate in [`docs/rpi5-switch-cache-check.md`](../../docs/rpi5-switch-cache-check.md) on the Pi and read the result. If it says STOP, do not continue.
 
 This directory contains the NixOS configuration for a Raspberry Pi 5 running **Open-WebUI** with OpenRouter backend.
