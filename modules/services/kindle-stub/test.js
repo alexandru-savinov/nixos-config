@@ -280,6 +280,11 @@ test("Flatland: a surprise in the text fails the build", t => {
     [text => text.replace("A SQUARE (Edwin A. Abbott)", "A SQUARE [Edwin A. Abbott]"), /flatland: unexpected bracket in the illustrations line/],
     [text => text.replace("PART I:  THIS WORLD\n\n\"Be patient", "PART I:  THIS [WORLD\n\n\"Be patient"), /flatland: unexpected bracket in the heading of part I/],
     [text => text.replace("PART II:  OTHER WORLDS\n\n\"O brave", "PART II:  OTHER [WORLDS]\n\n\"O brave"), /flatland: unexpected bracket in the heading of part II/],
+    // Codex #750 r1: a closing bracket alone is refused too.
+    [text => text.replace("(1838-1926.  English scholar", "(1838-1926.  English] scholar"), /flatland: unexpected bracket in the author line/],
+    [text => text.replace("A SQUARE (Edwin A. Abbott)", "A SQUARE (Edwin A. Abbott])"), /flatland: unexpected bracket in the illustrations line/],
+    [text => text.replace("PART I:  THIS WORLD\n\n\"Be patient", "PART I:  THIS WORLD]\n\n\"Be patient"), /flatland: unexpected bracket in the heading of part I/],
+    [text => text.replace("PART II:  OTHER WORLDS\n\n\"O brave", "PART II:  OTHER] WORLDS\n\n\"O brave"), /flatland: unexpected bracket in the heading of part II/],
     // Text the structural checks let through still has to be the pinned text, word for word.
     [text => text.replace("but a straight line.", "but a straight and narrow line."), /flatland: the text is not the pinned one/],
     [text => text.replace("Hearing these words the King", "Hearing these the King"), /flatland: the text is not the pinned one/],
@@ -367,6 +372,22 @@ test("Flatland: a figure file that is missing or not a PNG fails the build", t =
   const notPng = /flatland: ill_007\.png is not a PNG/;
   // Codex r5 LOW: a file is a PNG only from its signature through a complete chunk sequence
   // (IHDR first, at least one IDAT, IEND last and at the very end).
+  // A chunk: length, type, data and a CRC (not checked, so zeros).
+  const chunk = (type, data) => { const l = Buffer.alloc(4); l.writeUInt32BE(data.length); return Buffer.concat([l, Buffer.from(type, "latin1"), data, Buffer.alloc(4)]); };
+  const IHDR = good.subarray(8, 33), MIDDLE = good.subarray(33, good.length - 12), IEND = good.subarray(good.length - 12);
+  assert.equal(IHDR.toString("latin1", 4, 8), "IHDR");
+  assert.equal(IEND.toString("latin1", 4, 8), "IEND");
+  assert.ok(MIDDLE.includes(Buffer.from("IDAT")));
+  // Codex #750 r1: one figure per rule in isPng, which only that rule refuses (checked by
+  // removing each PNG-GUARD line in turn: each removal fails this test).
+  const onlyOne = {
+    "ihdr-first": Buffer.concat([SIG, chunk("tEXt", Buffer.alloc(13)), MIDDLE, IEND]),
+    "ihdr-13": Buffer.concat([SIG, chunk("IHDR", Buffer.concat([IHDR.subarray(8, 21), Buffer.alloc(1)])), MIDDLE, IEND]),
+    "one-ihdr": Buffer.concat([SIG, IHDR, IHDR, MIDDLE, IEND]),
+    "iend-empty": Buffer.concat([SIG, IHDR, MIDDLE, chunk("IEND", Buffer.alloc(4))]),
+    "idat": Buffer.concat([SIG, IHDR, IEND]),
+    "iend-last": Buffer.concat([good, chunk("tEXt", Buffer.alloc(4))]),
+  };
   for (const bad of [
     Buffer.from("<html>not a picture</html>"),
     SIG,                                                   // the signature alone
@@ -374,6 +395,7 @@ test("Flatland: a figure file that is missing or not a PNG fails the build", t =
     good.subarray(0, 33),                                  // signature + IHDR only
     Buffer.concat([good, Buffer.from("trailing")]),        // bytes after IEND
     Buffer.concat([SIG, good.subarray(good.length - 12)]), // signature + IEND, no IHDR
+    ...Object.values(onlyOne),
   ]) {
     fs.writeFileSync(path.join(dir, "ill_007.png"), bad);
     fails(notPng);

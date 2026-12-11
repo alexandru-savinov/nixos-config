@@ -574,19 +574,27 @@ const fill = (o) => tpl
   .replace("%%PREV%%", () => o.prev).replace("%%NEXT%%", () => o.next)
   .replace("%%ISCH%%", () => o.isCh ? "true" : "false").replace("%%BODY%%", () => o.body);
 
-// A PNG: the signature, then whole chunks (length, type, data, CRC) from IHDR first to IEND,
-// which ends the file, with at least one IDAT. A truncated or padded file is refused.
+// A PNG: the signature, then whole chunks (length, type, data, CRC): one IHDR of 13 bytes,
+// first; at least one IDAT; an empty IEND that ends the file. Each rule is its own line, and
+// test.js has a figure that only that line refuses.
 function isPng(b) {
   if (b.length < 8 || !b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return false;
   let at = 8, n = 0, idat = false;
   while (at + 12 <= b.length) {
     const len = b.readUInt32BE(at), type = b.toString("latin1", at + 4, at + 8);
-    if (at + 12 + len > b.length) return false;
-    if (n === 0 && (type !== "IHDR" || len !== 13)) return false;
+    if (at + 12 + len > b.length) return false;              // the chunk fits the file
+    if (n === 0 && type !== "IHDR") return false;              // PNG-GUARD ihdr-first
+    if (type === "IHDR" && len !== 13) return false;           // PNG-GUARD ihdr-13
+    if (type === "IHDR" && n > 0) return false;                // PNG-GUARD one-ihdr
     if (type === "IDAT") idat = true;
     at += 12 + len;
     n++;
-    if (type === "IEND") return len === 0 && idat && at === b.length;
+    if (type === "IEND") {
+      if (len !== 0) return false;                             // PNG-GUARD iend-empty
+      if (!idat) return false;                                 // PNG-GUARD idat
+      if (at !== b.length) return false;                       // PNG-GUARD iend-last
+      return true;
+    }
   }
   return false;
 }
