@@ -30,7 +30,7 @@ echo "exit: $?"
 **Same checkout, same revision, same target.** Gate and switch run in the same local checkout, with a clean tree (`git status --porcelain` empty), the same `git rev-parse HEAD` and the same `<target>`. Never switch a Pi from a `github:` ref. Record `git rev-parse HEAD` before the gate and check it again just before the switch.
 
 What each part does:
-- **`sudo`** uses the same privilege as the switch, and makes the Nix daemon honour the options. Where `sudo nix build` cannot run, see "Gate run without `sudo`" below.
+- **`sudo`** uses the same privilege as a `sudo nixos-rebuild switch`, and makes the Nix daemon honour the options. Where `sudo nix build` cannot run, see "Gate run without `sudo`" below: that gate run has its own switch command.
 - **The two TTL options** make Nix ask the caches again instead of reusing remembered answers, so a recent eviction shows up.
 - **`allow-import-from-derivation false`** stops evaluation from building anything.
 - **`--no-update-lock-file`** stops Nix from changing the `flake.lock` you reviewed. If Nix reports that it needs to update the lock file, stop: the checkout is not the one you reviewed.
@@ -78,23 +78,39 @@ warning: ignoring the client-specified setting 'narinfo-cache-positive-ttl', bec
 These lines mean the dry run used the daemon's remembered cache answers: a "present" answer is reused for up to 30 days (`narinfo-cache-positive-ttl` 2592000 on the Pi). A path evicted from the cache since then can still show as "will be fetched". So when these lines appear, the dry run alone does not clear the gate. Do these steps, in the same checkout, at the same revision, with a clean tree, before any switch:
 
 1. Read the dry run as usual. Rules 1, 3, 4 and 5 above still apply in full. Do not continue past any STOP.
-2. Build the toplevel without switching, using the same options, and do not pass `--fallback`:
+2. Check that fallback is off, as the same user, then build the toplevel without switching, with the same options plus `fallback false`:
 
    ```bash
+   nix config show fallback
    nix build --no-link --print-out-paths --no-update-lock-file \
      --option narinfo-cache-positive-ttl 0 \
      --option narinfo-cache-negative-ttl 0 \
      --option allow-import-from-derivation false \
+     --option fallback false \
      .#nixosConfigurations.<target>.config.system.build.toplevel
    echo "exit: $?"
    ```
 
-   This really downloads each "will be fetched" path. `fallback` is `false` on the Pi, so a path the cache no longer holds fails the build with an error; Nix does not build it from source. It builds only what the dry run listed in "will be built", which step 1 has already checked.
+   `nix config show fallback` must print `false`; record it. Otherwise STOP. This build really downloads each "will be fetched" path. With fallback off, a path the cache no longer holds fails the build with an error; Nix does not build it from source. It builds only what the dry run listed in "will be built", which step 1 has already checked.
+
+   If `--option fallback false` prints a warning that is not in "Known warnings", rule 2 makes it a STOP for this run. The fix is a reviewed PR that drops the option from this command; the `nix config show fallback` check stays.
 3. The exit code must be 0, with no `error:` line, and no `warning:` line other than those in "Known warnings". Otherwise STOP.
 4. Run the dry run again. It must exit 0 and print neither a "will be built" nor a "will be fetched" list. Otherwise STOP.
-5. Record `git rev-parse HEAD` and the toplevel store path printed in step 2. The switch must be from the same revision.
+5. Record `git rev-parse HEAD`, the output of `nix config show fallback`, and the toplevel store path printed in step 2.
 
-This build does not create a GC root, so a garbage collection between the build and the switch can remove what it fetched. If one runs, start again from step 1.
+**The switch that goes with this gate** evaluates and builds as `nixos` too, and elevates only to activate. From the same checkout, at the revision recorded in step 5:
+
+```bash
+git rev-parse HEAD
+nixos-rebuild switch --flake .#<target> --sudo
+readlink /run/current-system
+```
+
+`git rev-parse HEAD` must print the revision recorded in step 5. After the switch, `readlink /run/current-system` must print the store path recorded in step 5. If it prints anything else, report it at once. Never switch with `sudo nixos-rebuild switch` after a gate run without `sudo`: root evaluates that switch, which is a different evaluation from the one this gate checked.
+
+A gate run is valid only for the revision it ran at. Any change to HEAD, including a merge that changes this runbook, means steps 1-5 run again at the new HEAD before a switch.
+
+This build does not create a GC root, so a garbage collection between the build and the switch can remove what it fetched. The switch then fails, because with fallback off it errors before activation. If a garbage collection runs, start again from step 1.
 
 With `sudo`, these two lines must not appear. If they appear on a `sudo` run, it is a STOP.
 
