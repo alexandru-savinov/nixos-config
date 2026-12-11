@@ -75,42 +75,99 @@ warning: ignoring the client-specified setting 'narinfo-cache-negative-ttl', bec
 warning: ignoring the client-specified setting 'narinfo-cache-positive-ttl', because it is a restricted setting and you are not a trusted user
 ```
 
-These lines mean the dry run used the daemon's remembered cache answers: a "present" answer is reused for up to 30 days (`narinfo-cache-positive-ttl` 2592000 on the Pi). A path evicted from the cache since then can still show as "will be fetched". So when these lines appear, the dry run alone does not clear the gate. Do these steps, in the same checkout, at the same revision, with a clean tree, before any switch:
+These lines mean the dry run used the daemon's remembered cache answers: a "present" answer is reused for up to 30 days (`narinfo-cache-positive-ttl` 2592000 on the Pi). A path evicted from the cache since then can still show as "will be fetched". `fallback false` does not change that: Nix 2.31 treats a vanished substitute as unavailable and builds the path from source if it has its derivation. So when these lines appear, the dry run alone does not clear the gate, and nothing may be built until every "will be fetched" path is actually on the Pi.
 
-1. Read the dry run as usual. Rules 1, 3, 4 and 5 above still apply in full. Do not continue past any STOP.
-2. Check that fallback is off, as the same user, then build the toplevel without switching, with the same options plus `fallback false`:
+Run every step as `nixos`, in one plain `bash` session (the blocks share `REV` and `TOP`), in the same checkout, with a clean tree. Paste each block whole: each line runs only if the one before succeeded. Never filter or quiet Nix's output; every line it prints is read against the rules. `<target>` is `rpi5` or `rpi5-full`.
+
+1. **Plan.** Record the revision and the fallback setting, then run the dry run and keep its output:
 
    ```bash
-   nix config show fallback
-   nix build --no-link --print-out-paths --no-update-lock-file \
+   cd ~/nixos-config && test -z "$(git status --porcelain)" &&
+   REV=$(git rev-parse HEAD) && echo "rev: $REV" &&
+   test "$(nix config show fallback)" = false && echo "fallback: false" &&
+   mkdir -p ~/gate-roots/$REV &&
+   nix build --dry-run --no-update-lock-file \
      --option narinfo-cache-positive-ttl 0 \
      --option narinfo-cache-negative-ttl 0 \
      --option allow-import-from-derivation false \
-     --option fallback false \
+     .#nixosConfigurations.<target>.config.system.build.toplevel 2>&1 | tee ~/gate-roots/$REV/plan.txt
+   echo "exit: ${PIPESTATUS[0]}"
+   ```
+
+   Every STOP rule in "Reading the result" applies to `plan.txt`. The fallback check is a recorded fact, not the safety argument: if it is not `false`, the block stops and so does the gate.
+2. **Fetch only.** Download every "will be fetched" path, and nothing else. `nix-store --realise` on an output path only substitutes it; it never builds. A path the cache no longer holds fails here, before any build starts. Each fetched path gets a GC root under `~/gate-roots/$REV`, so the daily garbage collection cannot remove it before the switch:
+
+   ```bash
+   awk '/will be fetched/ {f = 1; next} /will be built|know how to build/ {f = 0} f && $1 ~ "^/nix/store/" {print $1}' \
+     ~/gate-roots/$REV/plan.txt > ~/gate-roots/$REV/fetch.txt &&
+   wc -l < ~/gate-roots/$REV/fetch.txt &&
+   { test ! -s ~/gate-roots/$REV/fetch.txt ||
+     nix-store --realise --add-root ~/gate-roots/$REV/fetched --indirect $(cat ~/gate-roots/$REV/fetch.txt); }
+   echo "exit: $?"
+   ```
+
+   The count must equal the "will be fetched" number in `plan.txt`. The exit code must be 0, with no `error:` line and no `warning:` line other than those in "Known warnings". Otherwise STOP.
+3. **Re-plan.** Run the same dry run again, into `replan.txt`. Every STOP rule applies. It must print no "will be fetched" list, and its "will be built" list must be exactly the list in `plan.txt`, which rules 4 and 5 have already passed:
+
+   ```bash
+   nix build --dry-run --no-update-lock-file \
+     --option narinfo-cache-positive-ttl 0 \
+     --option narinfo-cache-negative-ttl 0 \
+     --option allow-import-from-derivation false \
+     .#nixosConfigurations.<target>.config.system.build.toplevel 2>&1 | tee ~/gate-roots/$REV/replan.txt
+   echo "exit: ${PIPESTATUS[0]}"
+   diff <(grep -E '^ +/nix/store/.*\.drv$' ~/gate-roots/$REV/plan.txt | sort) \
+        <(grep -E '^ +/nix/store/.*\.drv$' ~/gate-roots/$REV/replan.txt | sort) && echo "same build list"
+   ```
+4. **Build the listed derivations.** Build the toplevel with no remote builders, rooted outside the checkout. It can only build what step 3 listed, because every other path is already on the Pi and rooted:
+
+   ```bash
+   nix build --out-link ~/gate-roots/$REV/toplevel --print-out-paths --no-update-lock-file \
+     --option narinfo-cache-positive-ttl 0 \
+     --option narinfo-cache-negative-ttl 0 \
+     --option allow-import-from-derivation false \
+     --option builders '' \
      .#nixosConfigurations.<target>.config.system.build.toplevel
    echo "exit: $?"
    ```
 
-   `nix config show fallback` must print `false`; record it. Otherwise STOP. This build really downloads each "will be fetched" path. With fallback off, a path the cache no longer holds fails the build with an error; Nix does not build it from source. It builds only what the dry run listed in "will be built", which step 1 has already checked.
+   `--option builders ''` keeps the build on the Pi; Nix accepts an empty `builders` from a user who is not trusted. If it prints a warning, that is a STOP like any other. Do not use `--max-jobs 0` here: the toplevel always needs its small local builds (on 12-11, 18 of them), so it would always fail.
 
-   If `--option fallback false` prints a warning that is not in "Known warnings", rule 2 makes it a STOP for this run. The fix is a reviewed PR that drops the option from this command; the `nix config show fallback` check stays.
-3. The exit code must be 0, with no `error:` line, and no `warning:` line other than those in "Known warnings". Otherwise STOP.
-4. Run the dry run again. It must exit 0 and print neither a "will be built" nor a "will be fetched" list. Otherwise STOP.
-5. Record `git rev-parse HEAD`, the output of `nix config show fallback`, and the toplevel store path printed in step 2.
+   The exit code must be 0, with no `error:` line and no `warning:` line other than those in "Known warnings". Every `building '…'` line must name a derivation from step 3's list. Otherwise STOP.
+5. **Confirm.** Run the dry run a third time. Every STOP rule in "Reading the result" applies: exit 0, no `error:` line, no `warning:` line outside "Known warnings", no "don't know how to build" list. It must also print neither a "will be built" nor a "will be fetched" list. Then record the gated toplevel:
 
-**The switch that goes with this gate** evaluates and builds as `nixos` too, and elevates only to activate. From the same checkout, at the revision recorded in step 5:
+   ```bash
+   readlink -f ~/gate-roots/$REV/toplevel | tee ~/gate-roots/$REV/toplevel.txt
+   ```
+6. **Boot artefacts.** Compare the gated system's kernel, kernel modules, initrd, device trees and firmware with the running system's:
+
+   ```bash
+   TOP=$(cat ~/gate-roots/$REV/toplevel.txt) &&
+   for f in kernel kernel-modules initrd dtbs firmware; do
+     a=$(readlink -e /run/current-system/$f); b=$(readlink -e $TOP/$f)
+     if [ "$a" = "$b" ]; then echo "same $f"; else echo "DIFFERENT $f: $a -> $b"; fi
+   done
+   ```
+
+   Any `DIFFERENT` line is a STOP with a question to the owner, even when every path was fetched from a cache.
+
+**The switch that goes with this gate** activates exactly the gated toplevel. It does not evaluate or build anything, and it does not use `nixos-rebuild`, which would evaluate again and build its own helper. From the same checkout:
 
 ```bash
-git rev-parse HEAD
-nixos-rebuild switch --flake .#<target> --sudo
-readlink /run/current-system
+cd ~/nixos-config && REV=<the revision recorded in step 1> &&
+TOP=$(cat ~/gate-roots/$REV/toplevel.txt) &&
+test "$(git rev-parse HEAD)" = "$REV" && test -z "$(git status --porcelain)" &&
+test "$(readlink -f ~/gate-roots/$REV/toplevel)" = "$TOP" &&
+sudo nix-env -p /nix/var/nix/profiles/system --set "$TOP" &&
+sudo "$TOP/bin/switch-to-configuration" switch &&
+test "$(readlink -f /run/current-system)" = "$TOP" &&
+test "$(git rev-parse HEAD)" = "$REV" &&
+echo "switched to $TOP at $REV"
 ```
 
-`git rev-parse HEAD` must print the revision recorded in step 5. After the switch, `readlink /run/current-system` must print the store path recorded in step 5. If it prints anything else, report it at once. Never switch with `sudo nixos-rebuild switch` after a gate run without `sudo`: root evaluates that switch, which is a different evaluation from the one this gate checked.
+Only the final `switched to …` line means success. If it does not print, report the last command that ran and its output at once. Never switch with `sudo nixos-rebuild switch` after a gate run without `sudo`: root evaluates that switch, which is a different evaluation from the one this gate checked.
 
-A gate run is valid only for the revision it ran at. Any change to HEAD, including a merge that changes this runbook, means steps 1-5 run again at the new HEAD before a switch.
-
-This build does not create a GC root, so a garbage collection between the build and the switch can remove what it fetched. The switch then fails, because with fallback off it errors before activation. If a garbage collection runs, start again from step 1.
+A gate run is valid only for the revision it ran at. Any change to HEAD, including a merge that changes this runbook, means steps 1-6 run again at the new HEAD before a switch. After a successful switch the system profile holds the toplevel, and `~/gate-roots/$REV` can go: `find ~/gate-roots/$REV -xdev -delete`.
 
 With `sudo`, these two lines must not appear. If they appear on a `sudo` run, it is a STOP.
 
