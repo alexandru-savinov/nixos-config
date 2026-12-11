@@ -51,7 +51,8 @@ DB_PATH="/var/lib/n8n/.n8n/database.sqlite"
 SOURCE_NAME="n8n-workflows/${WORKFLOW_NAME}.json"
 SOURCE_FILE=$(mktemp)
 DB_FILE=$(mktemp)
-trap 'rm -f "$SOURCE_FILE" "$DB_FILE"' EXIT
+PUB_FILE=$(mktemp)
+trap 'rm -f "$SOURCE_FILE" "$DB_FILE" "$PUB_FILE" "$PUB_FILE.rows"' EXIT
 cat > "$SOURCE_FILE"
 
 echo "=== n8n Workflow Diagnostic Tool ==="
@@ -71,13 +72,16 @@ if [[ ! -f "$DB_PATH" ]]; then
   exit 1
 fi
 
-# The id goes into SQL: it must be a plain string of safe characters.
-WORKFLOW_ID=$(jq -r 'if (.id | type) == "string" then .id else "" end' "$SOURCE_FILE")
-if [[ ! "$WORKFLOW_ID" =~ ^[a-zA-Z0-9_-]+$ ]]; then
+# The id goes into SQL. It is checked inside jq, on the original string, so a trailing
+# newline (which a shell substitution would strip) cannot slip through.
+WORKFLOW_ID=$(jq -r 'if (.id | type) == "string" and (.id | test("\\A[A-Za-z0-9_-]+\\z")) then .id else "" end' "$SOURCE_FILE")
+if [[ -z "$WORKFLOW_ID" ]]; then
   echo "ERROR: Invalid or missing workflow id in the source JSON" >&2
   exit 1
 fi
 
+# Values from the JSON or the database are printed as JSON strings (@json): quotes around
+# them, and newlines, carriage returns and other control characters visibly escaped.
 echo "[1] Source"
 echo "  File: $SOURCE_NAME (stdin)"
 echo "  Workflow ID: $WORKFLOW_ID"
@@ -85,87 +89,116 @@ echo "  Nodes: $(jq '.nodes | length' "$SOURCE_FILE")"
 echo "  Connections: $(jq '.connections | length' "$SOURCE_FILE")"
 echo
 
+q() { sqlite3 -readonly -batch -init /dev/null "$@"; }
 echo "[2] Database"
-DB_EXISTS=$(sqlite3 -readonly -batch -init /dev/null "$DB_PATH" "SELECT COUNT(*) FROM workflow_entity WHERE id='$WORKFLOW_ID';")
+DB_EXISTS=$(q "$DB_PATH" "SELECT COUNT(*) FROM workflow_entity WHERE id='$WORKFLOW_ID';")
 if [[ "$DB_EXISTS" == "0" ]]; then
   echo "  Workflow NOT found in database"
   echo "  Action: import $SOURCE_NAME as n8n (n8n import:workflow)"
   exit 0
 fi
 echo "  Workflow found in database"
-# The stored workflow, read-only: name, nodes, connections and settings are JSON text columns.
-sqlite3 -readonly -batch -init /dev/null -json "$DB_PATH" \
-  "SELECT name, nodes, connections, settings FROM workflow_entity WHERE id='$WORKFLOW_ID';" \
-  | jq '.[0] | {name, nodes: (.nodes | fromjson? // .), connections: (.connections | fromjson? // .), settings: ((.settings // "{}") | fromjson? // .)}' \
+# The draft: the editable workflow_entity row (name, nodes, connections, settings).
+q -json "$DB_PATH" \
+  "SELECT name, nodes, connections, settings, activeVersionId FROM workflow_entity WHERE id='$WORKFLOW_ID';" \
+  | jq '.[0] | {name, nodes: (.nodes | fromjson? // .), connections: (.connections | fromjson? // .), settings: ((.settings // "{}") | fromjson? // .), activeVersionId}' \
     > "$DB_FILE"
-echo
-
-echo "[3] Node counts"
-SOURCE_NODE_COUNT=$(jq '.nodes | length' "$SOURCE_FILE")
-DB_NODE_COUNT=$(jq '.nodes | length' "$DB_FILE")
-echo "  Source: $SOURCE_NODE_COUNT nodes"
-echo "  Database: $DB_NODE_COUNT nodes"
-if [[ "$SOURCE_NODE_COUNT" != "$DB_NODE_COUNT" ]]; then
-  echo "  NODE COUNT MISMATCH"
+# The published version, which n8n runs: the workflow_history row named by
+# workflow_entity.activeVersionId, with the workflow's settings.
+ACTIVE_VERSION=$(jq -r 'if (.activeVersionId | type) == "string" and (.activeVersionId | test("\\A[A-Za-z0-9_-]+\\z")) then .activeVersionId else "" end' "$DB_FILE")
+PUBLISHED=no
+if [[ -n "$ACTIVE_VERSION" ]]; then
+  q -json "$DB_PATH" \
+    "SELECT nodes, connections FROM workflow_history WHERE versionId='$ACTIVE_VERSION' AND workflowId='$WORKFLOW_ID';" \
+    > "$PUB_FILE.rows"
+  if [[ "$(jq 'length' "$PUB_FILE.rows" 2> /dev/null || echo 0)" == "1" ]]; then
+    jq --slurpfile d "$DB_FILE" '.[0] | {name: $d[0].name, nodes: (.nodes | fromjson? // .), connections: (.connections | fromjson? // .), settings: $d[0].settings}' \
+      "$PUB_FILE.rows" > "$PUB_FILE"
+    PUBLISHED=yes
+    echo "  Published version (what n8n runs): $ACTIVE_VERSION"
+  else
+    echo "  Published version $ACTIVE_VERSION not found in workflow_history"
+  fi
 else
-  echo "  Node counts match"
+  echo "  Not active: no published version (n8n runs nothing for it)"
 fi
 echo
 
-echo "[4] Nodes"
+echo "[3] Node counts"
+echo "  Source: $(jq '.nodes | length' "$SOURCE_FILE") nodes"
+echo "  Draft: $(jq '.nodes | length' "$DB_FILE") nodes"
+[[ "$PUBLISHED" == no ]] || echo "  Published: $(jq '.nodes | length' "$PUB_FILE") nodes"
+echo
+
+echo "[4] Nodes (names and types as JSON strings)"
 echo "  Source nodes:"
-jq -r '.nodes[] | "    - \(.name) (\(.type))"' "$SOURCE_FILE" | clean
-echo "  Database nodes:"
-jq -r '.nodes[] | "    - \(.name) (\(.type))"' "$DB_FILE" | clean
+jq -r '.nodes[] | "    - \(.name | tostring | @json) (\(.type | tostring | @json))"' "$SOURCE_FILE" | clean
+echo "  Draft nodes:"
+jq -r '.nodes[] | "    - \(.name | tostring | @json) (\(.type | tostring | @json))"' "$DB_FILE" | clean
+if [[ "$PUBLISHED" == yes ]]; then
+  echo "  Published nodes:"
+  jq -r '.nodes[] | "    - \(.name | tostring | @json) (\(.type | tostring | @json))"' "$PUB_FILE" | clean
+fi
 echo
 
 echo "[5] Duplicate names"
-DUPLICATE_COUNT=$(sqlite3 -readonly -batch -init /dev/null "$DB_PATH" "SELECT COUNT(*) FROM workflow_entity WHERE name=(SELECT name FROM workflow_entity WHERE id='$WORKFLOW_ID');")
-if [[ "$DUPLICATE_COUNT" -gt 1 ]]; then
+DUPLICATE_COUNT=$(q "$DB_PATH" "SELECT COUNT(*) FROM workflow_entity WHERE name=(SELECT name FROM workflow_entity WHERE id='$WORKFLOW_ID');")
+if [[ "$DUPLICATE_COUNT" =~ ^[0-9]+$ ]] && [[ "$DUPLICATE_COUNT" -gt 1 ]]; then
   echo "  Found $DUPLICATE_COUNT workflows with the same name:"
-  sqlite3 -readonly -batch -init /dev/null "$DB_PATH" "SELECT id, active, updatedAt FROM workflow_entity WHERE name=(SELECT name FROM workflow_entity WHERE id='$WORKFLOW_ID');" | clean | sed 's/^/    /'
+  q -json "$DB_PATH" "SELECT id, active, updatedAt FROM workflow_entity WHERE name=(SELECT name FROM workflow_entity WHERE id='$WORKFLOW_ID');" \
+    | jq -r '.[] | "    \(.id | tostring | @json) active=\(.active | tostring | @json) updated=\(.updatedAt | tostring | @json)"' | clean
 else
   echo "  No duplicates found"
 fi
 echo
 
 echo "[6] Webhook registration (database only; no request is made)"
-WEBHOOK_PATH=$(jq -r '[.nodes[] | select(.type=="n8n-nodes-base.webhook") | .parameters.path // empty][0] // empty' "$SOURCE_FILE")
-if [[ -z "$WEBHOOK_PATH" ]]; then
+WEBHOOK_PATH=$(jq -r '[.nodes[] | select(.type=="n8n-nodes-base.webhook") | .parameters.path // empty][0] // empty | tostring | select(test("\\A[a-zA-Z0-9/_-]+\\z"))' "$SOURCE_FILE")
+WEBHOOK_METHOD=$(jq -r '[.nodes[] | select(.type=="n8n-nodes-base.webhook") | .parameters.httpMethod // "GET"][0] // "GET" | tostring | select(test("\\A[A-Z]+\\z"))' "$SOURCE_FILE")
+if ! jq -e '[.nodes[] | select(.type=="n8n-nodes-base.webhook")] | length > 0' "$SOURCE_FILE" > /dev/null; then
   echo "  No webhook nodes found"
-elif [[ ! "$WEBHOOK_PATH" =~ ^[a-zA-Z0-9/_-]+$ ]]; then
-  echo "  Webhook path contains unexpected characters; skipped"
+elif [[ -z "$WEBHOOK_PATH" || -z "$WEBHOOK_METHOD" ]]; then
+  echo "  Webhook path or method contains unexpected characters; skipped"
 else
-  say "  Expected webhook path: $WEBHOOK_PATH"
-  WEBHOOK_COUNT=$(sqlite3 -readonly -batch -init /dev/null "$DB_PATH" "SELECT COUNT(*) FROM webhook_entity WHERE webhookPath='$WEBHOOK_PATH';")
-  echo "  Registered in database: $WEBHOOK_COUNT"
-  if [[ "$WEBHOOK_COUNT" -gt 1 ]]; then
-    echo "  Multiple webhooks registered for the same path"
-  fi
+  echo "  Expected webhook: $WEBHOOK_METHOD $WEBHOOK_PATH"
+  WEBHOOK_COUNT=$(q "$DB_PATH" "SELECT COUNT(*) FROM webhook_entity WHERE webhookPath='$WEBHOOK_PATH' AND method='$WEBHOOK_METHOD' AND workflowId='$WORKFLOW_ID';")
+  echo "  Registered in database for this workflow and method: $WEBHOOK_COUNT"
 fi
 echo
 
 echo "[7] Content comparison: name, nodes, connections and settings"
 hash() { jq -S '{name, nodes, connections, settings: (.settings // {})}' "$1" | sha256sum | cut -d' ' -f1; }
-SOURCE_HASH=$(hash "$SOURCE_FILE")
-DB_HASH=$(hash "$DB_FILE")
-echo "  Source hash: $SOURCE_HASH"
-echo "  Database hash: $DB_HASH"
-if [[ "$SOURCE_HASH" != "$DB_HASH" ]]; then
-  echo "  WORKFLOWS ARE DIFFERENT (name, nodes, connections or settings)"
+differs() {
+  local k
   for k in name nodes connections settings; do
-    if [[ "$(jq -S ".$k // null" "$SOURCE_FILE")" != "$(jq -S ".$k // null" "$DB_FILE")" ]]; then
+    if [[ "$(jq -S ".$k // null" "$SOURCE_FILE")" != "$(jq -S ".$k // null" "$1")" ]]; then
       echo "    differs: $k"
     fi
   done
+}
+SOURCE_HASH=$(hash "$SOURCE_FILE")
+DRAFT_HASH=$(hash "$DB_FILE")
+echo "  Source hash: $SOURCE_HASH"
+echo "  Draft hash: $DRAFT_HASH"
+if [[ "$SOURCE_HASH" == "$DRAFT_HASH" ]]; then echo "  Draft: same as the source"; else echo "  Draft: DIFFERENT from the source"; differs "$DB_FILE"; fi
+if [[ "$PUBLISHED" == yes ]]; then
+  PUB_HASH=$(hash "$PUB_FILE")
+  echo "  Published hash: $PUB_HASH"
+  if [[ "$SOURCE_HASH" == "$PUB_HASH" ]]; then
+    echo "  IDENTICAL: the published version n8n runs matches the source (name, nodes, connections, settings)"
+  else
+    echo "  PUBLISHED VERSION IS DIFFERENT: n8n runs a version that does not match the source"
+    differs "$PUB_FILE"
+  fi
+else
+  echo "  No published version to compare: n8n is not running this workflow"
+fi
+if [[ "$PUBLISHED" != yes || "$SOURCE_HASH" != "$PUB_HASH" ]]; then
   echo
   echo "Recommended fix (as n8n, never as root):"
   echo "  1. Delete and re-import the workflow from $SOURCE_NAME with the n8n CLI, as n8n"
-  echo "  2. Activate it, then restart n8n: sudo systemctl restart n8n"
+  echo "  2. Activate (publish) it, then restart n8n: sudo systemctl restart n8n"
   echo "  3. Verify: $RUN_AS"
-else
-  echo "  IDENTICAL in name, nodes, connections and settings"
 fi
-
 echo
 echo "=== Diagnostic Complete ==="
