@@ -149,7 +149,7 @@ pkgs.testers.nixosTest {
     out = machine.succeed("sudo -u n8n n8n-diagnose-workflow test-declarative-import < /etc/n8n-test-workflow.json 2>&1")
     assert "Workflow found in database" in out, out
     out = machine.fail("sudo -u n8n n8n-diagnose-workflow bad-id < /etc/n8n-bad-id-workflow.json 2>&1")
-    assert "Invalid workflow ID" in out, out
+    assert "Invalid or missing workflow id" in out, out
     machine.fail("sudo -u n8n n8n-diagnose-workflow '../x' < /etc/n8n-test-workflow.json")
 
     # 8. The diagnostic works from a checkout the service user cannot read (stdin is
@@ -167,15 +167,16 @@ pkgs.testers.nixosTest {
     after = machine.succeed("sha256sum /var/lib/n8n/.n8n/database.sqlite* | sort")
     assert before == after, f"database changed:\n{before}\n{after}"
 
-    # 9. Upgrade from root-owned state: activation (tmpfiles z) hands it back to n8n
-    # and the service starts.
+    # 9. Upgrade from root-owned state: the setup hands it back to n8n and the
+    # service starts (tmpfiles cannot: unsafe path transition under an n8n-owned dir).
     print("Checking upgrade from root-owned state...")
     machine.succeed("chown root:root /var/lib/n8n/.n8n/nodes /var/lib/n8n/jobs && chmod 0755 /var/lib/n8n/.n8n/nodes /var/lib/n8n/jobs")
-    machine.succeed("systemd-tmpfiles --create")
+    machine.succeed("chmod 0644 /var/lib/n8n/.n8n/config")
     machine.succeed("systemctl start n8n.service")
     machine.wait_for_unit("n8n.service")
     for p in ["/var/lib/n8n/.n8n/nodes", "/var/lib/n8n/jobs"]:
         assert mode(p) == "700 n8n n8n", f"{p}: {mode(p)}"
+    assert machine.succeed("stat -c '%a %U' /var/lib/n8n/.n8n/config").strip() == "600 n8n"
 
     # 10. A symlink planted in the state directory is refused, and its target is untouched.
     print("Checking a planted symlink is refused...")

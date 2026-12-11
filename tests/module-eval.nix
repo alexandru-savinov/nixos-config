@@ -488,8 +488,13 @@ let
         checks = {
           stateDirMode = (sc.StateDirectoryMode or null) == "0700";
           umask = (sc.UMask or null) == "0077";
-          tmpfilesDotN8n = builtins.elem "z /var/lib/n8n/.n8n 0700 n8n n8n -" rules;
-          tmpfilesConfig = builtins.elem "z /var/lib/n8n/.n8n/config 0600 n8n n8n -" rules;
+          # No tmpfiles z rule under the n8n-owned state dir: tmpfiles refuses the unsafe
+          # path transition to a root-owned child, so the setup hands such children back.
+          noTmpfilesInState = !(builtins.any (r: lib.hasInfix "/var/lib/n8n/" r) rules);
+          # Root hands a root-owned managed directory back without following links:
+          # find -P discovers it, -execdir chown -h changes it from inside its parent.
+          rootHandback = lib.hasInfix "-type d -user root -execdir chown -h n8n:n8n {} +" pre;
+          configModeAsN8n = lib.hasInfix "runuser -u n8n -- chmod 0600 /var/lib/n8n/.n8n/config" pre;
           # The setup runs as root under the same umask: every directory it makes is
           # created owned by n8n, parent before child, never by a bare mkdir -p.
           # The root setup never creates, chowns or writes inside the state directory as
@@ -503,8 +508,6 @@ let
           inherit preWired;
           noMkdir = !(lib.hasInfix "mkdir" pre);
           adminSqliteAsN8n = sqlitePre != [ ] && builtins.all (l: lib.hasInfix "runuser -u n8n --" l) sqlitePre;
-          tmpfilesNodes = builtins.elem "z /var/lib/n8n/.n8n/nodes 0700 n8n n8n -" rules;
-          tmpfilesData = builtins.all (d: builtins.elem "z /var/lib/n8n/${d} 0700 n8n n8n -" rules) [ "anki-decks" "jobs" "cache" ];
           # The diagnostic: installed, n8n-only with the exact command, stdin source,
           # reads the database only with sqlite3 -readonly (no n8n CLI, which migrates),
           # makes no network request, compares settings too, and sanitizes what it prints.
