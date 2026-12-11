@@ -406,6 +406,8 @@
 
           # deploy/install/bootstrap: argument checks run before any nix call.
           deploy-scripts-args = import ./tests/deploy-scripts-args.nix { inherit pkgs; };
+          # Failure-injection test of the Pi gate and switch script (stubbed tools).
+          rpi5-gate = import ./tests/rpi5-gate.nix { inherit pkgs; };
 
           # Read-only diag account dispatcher: fixed verbs, validated args, no eval.
           choir-diag = import ./tests/choir-diag.nix { inherit pkgs; };
