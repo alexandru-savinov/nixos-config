@@ -373,8 +373,12 @@ test("Flatland: a figure file that is missing or not a PNG fails the build", t =
   const notPng = /flatland: ill_007\.png is not a PNG/;
   // Codex r5 LOW: a file is a PNG only from its signature through a complete chunk sequence
   // (IHDR first, at least one IDAT, IEND last and at the very end).
-  // A chunk: length, type, data and a CRC (not checked, so zeros).
-  const chunk = (type, data) => { const l = Buffer.alloc(4); l.writeUInt32BE(data.length); return Buffer.concat([l, Buffer.from(type, "latin1"), data, Buffer.alloc(4)]); };
+  // A chunk: length, type, data and its CRC.
+  const chunk = (type, data) => {
+    const l = Buffer.alloc(4), c = Buffer.alloc(4), td = Buffer.concat([Buffer.from(type, "latin1"), data]);
+    l.writeUInt32BE(data.length); c.writeUInt32BE(zlib.crc32(td));
+    return Buffer.concat([l, td, c]);
+  };
   const IHDR = good.subarray(8, 33), MIDDLE = good.subarray(33, good.length - 12), IEND = good.subarray(good.length - 12);
   assert.equal(IHDR.toString("latin1", 4, 8), "IHDR");
   assert.equal(IEND.toString("latin1", 4, 8), "IEND");
@@ -386,7 +390,10 @@ test("Flatland: a figure file that is missing or not a PNG fails the build", t =
   assert.deepEqual(parts.map(p => p.type), ["PLTE", "pHYs", "IDAT"]);
   const withIdat = (...idats) => Buffer.concat([SIG, IHDR, BEFORE, ...idats, IEND]);
   assert.ok(withIdat(...parts.filter(p => p.type === "IDAT").map(p => p.raw)).equals(good)); // the builder reproduces the real file
-  const ihdrWith = (k, v) => { const c = Buffer.from(IHDR); c[8 + k] = v; return c; };
+  const ihdrWith = (k, v) => { const d = Buffer.from(IHDR.subarray(8, 21)); d[k] = v; return chunk("IHDR", d); };
+  assert.ok(chunk("IHDR", IHDR.subarray(8, 21)).equals(IHDR));  // chunk() writes the real CRC
+  const rowLen = 1 + Math.ceil(IHDR.readUInt32BE(8) * 4 / 8);    // the pins are 4-bit indexed
+  const withRaw = edit => { const r = Buffer.from(zlib.inflateSync(Z)); edit(r); return withIdat(chunk("IDAT", zlib.deflateSync(r))); };
   // Codex #750 r1 and r2: one figure per rule in isPng, which only that rule refuses (checked
   // by removing each PNG-GUARD line in turn: each removal fails this test).
   const onlyOne = {
@@ -399,6 +406,11 @@ test("Flatland: a figure file that is missing or not a PNG fails the build", t =
     "iend-last": Buffer.concat([good, chunk("tEXt", Buffer.alloc(4))]),
     "inflate": withIdat(chunk("IDAT", Z.subarray(0, Z.length - 20))),                   // a truncated zlib stream
     "data-length": withIdat(chunk("IDAT", zlib.deflateSync(Buffer.concat([zlib.inflateSync(Z), Buffer.alloc(1)])))),
+    // Codex #750 r3.
+    "chunk-fits": good.subarray(0, 20),                                                  // IHDR declares more than is left
+    "crc": (() => { const x = Buffer.from(good); x[29] ^= 1; return x; })(),             // IHDR's CRC flipped
+    "plte": Buffer.concat([SIG, IHDR, ...parts.filter(p => p.type === "pHYs").map(p => p.raw), chunk("IDAT", Z), IEND]),
+    "filter": withRaw(r => { r[rowLen] = 5; }),                                          // row 2's filter type 5
   };
   const more = [
     withIdat(chunk("IDAT", Buffer.alloc(0))),                                              // one empty IDAT
@@ -420,8 +432,12 @@ test("Flatland: a figure file that is missing or not a PNG fails the build", t =
     fs.writeFileSync(path.join(dir, "ill_007.png"), bad);
     fails(notPng);
   }
-  fs.writeFileSync(path.join(dir, "ill_007.png"), good);
-  assert.equal(run().status, 0);                           // the control: the real file passes
+  // Controls that must pass: the real file, and the same image as two adjacent IDAT chunks.
+  for (const ok of [good, withIdat(chunk("IDAT", Z.subarray(0, 100)), chunk("IDAT", Z.subarray(100)))]) {
+    fs.writeFileSync(path.join(dir, "ill_007.png"), ok);
+    const r = run();
+    assert.equal(r.status, 0, r.stderr);
+  }
   fs.unlinkSync(path.join(dir, "ill_007.png"));
   fails(/ENOENT.*ill_007\.png/);
 });

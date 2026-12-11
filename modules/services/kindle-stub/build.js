@@ -574,21 +574,23 @@ const fill = (o) => tpl
   .replace("%%PREV%%", () => o.prev).replace("%%NEXT%%", () => o.next)
   .replace("%%ISCH%%", () => o.isCh ? "true" : "false").replace("%%BODY%%", () => o.body);
 
-// A PNG a decoder will draw: the signature, then whole chunks (length, type, data, CRC): one
-// IHDR of 13 bytes, first, with a valid non-interlaced format; the IDAT chunks in one unbroken
-// run, whose zlib stream inflates to exactly the size IHDR implies; an empty IEND that ends the
+// A PNG a decoder will draw: the signature, then whole chunks (length, type, data, CRC), each
+// with a correct CRC: one IHDR of 13 bytes, first, with a valid non-interlaced format; a PLTE
+// before the image data of an indexed image; the IDAT chunks in one unbroken run, whose zlib
+// stream inflates to exactly the size IHDR implies, every row with filter type 0-4; an empty IEND that ends the
 // file (no IDAT at all fails the inflate). Each rule is its own line, and test.js has a
 // figure that only that line refuses.
 // colour type -> [samples per pixel, allowed bit depths]
 const PNG_BITS = { 0: [1, [1, 2, 4, 8, 16]], 2: [3, [8, 16]], 3: [1, [1, 2, 4, 8]], 4: [2, [8, 16]], 6: [4, [8, 16]] };
 function isPng(b) {
   if (b.length < 8 || !b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return false;
-  let at = 8, n = 0, ihdr = null, idatRun = 0;               // idatRun: 0 before, 1 inside, 2 after the IDAT run
+  let at = 8, n = 0, ihdr = null, idatRun = 0, plte = false;               // idatRun: 0 before, 1 inside, 2 after the IDAT run
   const idat = [];
   while (at + 12 <= b.length) {
     const len = b.readUInt32BE(at), type = b.toString("latin1", at + 4, at + 8);
-    if (at + 12 + len > b.length) return false;              // the chunk fits the file
+    if (at + 12 + len > b.length) return false;              // PNG-GUARD chunk-fits
     const data = b.subarray(at + 8, at + 8 + len);
+    if (zlib.crc32(b.subarray(at + 4, at + 8 + len)) !== b.readUInt32BE(at + 8 + len)) return false; // PNG-GUARD crc
     if (n === 0 && type !== "IHDR") return false;              // PNG-GUARD ihdr-first
     if (type === "IHDR" && len !== 13) return false;           // PNG-GUARD ihdr-13
     if (type === "IHDR" && ihdr) return false;                 // PNG-GUARD one-ihdr
@@ -599,6 +601,8 @@ function isPng(b) {
       ihdr.bits = f ? f[0] * ihdr.depth : 0;
     }
     if (type === "IDAT" && idatRun === 2) return false;        // PNG-GUARD idat-run
+    if (type === "PLTE") plte = true;
+    if (type === "IDAT" && ihdr.colour === 3 && !plte) return false; // PNG-GUARD plte
     if (type === "IDAT") { idatRun = 1; idat.push(data); } else if (idatRun === 1) idatRun = 2;
     at += 12 + len;
     n++;
@@ -608,7 +612,9 @@ function isPng(b) {
       let raw = null;
       try { raw = zlib.inflateSync(Buffer.concat(idat)); } catch (e) { /* refused on the next line */ }
       if (raw === null) return false;                          // PNG-GUARD inflate
-      if (raw.length !== ihdr.h * (1 + Math.ceil(ihdr.w * ihdr.bits / 8))) return false; // PNG-GUARD data-length
+      const row = 1 + Math.ceil(ihdr.w * ihdr.bits / 8);
+      if (raw.length !== ihdr.h * row) return false;           // PNG-GUARD data-length
+      for (let y = 0; y < ihdr.h; y++) if (raw[y * row] > 4) return false; // PNG-GUARD filter
       return true;
     }
   }
