@@ -15,19 +15,22 @@
 # of the original wifistub.html. "/check" shows whether the caller is on the
 # kindle subnet.
 #
-# The reader: a shelf of public-domain books, each from a pinned ru.wikisource
-# revision, turned into paged HTML at build time by build.js:
+# The reader: a shelf of public-domain books, each from a pinned text (three
+# ru.wikisource revisions, one Project Gutenberg file), turned into paged HTML
+# at build time by build.js:
 #   «Пятнадцатилетний капитан», Jules Verne, tr. Игнатий Петров (1934)
 #   «Капитанская дочка», Александр Пушкин (1836)
 #   «Приключения Тома Сойера», Марк Твен, tr. Михаил Энгельгардт (1911)
+#   Flatland, Edwin A. Abbott (1884), in English, with the author's figures
 # "/" is the shelf; "/b/<slug>" resumes a book; "/r/<id>" is a chapter
-# ("1-1".."2-20", "d-1".."d-15", or "t-0".."t-36") or a contents page
-# ("index", "d-index", "t-index"). Each page keeps its book's position in
+# ("1-1".."2-20", "d-1".."d-15", "t-0".."t-36", or "f-0".."f-22") or a
+# contents page ("index", "d-index", "t-index", "f-index"). Each page keeps its book's position in
 # localStorage and also sends it to "/pos", which stores it per book under
 # StateDirectory, so a wiped Kindle browser still resumes. "/img/<name>.jpg"
 # serves the pictures pictures.json places in the text (public-domain
-# engravings and drawings, each credited under it) and the shelf covers.
-# Every other path is 404.
+# engravings and drawings, each credited under it) and the shelf covers;
+# "/img/<name>.png" serves Flatland's figures, which are small and pinned in
+# the store with the reader. Every other path is 404.
 #
 # The picture files are not in the store (about 20 MB of JPEGs would bloat
 # this public repo): they live in imagesDir, prepared once by hand. A picture

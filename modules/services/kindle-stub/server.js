@@ -6,7 +6,8 @@
 //   STATE_DIR      where the server copy of the reading position lives
 //   READER_DIR     generated shelf (shelf.html, b-<slug>.html, books.json, book/*.html)
 //   WIFISTUB       file with the UUID body the Kindle Wi-Fi check expects
-//   IMG_DIR        directory with the pictures books.json lists (read per request)
+//   IMG_DIR        directory with the JPEG pictures books.json lists as imgs (read per request)
+// The PNG figures books.json lists as figs are in READER_DIR/img (in the store) and loaded at start.
 //   SUBNET_PREFIX  e.g. "192.168.30." for the /check page
 "use strict";
 const http = require("http");
@@ -29,7 +30,7 @@ const UUID = fs.readFileSync(process.env.WIFISTUB);
 const SHELF = fs.readFileSync(path.join(READER_DIR, "shelf.html"), "utf8");
 // Each book: its chapter ids, its contents page, and the file its position is saved in.
 // Every page is loaded once; /r/<id> and /b/<slug> can only ever serve one of these.
-const BOOKS = new Map(), BOOK_OF = new Map(), PAGES = new Map(), IMGS = new Set();
+const BOOKS = new Map(), BOOK_OF = new Map(), PAGES = new Map(), IMGS = new Set(), FIGS = new Map();
 const IMG_DIR = process.env.IMG_DIR || "";
 for (const bk of JSON.parse(fs.readFileSync(path.join(READER_DIR, "books.json"), "utf8"))) {
   if (!/^[a-z]{1,16}$/.test(bk.slug) || !/^[a-z0-9.-]{1,32}\.json$/.test(bk.posFile)) throw new Error("bad book " + bk.slug);
@@ -40,6 +41,10 @@ for (const bk of JSON.parse(fs.readFileSync(path.join(READER_DIR, "books.json"),
     if (!/^[a-z0-9-]{1,32}\.jpg$/.test(f)) throw new Error("bad image " + f);
     IMGS.add(f);
   }
+  for (const f of bk.figs || []) {
+    if (!/^[a-z0-9-]{1,32}\.png$/.test(f) || FIGS.has(f)) throw new Error("bad figure " + f);
+    FIGS.set(f, fs.readFileSync(path.join(READER_DIR, "img", f)));
+  }
   for (const id of [...bk.ids, bk.toc]) {
     if (BOOK_OF.has(id)) throw new Error("duplicate id " + id);
     BOOK_OF.set(id, b);
@@ -47,7 +52,7 @@ for (const bk of JSON.parse(fs.readFileSync(path.join(READER_DIR, "books.json"),
   }
 }
 
-const CH_RE = /^([12]|d|t)-[0-9]{1,2}$/;
+const CH_RE = /^([12]|d|t|f)-[0-9]{1,2}$/;
 const F_RE = /^(0(\.[0-9]{1,4})?|1(\.0{1,4})?)$/; // 0..1, at most 4 decimals
 const N_RE = /^[0-9]{1,15}$/; // cache-buster from the page; ignored
 
@@ -120,8 +125,12 @@ const server = http.createServer(function (q, r) {
     send(r, 200, shelf());
   } else if ((m = /^\/b\/([a-z]{1,16})$/.exec(p)) && BOOKS.has(m[1])) {
     send(r, 200, withPos(BOOKS.get(m[1]).start, BOOKS.get(m[1])));
-  } else if ((m = /^\/r\/(index|d-index|t-index|([12]|d|t)-[0-9]{1,2})$/.exec(p)) && PAGES.has(m[1])) {
+  } else if ((m = /^\/r\/(index|d-index|t-index|f-index|([12]|d|t|f)-[0-9]{1,2})$/.exec(p)) && PAGES.has(m[1])) {
     send(r, 200, withPos(PAGES.get(m[1]), BOOK_OF.get(m[1])));
+  } else if ((m = /^\/img\/([a-z0-9-]{1,32}\.png)$/.exec(p)) && FIGS.has(m[1])) {
+    const img = FIGS.get(m[1]);
+    r.writeHead(200, { "Content-Type": "image/png", "Content-Length": img.length, "Cache-Control": "max-age=604800" });
+    r.end(img);
   } else if ((m = /^\/img\/([a-z0-9-]{1,32}\.jpg)$/.exec(p)) && IMGS.has(m[1]) && IMG_DIR) {
     let img = null;
     try { img = fs.readFileSync(path.join(IMG_DIR, m[1])); } catch (e) { console.error("missing picture " + m[1]); }
