@@ -453,6 +453,38 @@ let
       ];
     };
 
+    # The environment file that systemd loads (as root) for the n8n units, and the
+    # copied credentials, live in a root-owned runtime directory the service user
+    # cannot write.
+    n8n-runtime-env-root =
+      let
+        inherit (nixpkgs) lib;
+        cfg = evalConfig {
+          modules = [
+            ../modules/services/n8n.nix
+            {
+              services.n8n-tailscale = {
+                enable = true;
+                encryptionKeyFile = "/run/secrets/n8n-encryption-key";
+                tailscaleServe.enable = false;
+                workflows = [ "/etc/n8n-test-workflow.json" ];
+              };
+            }
+          ];
+        };
+        envOf = u: lib.toList (cfg.systemd.services.${u}.serviceConfig.EnvironmentFile or [ ]);
+        allEnvFiles = lib.concatMap (u: lib.toList (u.serviceConfig.EnvironmentFile or [ ])) (builtins.attrValues cfg.systemd.services);
+        checks = {
+          n8nEnv = envOf "n8n" == [ "-/run/n8n-setup/env" ];
+          syncEnv = envOf "n8n-workflow-sync" == [ "-/run/n8n-setup/env" ];
+          tmpfilesDir = builtins.elem "d /run/n8n-setup 0750 root n8n -" (cfg.systemd.tmpfiles.rules or [ ]);
+          noServiceUserDir = builtins.all (f: !(lib.hasInfix "/run/n8n/" (toString f))) allEnvFiles;
+        };
+        failed = builtins.attrNames (lib.filterAttrs (_: v: !v) checks);
+      in
+      if failed == [ ] then true
+      else builtins.throw "FAIL: n8n runtime env — failed checks: ${builtins.toJSON failed}";
+
     n8n-disabled = shouldEval "n8n: disabled" {
       modules = [
         ../modules/services/n8n.nix
@@ -2794,7 +2826,7 @@ let
             (extend (on ++ [{ services.n8n-tailscale.extraEnvironment.GENERIC_TIMEZONE = "Europe/Chisinau"; }]))
             modelWall;
           unitEnvFileRejected = fires
-            (extend (on ++ [{ systemd.services.n8n.serviceConfig.EnvironmentFile = lib.mkForce [ "-/run/n8n/env" "/run/agenix/openrouter-api-key" ]; }]))
+            (extend (on ++ [{ systemd.services.n8n.serviceConfig.EnvironmentFile = lib.mkForce [ "-/run/n8n-setup/env" "/run/agenix/openrouter-api-key" ]; }]))
             modelWall;
           modelKeyRejectedWhileOff = fires
             (extend [{ services.n8n-tailscale.openrouterApiKeyFile = "/run/agenix/openrouter-api-key"; }])

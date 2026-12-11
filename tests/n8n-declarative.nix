@@ -94,12 +94,25 @@ pkgs.testers.nixosTest {
 
     # 1. Verify credentials file env var is set
     print("Checking credentials env var...")
-    machine.succeed(f"grep -z 'CREDENTIALS_OVERWRITE_DATA_FILE=/run/n8n/credentials.json' /proc/{pid}/environ")
+    machine.succeed(f"grep -z 'CREDENTIALS_OVERWRITE_DATA_FILE=/run/n8n-setup/credentials.json' /proc/{pid}/environ")
 
     # 2. Verify credentials file exists and is readable
     print("Checking credentials file...")
-    machine.succeed("test -f /run/n8n/credentials.json")
-    machine.succeed("cat /run/n8n/credentials.json | grep -q 'X-Test-Auth'")
+    machine.succeed("test -f /run/n8n-setup/credentials.json")
+    machine.succeed("sudo -u n8n cat /run/n8n-setup/credentials.json | grep -q 'X-Test-Auth'")
+
+    # 2b. The runtime env directory is root-owned: the service user can read the
+    # credentials it needs but cannot write, replace or read the env file.
+    print("Checking runtime env ownership...")
+    def mode(p):
+        return machine.succeed(f"stat -c '%a %U %G' {p}").strip()
+    assert mode("/run/n8n-setup") == "750 root n8n", mode("/run/n8n-setup")
+    assert mode("/run/n8n-setup/env") == "600 root root", mode("/run/n8n-setup/env")
+    assert mode("/run/n8n-setup/credentials.json") == "640 root n8n", mode("/run/n8n-setup/credentials.json")
+    machine.fail("sudo -u n8n touch /run/n8n-setup/x")
+    machine.fail("sudo -u n8n mv /run/n8n-setup/env /run/n8n-setup/env.old")
+    machine.fail("sudo -u n8n cat /run/n8n-setup/env")
+    machine.succeed("test ! -e /run/n8n/env && test ! -e /run/n8n/credentials.json")
 
     # 3. Show import logs for debugging
     import_logs = machine.succeed("journalctl -u n8n-workflow-sync.service --no-pager | grep -E '(Import|import|workflow)' || echo 'No import logs found'")
