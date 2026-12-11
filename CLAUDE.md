@@ -10,10 +10,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 | Task | Command | Notes |
 |------|---------|-------|
-| Cache gate (first) | see `docs/rpi5-switch-cache-check.md` | **Before any build or switch of `rpi5-full`**: dry run on the Pi, read the list, stop on any kernel/firmware build. On the Pi the dry run runs as `nixos` (`sudo nix build` fails on the checkout) and prints the two TTL warnings: an agent then stops and gathers evidence; only the owner switches, by the "Owner override" in that runbook, not by the "Build for deploy" and "Deploy locally" rows below |
+| Cache gate (first) | see `docs/rpi5-switch-cache-check.md` | **Before any build or switch of `rpi5-full`**: dry run on the Pi, read the list, stop on any kernel/firmware build. On the Pi the dry run runs as `nixos` (`sudo nix build` fails on the checkout) and prints the two TTL warnings: an agent then stops and gathers evidence by dry runs and reads only, never a build; only the owner switches, by the "Owner override" in that runbook, not by the "Build for deploy" and "Deploy locally" rows below |
 | Build & validate | `nix flake check` | Evaluates all configs |
-| Build for deploy | `nixos-rebuild build --flake .#rpi5-full` | Only after the cache gate passed. **Always use `rpi5-full`**, not `rpi5` |
-| Deploy locally | `sudo nixos-rebuild switch --flake .#rpi5-full` | Native rebuild on RPi5, only after the cache gate passed |
+| Build for deploy | owner only, as step 3 of that override | Agents do not build the Pi system while the two TTL warnings are printed. **Always use `rpi5-full`**, not `rpi5` |
+| Deploy locally | owner only: the "Owner override" in `docs/rpi5-switch-cache-check.md` | Agents do not switch the Pi; no `sudo nixos-rebuild switch` |
 | SD image (rare) | `nix build .#images.rpi5-sd-image` | Uses minimal `rpi5` config |
 
 ### Default Deploy Target

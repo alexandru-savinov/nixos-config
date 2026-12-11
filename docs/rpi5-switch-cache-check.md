@@ -25,7 +25,7 @@ A dry run on the Pi itself shows the real plan, for this store and these caches,
 From the checkout you are about to deploy, on the Pi, with `<target>` set to the configuration you will switch (`rpi5` or `rpi5-full`):
 
 ```bash
-sudo nix build --dry-run --no-update-lock-file \
+nix build --dry-run --no-update-lock-file \
   --option narinfo-cache-positive-ttl 0 \
   --option narinfo-cache-negative-ttl 0 \
   --option allow-import-from-derivation false \
@@ -36,7 +36,7 @@ echo "exit: $?"
 **Same checkout, same revision, same target.** Gate and switch run in the same local checkout, with a clean tree (`git status --porcelain` empty), the same `git rev-parse HEAD` and the same `<target>`. Never switch a Pi from a `github:` ref. Record `git rev-parse HEAD` before the gate and check it again just before the switch.
 
 What each part does:
-- **`sudo`** uses the same privilege as the switch, and makes the Nix daemon honour the options. On the Pi, `sudo nix build` fails on the checkout, which `nixos` owns (libgit2 ownership), so the dry run runs as `nixos` there; see "Dry run without `sudo`" below.
+- **No `sudo`:** on the Pi, `sudo nix build` fails on the checkout, which `nixos` owns (libgit2 ownership), so the dry run runs as `nixos`. The Nix daemon then ignores the two TTL options and says so; see "Dry run without `sudo`" below.
 - **The two TTL options** make Nix ask the caches again instead of reusing remembered answers, so a recent eviction shows up.
 - **`allow-import-from-derivation false`** stops evaluation from building anything.
 - **`--no-update-lock-file`** stops Nix from changing the `flake.lock` you reviewed. If Nix reports that it needs to update the lock file, stop: the checkout is not the one you reviewed.
@@ -84,12 +84,10 @@ warning: ignoring the client-specified setting 'narinfo-cache-positive-ttl', bec
 With `sudo`, these two lines must not appear; if they appear on a `sudo` run, it is a STOP.
 
 **A dry run that prints them does not clear the gate on its own.** They mean the daemon reused its remembered cache answers: a "present" answer is kept for up to 30 days (`narinfo-cache-positive-ttl` 2592000 on the Pi). A path evicted from the cache since then can still show as "will be fetched". `fallback false` does not stop Nix from then building that path from source. So:
-- **An agent** that sees these two lines stops. It may gather evidence for the owner: the dry run, a pre-build without switching, the store paths. It does not switch the Pi.
+- **An agent** that sees these two lines stops. It may gather evidence for the owner only by dry runs and reads: it never builds or pre-builds anything, because a build can turn a stale cache entry into a local build, the kernel included. It does not switch the Pi.
 - **The owner** switches through the override below, until `scripts/rpi5-gate.sh` lands.
 
-#### Owner override (until `scripts/rpi5-gate.sh` lands)
-
-Only the owner runs this, once per switch:
+**Owner override (until `scripts/rpi5-gate.sh` lands).** Only the owner runs this, once per switch:
 1. Clean tree; record `git rev-parse HEAD`.
 2. Dry run as `nixos`; read the plan against rules 1 to 5.
 3. Pre-build the toplevel as `nixos`; record its store path.
@@ -98,7 +96,7 @@ Only the owner runs this, once per switch:
 6. `nixos-rebuild switch --flake .#<target> --sudo`.
 7. `/run/current-system` equals the path from step 3; `HEAD` is unchanged; diff `config.txt` against the copy.
 
-Known residual: `nixos-rebuild` evaluates again and may build its own helper (Codex r1, finding 2). The owner accepts this per switch.
+Known residual: `nixos-rebuild` evaluates again and may build its own helper (Codex r1, finding 2). The owner accepts this per switch. Step 3 can turn a stale cache entry into a local build, the kernel included; the owner watches the build output and interrupts it if a `building` line names a derivation not in the step-2 plan.
 
 Gate 3 is unchanged: the 48-hour rule for 26.11 stands, and an aggregate-only `firmware` build is an owner question.
 
