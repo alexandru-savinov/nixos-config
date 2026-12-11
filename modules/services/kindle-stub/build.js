@@ -238,10 +238,13 @@ function figure(img, caption) {
 function parseFlatland(text) {
   const fail = msg => { throw new Error("flatland: " + msg); };
   const all = text.replace(/^﻿/, "").replace(/\r\n/g, "\n").split("\n");
-  const startAt = all.findIndex(l => /^\*\*\* START OF THE PROJECT GUTENBERG EBOOK FLATLAND/.test(l));
-  const endAt = all.findIndex(l => /^\*\*\* END OF THE PROJECT GUTENBERG EBOOK FLATLAND/.test(l));
+  // The markers are exact lines, each exactly once.
+  const marker = w => "*** " + w + " OF THE PROJECT GUTENBERG EBOOK FLATLAND: A ROMANCE OF MANY DIMENSIONS ***";
+  const startAt = all.indexOf(marker("START")), endAt = all.indexOf(marker("END"));
   if (startAt < 0) fail("no START marker");
   if (endAt < 0) fail("no END marker");
+  if (all.lastIndexOf(marker("START")) !== startAt) fail("more than one START marker");
+  if (all.lastIndexOf(marker("END")) !== endAt) fail("more than one END marker");
   if (endAt < startAt) fail("END marker before START marker");
   const lines = all.slice(startAt + 1, endAt);
   // The pinned text is printable ASCII: a tab or any other character is a surprise.
@@ -367,6 +370,7 @@ function parseFlatland(text) {
       skipBlank();
       const motto = block();
       if (motto.length !== 1 || !/^".*"$/.test(motto[0])) fail("expected the motto of part " + m[1]);
+      para(motto, "the motto of part " + m[1]);            // the same bracket and heading checks
       partHead = "<h3>" + esc(partName) + "</h3>\n<p class=\"c\"><i>" + esc(motto[0]) + "</i></p>\n";
       continue;
     }

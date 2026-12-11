@@ -261,6 +261,11 @@ test("Flatland: a surprise in the text fails the build", t => {
     [text => text.replace("Melted into air into thin air |", "Melted into air, into thin air|"), /flatland: unexpected end box/],
     [text => text.replace("FLATLAND                                       SPACELAND", "FLATLAND                                       SPACELAND!"), /flatland: unexpected/],
     [text => text.replace(/\n\nOnce more we ascended into space\./, "\n\nA paragraph more.\n\nOnce more we ascended into space."), /flatland: section 19: expected \d+ paragraphs, got \d+/],
+    // Codex r3: an exact END marker line; the motto gets the bracket and heading checks.
+    [text => text.replace(/^(\*\*\* END OF THE PROJECT GUTENBERG EBOOK FLATLAND: A ROMANCE OF MANY DIMENSIONS \*\*\*)$/m, "$1 and some prose"), /flatland: no END marker/],
+    [text => text.replace(/^(\*\*\* START OF THE PROJECT GUTENBERG EBOOK FLATLAND: A ROMANCE OF MANY DIMENSIONS \*\*\*)$/m, "$1 and some prose"), /flatland: no START marker/],
+    [text => text.replace(/^\*\*\* END OF .*$/m, l => l + "\n\nMore prose.\n\n" + l), /flatland: more than one END marker/],
+    [text => text.replace('"Be patient, for the world is broad and wide."', '"Be patient [for the world] is broad and wide."'), /flatland: unexpected bracket in the motto of part I/],
     // Codex r2 mutations on #748.
     [text => text.replace(/^ +(?:Of that most rare and excellent Gift of MODESTY|Among the Superior Races)\n/gm, ""), /flatland: unexpected dedication/],
     [text => text.replace("PART I:  THIS WORLD", "PART I:  THIS WORLD\nPART X:  This prose is silently dropped."), /flatland: unexpected contents/],
@@ -297,23 +302,49 @@ test("page text with $' and $& is written as is", t => {
   assert.match(fs.readFileSync(path.join(out, "book", "f-1.html"), "utf8"), /but a straight \$' line \$&amp;\.<\/p>\n<div class="artmk">/);
 });
 
-test("Flatland: the emitted pages carry every word of the text between the markers", t => {
-  // The build checks this itself; here it must also hold for what was written to disk.
+// The words a reader sees on f-0..f-22, read back from the written pages.
+function pageWords(out) {
+  const body = id => fs.readFileSync(path.join(out, "book", id + ".html"), "utf8").split('<div id="col">\n')[1].split("\n</div></div>\n<script>")[0];
+  return FLAT_IDS.flatMap(id => (body(id).replace(/<[^>]*>/g, " ").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&")
+    .toLowerCase().match(/[\p{L}\p{N}]+/gu) || []));
+}
+// The words of the source between the markers, less what the figures replace and the source's
+// contents list, worked out here independently of build.js.
+function sourceWords() {
+  const all = fs.readFileSync(flatland, "utf8").replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").split("\n");
+  const lines = all.slice(all.indexOf("*** START OF THE PROJECT GUTENBERG EBOOK FLATLAND: A ROMANCE OF MANY DIMENSIONS ***") + 1,
+    all.indexOf("*** END OF THE PROJECT GUTENBERG EBOOK FLATLAND: A ROMANCE OF MANY DIMENSIONS ***"));
+  const keep = lines.map(() => true);
+  const edge = l => /^ {2}-{65}$/.test(l);
+  // Title box: all but its last inner line, which the page keeps as text.
+  const t0 = lines.findIndex(edge), t1 = lines.findIndex((l, k) => k > t0 && edge(l));
+  for (let k = t0; k <= t1; k++) if (k !== t1 - 1) keep[k] = false;
+  // The contents list, up to the first PART heading after it.
+  const c0 = lines.indexOf("CONTENTS:"), c1 = lines.findIndex((l, k) => k > c0 + 4 && l === "PART I:  THIS WORLD");
+  for (let k = c0; k < c1; k++) keep[k] = false;
+  // Each stand-in: from "[ASCII approximation follows]" to the next unindented line other than a bracketed note.
+  lines.forEach((l, k) => {
+    if (l !== "[ASCII approximation follows]") return;
+    for (let j = k; j < lines.length && (j === k || lines[j] === "" || /^ /.test(lines[j]) || /^\[for simplicity/.test(lines[j])); j++) keep[j] = false;
+  });
+  // The end: its heading line and box.
+  for (let k = lines.findIndex(l => /^ +THE END of FLATLAND$/.test(l)); k < lines.length; k++) keep[k] = false;
+  return lines.filter((l, k) => keep[k]).join("\n").toLowerCase().match(/[\p{L}\p{N}]+/gu);
+}
+
+test("Flatland: the written pages carry exactly the words of the text", t => {
   const { out, result } = fixture(t);
   assert.equal(result.status, 0, result.stderr);
-  const words = h => (h.replace(/<[^>]*>/g, " ").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&")
-    .toLowerCase().match(/[\p{L}\p{N}]+/gu) || []);
-  const body = id => fs.readFileSync(path.join(out, "book", id + ".html"), "utf8").split('<div id="col">\n')[1].split("\n</div></div>\n<script>")[0];
-  const emitted = FLAT_IDS.flatMap(id => words(body(id)));
-  const src = fs.readFileSync(flatland, "utf8").replace(/\r\n/g, "\n");
-  const inner = src.slice(src.search(/^\*\*\* START OF/m), src.search(/^\*\*\* END OF/m)).replace(/^.*\n/, "");
-  const source = inner.toLowerCase().match(/[\p{L}\p{N}]+/gu);       // plain text: no tags to strip
-  assert.ok(emitted.length > 33000, String(emitted.length));
-  // Every emitted word comes from the source in order; what the source has beyond that is only
-  // the contents list, the ASCII stand-ins, the boxes' other lines and the transcriber's notes.
-  let k = 0;
-  for (const w of emitted) { while (k < source.length && source[k] !== w) k++; assert.ok(k++ < source.length, w); }
-  assert.ok(source.length - emitted.length < 1200, String(source.length - emitted.length));
+  const expected = sourceWords();
+  assert.ok(expected.length > 34000, String(expected.length));
+  assert.deepEqual(pageWords(out), expected);
+  // A paragraph removed from a written page is caught.
+  const f5 = path.join(out, "book", "f-5.html");
+  const html = fs.readFileSync(f5, "utf8");
+  const cut = html.replace(/\n<p>[^<]{300,}<\/p>/, "");
+  assert.notEqual(cut, html);
+  fs.writeFileSync(f5, cut);
+  assert.notDeepEqual(pageWords(out), expected);
 });
 
 test("Flatland: a figure file that is missing or not a PNG fails the build", t => {
@@ -328,10 +359,6 @@ test("Flatland: a figure file that is missing or not a PNG fails the build", t =
   assert.match(run().stderr, /ENOENT.*ill_007\.png/);
 });
 
-// A shell from PATH (the build's stdenv has one; a sandbox may have no /bin/sh).
-const SH = (process.env.PATH || "").split(":").map(d => path.join(d, "sh")).find(f => {
-  try { fs.accessSync(f, fs.constants.X_OK); return fs.statSync(f).isFile(); } catch (e) { return false; }
-}) || "/bin/sh";
 // A complete 1x1 JPEG (SOI ... EOI).
 const JPEG = Buffer.from("/9j/4AAQSkZJRgABAQAAZABkAAD/4QCARXhpZgAATU0AKgAAAAgABAEaAAUAAAABAAAAPgEbAAUAAAABAAAARgEoAAMAAAABAAIAAIdpAAQAAAABAAAATgAAAAAAAABkAAAAAQAAAGQAAAABAAOgAQADAAAAAQABAACgAgAEAAAAAQAAAAGgAwAEAAAAAQAAAAEAAAAA/+0AOFBob3Rvc2hvcCAzLjAAOEJJTQQEAAAAAAAAOEJJTQQlAAAAAAAQ1B2M2Y8AsgTpgAmY7PhCfv/AABEIAAEAAQMBIgACEQEDEQH/xAAfAAABBQEBAQEBAQAAAAAAAAAAAQIDBAUGBwgJCgv/xAC1EAACAQMDAgQDBQUEBAAAAX0BAgMABBEFEiExQQYTUWEHInEUMoGRoQgjQrHBFVLR8CQzYnKCCQoWFxgZGiUmJygpKjQ1Njc4OTpDREVGR0hJSlNUVVZXWFlaY2RlZmdoaWpzdHV2d3h5eoOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4eLj5OXm5+jp6vHy8/T19vf4+fr/xAAfAQADAQEBAQEBAQEBAAAAAAAAAQIDBAUGBwgJCgv/xAC1EQACAQIEBAMEBwUEBAABAncAAQIDEQQFITEGEkFRB2FxEyIygQgUQpGhscEJIzNS8BVictEKFiQ04SXxFxgZGiYnKCkqNTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqCg4SFhoeIiYqSk5SVlpeYmZqio6Slpqeoqaqys7S1tre4ubrCw8TFxsfIycrS09TV1tfY2dri4+Tl5ufo6ery8/T19vf4+fr/2wBDABsbGxsbGy8bGy9CLy8vQllCQkJCWXBZWVlZWXCIcHBwcHBwiIiIiIiIiIijo6Ojo6O+vr6+vtXV1dXV1dXV1dX/2wBDASEjIzYyNl0yMl3fl3yX39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39//3QAEAAH/2gAMAwEAAhEDEQA/AOhooooA/9k=", "base64");
 assert.ok(JPEG.subarray(0, 2).equals(Buffer.from([0xff, 0xd8])) && JPEG.subarray(-2).equals(Buffer.from([0xff, 0xd9])));
@@ -345,7 +372,9 @@ async function serve(t, out, imgDir) {
   const sock = net.createServer();
   await new Promise(resolve => sock.listen(0, "127.0.0.1", resolve));
   const { port } = sock.address();
-  const child = spawn(SH, ["-c", 'LISTEN_PID=$$ LISTEN_FDS=1 exec "$0" "$1"', process.execPath, server], {
+  // No shell: Node itself sets LISTEN_PID to its own pid, as systemd would, then runs server.js.
+  const launch = 'process.env.LISTEN_PID = String(process.pid); process.env.LISTEN_FDS = "1"; require(process.argv[1]);';
+  const child = spawn(process.execPath, ["-e", launch, path.resolve(server)], {
     stdio: ["ignore", "pipe", "pipe", sock._handle.fd],
     env: { PATH: process.env.PATH, STATE_DIR: state, READER_DIR: out, WIFISTUB: path.join(dir, "wifistub"), ...(imgDir ? { IMG_DIR: imgDir } : {}) },
   });
