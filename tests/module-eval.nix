@@ -474,6 +474,38 @@ let
       ];
     };
 
+    # The secrets env that systemd loads into the root ExecStartPre (and the main
+    # process), and that the helper units source, lives in a root-owned runtime
+    # directory the service user can read but not write.
+    open-webui-runtime-env-root =
+      let
+        inherit (nixpkgs) lib;
+        cfg = evalConfig {
+          modules = [
+            ../modules/services/open-webui.nix
+            {
+              services.open-webui-tailscale = {
+                enable = true;
+                secretKeyFile = "/run/secrets/webui-secret";
+                tailscaleServe.enable = false;
+              };
+            }
+          ];
+        };
+        svcs = cfg.systemd.services;
+        allEnvFiles = lib.concatMap (u: lib.toList (u.serviceConfig.EnvironmentFile or [ ])) (builtins.attrValues svcs);
+        scripts = lib.concatMapStringsSep "\n" (u: u.script or "") (builtins.attrValues svcs);
+        checks = {
+          mainEnv = lib.toList (svcs.open-webui.serviceConfig.EnvironmentFile or [ ]) == [ "-/run/open-webui-setup/secrets.env" ];
+          tmpfilesDir = builtins.elem "d /run/open-webui-setup 0750 root open-webui -" (cfg.systemd.tmpfiles.rules or [ ]);
+          noServiceUserDir = builtins.all (f: !(lib.hasInfix "/run/open-webui/" (toString f))) allEnvFiles;
+          helpersReadNewPath = !(lib.hasInfix "/run/open-webui/secrets.env" scripts);
+        };
+        failed = builtins.attrNames (lib.filterAttrs (_: v: !v) checks);
+      in
+      if failed == [ ] then true
+      else builtins.throw "FAIL: open-webui runtime env — failed checks: ${builtins.toJSON failed}";
+
     open-webui-missing-secret-key-rejected = shouldFail "open-webui: missing secret key rejected" {
       modules = [
         ../modules/services/open-webui.nix
