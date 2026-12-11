@@ -42,6 +42,8 @@ if [ "${1:-}" != --stage2 ]; then
 fi
 shift
 set -euo pipefail
+# Command substitutions keep errexit, so a failing step inside $( ) stops the run too.
+shopt -s inherit_errexit
 umask 077
 
 die() { echo "STOP: $*" >&2; exit 1; }
@@ -76,7 +78,9 @@ TMP=$(mktemp -d "$GATE_HOME/.rpi5-gate.XXXXXX")
 trap 'find "$TMP" -xdev -delete' EXIT
 
 cd "$CHECKOUT"
-tree() { local st; st=$(git status --porcelain); [ -z "$st" ]; }
+# A failing git status must stop the run, not read as a clean tree: a function called
+# in a || list runs without errexit, so the failure is checked explicitly.
+tree() { local st; st=$(git status --porcelain) || die "git status failed"; [ -z "$st" ]; } # GUARD git-status
 tree || die "the checkout is not clean" # GUARD clean-start
 REV=$(git rev-parse HEAD)
 [[ $REV =~ ^[0-9a-f]{40}$ ]] || die "bad revision $REV" # GUARD rev
