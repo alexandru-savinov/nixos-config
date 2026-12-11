@@ -10,7 +10,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 | Task | Command | Notes |
 |------|---------|-------|
-| Cache gate (first) | see `docs/rpi5-switch-cache-check.md` | **Before any build or switch of `rpi5-full`**: dry run on the Pi, read the list, stop on any kernel/firmware build. On the Pi as `nixos` (`sudo nix build` fails on the checkout), use its "Gate run without `sudo`" blocks and its switch, not the two rows below |
+| Cache gate (first) | see `docs/rpi5-switch-cache-check.md` | **Before any build or switch of `rpi5-full`**: dry run on the Pi, read the list, stop on any kernel/firmware build. On the Pi as `nixos` (`sudo nix build` fails on the checkout), use its "Gate run without `sudo`" blocks and its switch, not the "Build for deploy" and "Deploy locally" rows below |
 | Build & validate | `nix flake check` | Evaluates all configs |
 | Build for deploy | `nixos-rebuild build --flake .#rpi5-full` | Only after the cache gate passed. **Always use `rpi5-full`**, not `rpi5` |
 | Deploy locally | `sudo nixos-rebuild switch --flake .#rpi5-full` | Native rebuild on RPi5, only after the cache gate passed |

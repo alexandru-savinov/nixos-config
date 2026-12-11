@@ -27,7 +27,7 @@ sudo nix build --dry-run --no-update-lock-file \
 echo "exit: $?"
 ```
 
-**On the Pi this command fails as written:** `sudo nix build` refuses the checkout, which `nixos` owns (libgit2 ownership). There, do not run it, and do not switch with `nixos-rebuild`. Run blocks 1-4 and the switch in "Gate run without `sudo`" below instead. The command above applies only where `sudo nix build` works in the checkout.
+**On the Pi this command fails as written:** `sudo nix build` refuses the checkout, which `nixos` owns (libgit2 ownership). There, do not run it, and do not switch with `nixos-rebuild`. Run blocks 1-4, the switch and the clean-up in "Gate run without `sudo`" below instead. The command above applies only where `sudo nix build` works in the checkout.
 
 **Same checkout, same revision, same target.** Gate and switch run in the same local checkout, with a clean tree (`git status --porcelain` empty), the same `git rev-parse HEAD` and the same `<target>`. Never switch a Pi from a `github:` ref. Record `git rev-parse HEAD` before the gate and check it again just before the switch.
 
@@ -79,7 +79,14 @@ warning: ignoring the client-specified setting 'narinfo-cache-positive-ttl', bec
 
 These lines mean the dry run used the daemon's remembered cache answers: a "present" answer is reused for up to 30 days (`narinfo-cache-positive-ttl` 2592000 on the Pi). A path evicted from the cache since then can still show as "will be fetched". `fallback false` does not change that: Nix 2.31 treats a vanished substitute as unavailable and builds the path from source if it has its derivation. So when these lines appear, the dry run alone does not clear the gate. Nothing may be built until every path the build needs is on the Pi and held by a GC root.
 
-**How to run the blocks.** Paste each block whole into a terminal on the Pi, as `nixos`. Each block is one `bash -euo pipefail` run: the first command that fails ends the block, and so does the gate. Only a block's last line, `PASS …`, means that block passed. In every block, set `TARGET` on its first line to the configuration you will switch, `rpi5` or `rpi5-full`, and use the same value in every block. Never filter or quiet the output; read every line against the rules in "Reading the result". A run's files live in `~/gate-roots/<rev>-<target>`, outside the checkout, together with its GC roots.
+**How to run the blocks.** Paste each block whole into a terminal on the Pi, as `nixos`.
+- **Failure ends the gate.** Each block is one `bash -euo pipefail` run. The first command that fails ends the block, and so does the gate. Only a block's last line, `PASS …`, means that block passed.
+- **Same target everywhere.** Set `TARGET` on the first line of every block, including the switch and the clean-up, to the configuration you will switch: `rpi5` or `rpi5-full`. Use the same value each time.
+- **Read every line.** Never filter or quiet the output; read every line against the rules in "Reading the result".
+- **Where a run lives.** A run's files and GC roots live in `~/gate-roots/<rev>-<target>`, outside the checkout.
+- **One run at a time.** `~/gate-roots/ACTIVE` names the one active run. Every block holds `~/gate-roots/.lock` while it runs, and refuses to work on a run that `ACTIVE` does not name.
+- **Never remove another run's directory.** The clean-up block removes only its own run.
+- **Builds come from the recorded revision.** Every evaluation and build uses `git+file://$HOME/nixos-config?rev=<rev>`, the revision recorded in block 1, not the working tree. Each block also checks that the checkout is still clean and at that revision.
 
 **Block 1: plan.**
 
@@ -87,46 +94,52 @@ These lines mean the dry run used the daemon's remembered cache answers: a "pres
 bash -euo pipefail <<'GATE'
 TARGET=rpi5-full
 case $TARGET in rpi5|rpi5-full) ;; *) echo "STOP: bad target"; exit 1 ;; esac
+mkdir -p ~/gate-roots; exec 9> ~/gate-roots/.lock; flock -n 9 || { echo "STOP: another gate block is running"; exit 1; }
+[ ! -e ~/gate-roots/ACTIVE ] || { echo "STOP: run $(cat ~/gate-roots/ACTIVE) is active; finish it or clean it up first"; exit 1; }
 cd ~/nixos-config
 st=$(git status --porcelain); [ -z "$st" ] || { echo "STOP: the tree is not clean"; exit 1; }
-REV=$(git rev-parse HEAD); K=~/gate-roots/$REV-$TARGET
-mkdir -p ~/gate-roots
-[ ! -e "$K" ] || { echo "STOP: $K exists: remove it to start again"; exit 1; }
-mkdir "$K"
+REV=$(git rev-parse HEAD); [ -n "$REV" ]; K=~/gate-roots/$REV-$TARGET
+[ ! -e "$K" ] || { echo "STOP: $K exists; ask before removing it"; exit 1; }
+mkdir "$K"; printf '%s\n' "$K" > ~/gate-roots/ACTIVE
 printf '%s\n' "$REV" > "$K/rev"; printf '%s\n' "$TARGET" > "$K/target"
 fb=$(nix config show fallback); printf '%s\n' "$fb" > "$K/fallback"
 [ "$fb" = false ] || { echo "STOP: fallback is $fb"; exit 1; }
 rc=0; nix build --dry-run --no-update-lock-file \
   --option narinfo-cache-positive-ttl 0 --option narinfo-cache-negative-ttl 0 \
   --option allow-import-from-derivation false \
-  ".#nixosConfigurations.$TARGET.config.system.build.toplevel" > "$K/plan.txt" 2>&1 || rc=$?
+  "git+file://$HOME/nixos-config?rev=$REV#nixosConfigurations.$TARGET.config.system.build.toplevel" > "$K/plan.txt" 2>&1 || rc=$?
 cat "$K/plan.txt"; echo "exit: $rc, $(wc -c < "$K/plan.txt") bytes"
 [ "$rc" -eq 0 ] || { echo "STOP: nonzero exit"; exit 1; }
 echo "PASS block 1: rev $REV, target $TARGET, fallback $fb; now read plan.txt against every rule"
 GATE
 ```
 
-Read the plan against every STOP rule in "Reading the result" before going on. Block 1 also refuses a checkout whose `git status` fails, not only one with changes. If a block fails after block 1, the run is over: remove its directory with `find ~/gate-roots/<rev>-<target> -xdev -delete` and start again at block 1.
+Read the plan against every STOP rule in "Reading the result" before going on. If any block stops, the run is over: run the clean-up block below, then start again at block 1.
 
-**Block 2: fetch, then hold everything the build needs.** It fetches only the "will be fetched" paths. `nix-store --realise` on a plain output path only substitutes it; it never builds, even when it knows the derivation, and a path the cache no longer holds fails here. Every path is checked before anything runs: a canonical store path that is not a `.drv`, or the whole run stops. Then every path that is now in the store and belongs to the toplevel's derivation closure gets a GC root. From here until the switch, the daily garbage collection cannot remove anything the build needs. The only things left to build are the derivations in the plan's "will be built" list.
+**Block 2: fetch, then hold everything the build needs.** It fetches only the "will be fetched" paths. `nix-store --realise` on a plain output path only substitutes it; it never builds, even when it knows the derivation, and a path the cache no longer holds fails here. Every path is checked before anything runs: each must be a canonical store path that is not a `.drv`, or the whole run stops. Then every path that is now in the store and belongs to the toplevel's derivation closure gets a GC root. From here until the switch or the clean-up, the daily garbage collection cannot remove anything the build needs. The only things left to build are the derivations in the plan's "will be built" list.
 
 ```bash
 bash -euo pipefail <<'GATE'
 TARGET=rpi5-full
+exec 9> ~/gate-roots/.lock; flock -n 9 || { echo "STOP: another gate block is running"; exit 1; }
 cd ~/nixos-config
 st=$(git status --porcelain); [ -z "$st" ] || { echo "STOP: the tree is not clean"; exit 1; }
-REV=$(git rev-parse HEAD); K=~/gate-roots/$REV-$TARGET
-[ "$(cat "$K/rev")" = "$REV" ] && [ "$(cat "$K/target")" = "$TARGET" ] || { echo "STOP: not this run"; exit 1; }
+REV=$(git rev-parse HEAD); [ -n "$REV" ]; K=~/gate-roots/$REV-$TARGET
+a=$(cat ~/gate-roots/ACTIVE); r=$(cat "$K/rev"); t=$(cat "$K/target")
+[ "$a" = "$K" ] && [ "$r" = "$REV" ] && [ "$t" = "$TARGET" ] || { echo "STOP: not the active run"; exit 1; }
+has() { local rc=0; grep "$@" || rc=$?; [ "$rc" -le 1 ] || { echo "STOP: grep failed ($rc)"; exit 1; }; return "$rc"; }
 ok_path() { [[ $1 =~ ^/nix/store/[0-9a-df-np-sv-z]{32}-[A-Za-z0-9+._?=-]+$ ]] && [[ $1 != *.drv ]]; }
 awk '/will be fetched/ {f = 1; next} f && /^  / {print $1; next} {f = 0}' "$K/plan.txt" > "$K/fetch.txt"
-want=$(sed -n 's/^these \([0-9]*\) paths\{0,1\} will be fetched.*/\1/p' "$K/plan.txt"); want=${want:-0}
-[ "$(wc -l < "$K/fetch.txt")" -eq "$want" ] || { echo "STOP: fetch list is not $want paths"; exit 1; }
+if has -q '^this path will be fetched' "$K/plan.txt"; then want=1
+else want=$(sed -n 's/^these \([0-9][0-9]*\) paths will be fetched.*/\1/p' "$K/plan.txt"); want=${want:-0}; fi
+got=$(wc -l < "$K/fetch.txt"); [ "$got" -eq "$want" ] || { echo "STOP: fetch list has $got paths, the plan says $want"; exit 1; }
 while IFS= read -r p; do ok_path "$p" || { echo "STOP: not a plain store path: $p"; exit 1; }; done < "$K/fetch.txt"
 mapfile -t F < "$K/fetch.txt"
+for p in "${F[@]}"; do ok_path "$p" || { echo "STOP: not a plain store path: $p"; exit 1; }; done
 if [ "${#F[@]}" -gt 0 ]; then nix-store --realise --add-root "$K/fetched" --indirect "${F[@]}"; fi
 DRV=$(nix eval --raw --no-update-lock-file --option allow-import-from-derivation false \
-  ".#nixosConfigurations.$TARGET.config.system.build.toplevel.drvPath")
-printf '%s\n' "$DRV" > "$K/drv"
+  "git+file://$HOME/nixos-config?rev=$REV#nixosConfigurations.$TARGET.config.system.build.toplevel.drvPath")
+[ -n "$DRV" ]; printf '%s\n' "$DRV" > "$K/drv"
 nix-store --query --requisites --include-outputs "$DRV" > "$K/closure.txt"
 : > "$K/present.txt"
 while IFS= read -r p; do
@@ -138,6 +151,7 @@ split -l 500 -d -a 3 "$K/present.txt" "$K/present-"
 shopt -s nullglob
 for c in "$K"/present-[0-9][0-9][0-9]; do
   mapfile -t P < "$c"
+  for p in "${P[@]}"; do ok_path "$p" || { echo "STOP: not a plain store path: $p"; exit 1; }; done
   nix-store --realise --add-root "$K/in-${c##*-}" --indirect "${P[@]}" > /dev/null
 done
 echo "PASS block 2: fetched ${#F[@]} of $want, rooted $(wc -l < "$K/present.txt") present paths"
@@ -151,140 +165,187 @@ GATE
 ```bash
 bash -euo pipefail <<'GATE'
 TARGET=rpi5-full
+exec 9> ~/gate-roots/.lock; flock -n 9 || { echo "STOP: another gate block is running"; exit 1; }
 cd ~/nixos-config
 st=$(git status --porcelain); [ -z "$st" ] || { echo "STOP: the tree is not clean"; exit 1; }
-REV=$(git rev-parse HEAD); K=~/gate-roots/$REV-$TARGET
-[ "$(cat "$K/rev")" = "$REV" ] && [ "$(cat "$K/target")" = "$TARGET" ] || { echo "STOP: not this run"; exit 1; }
+REV=$(git rev-parse HEAD); [ -n "$REV" ]; K=~/gate-roots/$REV-$TARGET
+a=$(cat ~/gate-roots/ACTIVE); r=$(cat "$K/rev"); t=$(cat "$K/target")
+[ "$a" = "$K" ] && [ "$r" = "$REV" ] && [ "$t" = "$TARGET" ] || { echo "STOP: not the active run"; exit 1; }
+has() { local rc=0; grep "$@" || rc=$?; [ "$rc" -le 1 ] || { echo "STOP: grep failed ($rc)"; exit 1; }; return "$rc"; }
 W1="evaluation warning: 'system' has been renamed to/replaced by 'stdenv.hostPlatform.system'"
 W2="warning: ignoring the client-specified setting 'narinfo-cache-negative-ttl', because it is a restricted setting and you are not a trusted user"
 W3="warning: ignoring the client-specified setting 'narinfo-cache-positive-ttl', because it is a restricted setting and you are not a trusted user"
-check() { # file: refuse errors, unknown warnings and an unbuildable list
-  if grep -n '^error' "$1"; then echo "STOP: error in $1"; exit 1; fi
-  grep -E '^(evaluation )?warning' "$1" > "$K/w" || true
-  if grep -vxF -e "$W1" -e "$W2" -e "$W3" "$K/w"; then echo "STOP: unknown warning in $1"; exit 1; fi
-  if grep -q 'know how to build' "$1"; then echo "STOP: unbuildable paths in $1"; exit 1; fi
+check() { # $1 file, $2 name: refuse errors, unknown warnings and an unbuildable list
+  if has -n '^error' "$1"; then echo "STOP: error in $1"; exit 1; fi
+  rm -f "$K/w-$2"; has -E '^(evaluation )?warning' "$1" > "$K/w-$2" || :
+  if has -vxF -e "$W1" -e "$W2" -e "$W3" "$K/w-$2"; then echo "STOP: unknown warning in $1"; exit 1; fi
+  if has -q 'know how to build' "$1"; then echo "STOP: unbuildable paths in $1"; exit 1; fi
 }
+TL="git+file://$HOME/nixos-config?rev=$REV#nixosConfigurations.$TARGET.config.system.build.toplevel"
 rc=0; nix build --dry-run --no-update-lock-file \
   --option narinfo-cache-positive-ttl 0 --option narinfo-cache-negative-ttl 0 \
-  --option allow-import-from-derivation false \
-  ".#nixosConfigurations.$TARGET.config.system.build.toplevel" > "$K/replan.txt" 2>&1 || rc=$?
+  --option allow-import-from-derivation false "$TL" > "$K/replan.txt" 2>&1 || rc=$?
 cat "$K/replan.txt"; echo "exit: $rc, $(wc -c < "$K/replan.txt") bytes"
 [ "$rc" -eq 0 ] || { echo "STOP: nonzero exit"; exit 1; }
-check "$K/plan.txt"; check "$K/replan.txt"
-if grep -q 'will be fetched' "$K/replan.txt"; then echo "STOP: still something to fetch"; exit 1; fi
-grep -E '^ +/nix/store/[^ ]+\.drv$' "$K/plan.txt" | sort > "$K/built-plan.txt" || true
-grep -E '^ +/nix/store/[^ ]+\.drv$' "$K/replan.txt" | sort > "$K/built-replan.txt" || true
+check "$K/plan.txt" plan; check "$K/replan.txt" replan
+if has -q 'will be fetched' "$K/replan.txt"; then echo "STOP: still something to fetch"; exit 1; fi
+rm -f "$K/d-plan" "$K/d-replan"
+has -E '^ +/nix/store/[^ ]+\.drv$' "$K/plan.txt" > "$K/d-plan" || :
+has -E '^ +/nix/store/[^ ]+\.drv$' "$K/replan.txt" > "$K/d-replan" || :
+sort "$K/d-plan" > "$K/built-plan.txt"; sort "$K/d-replan" > "$K/built-replan.txt"
 cmp "$K/built-plan.txt" "$K/built-replan.txt" || { echo "STOP: the build list changed"; exit 1; }
 sed 's/^ *//' "$K/built-plan.txt" > "$K/allowed.txt"
 rc=0; nix build --out-link "$K/toplevel" --print-out-paths --no-update-lock-file \
   --option narinfo-cache-positive-ttl 0 --option narinfo-cache-negative-ttl 0 \
-  --option allow-import-from-derivation false --option builders '' \
-  ".#nixosConfigurations.$TARGET.config.system.build.toplevel" > "$K/build.txt" 2>&1 || rc=$?
+  --option allow-import-from-derivation false --option builders '' "$TL" > "$K/build.txt" 2>&1 || rc=$?
 cat "$K/build.txt"; echo "exit: $rc"
 [ "$rc" -eq 0 ] || { echo "STOP: nonzero exit"; exit 1; }
-check "$K/build.txt"
+check "$K/build.txt" build
 sed -n "s/^building '\(\/nix\/store\/[^']*\.drv\)'.*/\1/p" "$K/build.txt" > "$K/built.txt"
-if grep -vxF -f "$K/allowed.txt" "$K/built.txt"; then echo "STOP: built something not in the plan"; exit 1; fi
+if has -vxF -f "$K/allowed.txt" "$K/built.txt"; then echo "STOP: built something not in the plan"; exit 1; fi
 echo "PASS block 3: built $(wc -l < "$K/built.txt") of $(wc -l < "$K/allowed.txt") planned derivations"
 GATE
 ```
 
-**Block 4: confirm, compare the boot surface, write the receipt.** The third dry run carries every STOP rule and must have nothing to build or fetch. The boot surface of the gated system is compared with the running system's:
+**Block 4: confirm, compare the boot surface, write the receipt.** The third dry run carries every STOP rule and must have nothing to build or fetch. The boot surface of the gated system is then compared with the running system's:
 - the bootspec `boot.json`, with each system's own path and the label left out;
 - `kernel-params`;
 - the `kernel`, `kernel-modules`, `initrd`, `dtbs` and `firmware` links;
-- the boot loader installer, which carries the firmware set and the generated `config.txt` that the Pi's loader writes to `/boot/firmware`.
+- the boot loader installer, which carries the firmware set and the generated `config.txt`.
 
-The running system must also be the booted one. Any difference is a STOP, with a question to the owner, even when every path came from a cache. A link that exists in only one of the two systems is a difference too.
+It also reads the Pi's next-boot selection. `/boot/firmware/config.txt` must have exactly one `os_prefix=` line, and that directory's `system-link` must name the running system, which must also be the booted one.
+
+Any difference is a STOP, with a question to the owner, even when every path came from a cache. A link that exists in only one of the two systems is a difference too. The receipt records all of these, and the switch checks them again.
 
 ```bash
 bash -euo pipefail <<'GATE'
 TARGET=rpi5-full
+exec 9> ~/gate-roots/.lock; flock -n 9 || { echo "STOP: another gate block is running"; exit 1; }
 cd ~/nixos-config
 st=$(git status --porcelain); [ -z "$st" ] || { echo "STOP: the tree is not clean"; exit 1; }
-REV=$(git rev-parse HEAD); K=~/gate-roots/$REV-$TARGET
-[ "$(cat "$K/rev")" = "$REV" ] && [ "$(cat "$K/target")" = "$TARGET" ] || { echo "STOP: not this run"; exit 1; }
+REV=$(git rev-parse HEAD); [ -n "$REV" ]; K=~/gate-roots/$REV-$TARGET
+a=$(cat ~/gate-roots/ACTIVE); r=$(cat "$K/rev"); t=$(cat "$K/target")
+[ "$a" = "$K" ] && [ "$r" = "$REV" ] && [ "$t" = "$TARGET" ] || { echo "STOP: not the active run"; exit 1; }
+has() { local rc=0; grep "$@" || rc=$?; [ "$rc" -le 1 ] || { echo "STOP: grep failed ($rc)"; exit 1; }; return "$rc"; }
 W1="evaluation warning: 'system' has been renamed to/replaced by 'stdenv.hostPlatform.system'"
 W2="warning: ignoring the client-specified setting 'narinfo-cache-negative-ttl', because it is a restricted setting and you are not a trusted user"
 W3="warning: ignoring the client-specified setting 'narinfo-cache-positive-ttl', because it is a restricted setting and you are not a trusted user"
+FL="git+file://$HOME/nixos-config?rev=$REV#nixosConfigurations.$TARGET.config.system.build"
 rc=0; nix build --dry-run --no-update-lock-file \
   --option narinfo-cache-positive-ttl 0 --option narinfo-cache-negative-ttl 0 \
-  --option allow-import-from-derivation false \
-  ".#nixosConfigurations.$TARGET.config.system.build.toplevel" > "$K/confirm.txt" 2>&1 || rc=$?
+  --option allow-import-from-derivation false "$FL.toplevel" > "$K/confirm.txt" 2>&1 || rc=$?
 cat "$K/confirm.txt"; echo "exit: $rc, $(wc -c < "$K/confirm.txt") bytes"
 [ "$rc" -eq 0 ] || { echo "STOP: nonzero exit"; exit 1; }
-if grep -n '^error' "$K/confirm.txt"; then echo "STOP: error"; exit 1; fi
-grep -E '^(evaluation )?warning' "$K/confirm.txt" > "$K/w" || true
-if grep -vxF -e "$W1" -e "$W2" -e "$W3" "$K/w"; then echo "STOP: unknown warning"; exit 1; fi
-if grep -qE 'will be (built|fetched)|know how to build' "$K/confirm.txt"; then echo "STOP: the plan is not empty"; exit 1; fi
-TOP=$(readlink -e "$K/toplevel")
-[ "$TOP" = "$(tail -n 1 "$K/build.txt")" ] || { echo "STOP: the out-link is not the built toplevel"; exit 1; }
+if has -n '^error' "$K/confirm.txt"; then echo "STOP: error"; exit 1; fi
+rm -f "$K/w-confirm"; has -E '^(evaluation )?warning' "$K/confirm.txt" > "$K/w-confirm" || :
+if has -vxF -e "$W1" -e "$W2" -e "$W3" "$K/w-confirm"; then echo "STOP: unknown warning"; exit 1; fi
+if has -qE 'will be (built|fetched)|know how to build' "$K/confirm.txt"; then echo "STOP: the plan is not empty"; exit 1; fi
+TOP=$(readlink -e "$K/toplevel"); BUILT=$(tail -n 1 "$K/build.txt")
+[ -n "$TOP" ] && [ "$TOP" = "$BUILT" ] || { echo "STOP: the out-link is not the built toplevel"; exit 1; }
 CUR=$(readlink -e /run/current-system); BOOTED=$(readlink -e /run/booted-system)
-[ "$CUR" = "$BOOTED" ] || { echo "STOP: the running system $CUR is not the booted one $BOOTED"; exit 1; }
+[ -n "$CUR" ] && [ "$CUR" = "$BOOTED" ] || { echo "STOP: the running system $CUR is not the booted one $BOOTED"; exit 1; }
+n=$(grep -c '^os_prefix=' /boot/firmware/config.txt) || [ "$n" = 0 ]
+[ "$n" = 1 ] || { echo "STOP: config.txt has $n os_prefix lines"; exit 1; }
+OSP=$(sed -n 's/^os_prefix=//p' /boot/firmware/config.txt); NEXT=$(cat "/boot/firmware/$OSP/system-link")
+[ -n "$NEXT" ] && [ "$NEXT" = "$CUR" ] || { echo "STOP: the next boot ($OSP: $NEXT) is not the running system"; exit 1; }
+CFG=$(sha256sum /boot/firmware/config.txt); CFG=${CFG%% *}
 same=yes
 for f in kernel kernel-modules initrd dtbs firmware; do
   if [ -e "$CUR/$f" ] && [ -e "$TOP/$f" ]; then
-    a=$(readlink -e "$CUR/$f"); b=$(readlink -e "$TOP/$f")
-    if [ "$a" = "$b" ]; then echo "same $f"; else echo "DIFFERENT $f: $a -> $b"; same=no; fi
+    x=$(readlink -e "$CUR/$f"); y=$(readlink -e "$TOP/$f")
+    if [ -n "$x" ] && [ "$x" = "$y" ]; then echo "same $f"; else echo "DIFFERENT $f: $x -> $y"; same=no; fi
   elif [ ! -e "$CUR/$f" ] && [ ! -e "$TOP/$f" ]; then echo "absent in both: $f"
   else echo "DIFFERENT $f: present in only one system"; same=no; fi
 done
 if cmp "$CUR/kernel-params" "$TOP/kernel-params"; then echo "same kernel-params"; else echo "DIFFERENT kernel-params"; same=no; fi
-norm() { sed "s|$2|SYSTEM|g" "$1/boot.json" | jq -S 'del(."org.nixos.bootspec.v1".label)'; }
-norm "$CUR" "$CUR" > "$K/boot-current.json"; norm "$TOP" "$TOP" > "$K/boot-gated.json"
+sed "s|$CUR|SYSTEM|g" "$CUR/boot.json" | jq -S 'del(."org.nixos.bootspec.v1".label)' > "$K/boot-current.json"
+sed "s|$TOP|SYSTEM|g" "$TOP/boot.json" | jq -S 'del(."org.nixos.bootspec.v1".label)' > "$K/boot-gated.json"
 if cmp "$K/boot-current.json" "$K/boot-gated.json"; then echo "same boot.json"; else echo "DIFFERENT boot.json"; same=no; fi
-LOADER=$(nix eval --raw --no-update-lock-file --option allow-import-from-derivation false \
-  ".#nixosConfigurations.$TARGET.config.system.build.installBootLoader")
-grep -aqF -- "$LOADER" "$TOP/bin/switch-to-configuration" || { echo "STOP: the loader is not the gated one"; exit 1; }
-if grep -aqF -- "$LOADER" "$CUR/bin/switch-to-configuration"; then echo "same boot loader installer"; else echo "DIFFERENT boot loader installer: $LOADER"; same=no; fi
+LOADER=$(nix eval --raw --no-update-lock-file --option allow-import-from-derivation false "$FL.installBootLoader")
+[ -n "$LOADER" ]
+if ! has -aqF -- "$LOADER" "$TOP/bin/switch-to-configuration"; then echo "STOP: the loader is not the gated one"; exit 1; fi
+if has -aqF -- "$LOADER" "$CUR/bin/switch-to-configuration"; then echo "same boot loader installer"; else echo "DIFFERENT boot loader installer: $LOADER"; same=no; fi
 [ "$same" = yes ] || { echo "STOP: the boot surface changes; ask the owner"; exit 1; }
-printf 'rev=%s\ntarget=%s\ntop=%s\n' "$REV" "$TARGET" "$TOP" > "$K/receipt"
+GEN=$(readlink /nix/var/nix/profiles/system); [ -n "$GEN" ]
+printf 'rev=%s\ntarget=%s\ntop=%s\ncurrent=%s\nos_prefix=%s\nnext_boot=%s\nconfig_txt=%s\nprofile=%s\n' \
+  "$REV" "$TARGET" "$TOP" "$CUR" "$OSP" "$NEXT" "$CFG" "$GEN" > "$K/receipt"
 cat "$K/receipt"
 echo "PASS block 4: the gate passed for $TOP"
 GATE
 ```
 
-**The switch that goes with this gate.** It activates exactly the gated toplevel. It evaluates and builds nothing, and it does not use `nixos-rebuild`, which would evaluate again and build its own helper. It re-checks the receipt, the out-link, the revision, the clean tree and the booted system, and records the previous generation for recovery:
+**The switch that goes with this gate.** It activates exactly the gated toplevel. It evaluates and builds nothing, and it does not use `nixos-rebuild`, which would evaluate again and build its own helper. Before it changes anything, it checks again everything the receipt recorded:
+- the revision, the clean tree, the active run and the out-link;
+- the running and booted system;
+- the profile generation;
+- `config.txt` and the next-boot selection.
 
 ```bash
 bash -euo pipefail <<'GATE'
 TARGET=rpi5-full
+exec 9> ~/gate-roots/.lock; flock -n 9 || { echo "STOP: another gate block is running"; exit 1; }
 cd ~/nixos-config
 st=$(git status --porcelain); [ -z "$st" ] || { echo "STOP: the tree is not clean"; exit 1; }
-REV=$(git rev-parse HEAD); K=~/gate-roots/$REV-$TARGET
-[ "$(cat "$K/rev")" = "$REV" ] && [ "$(cat "$K/target")" = "$TARGET" ] || { echo "STOP: not this run"; exit 1; }
-grep -qx "rev=$REV" "$K/receipt" && grep -qx "target=$TARGET" "$K/receipt" || { echo "STOP: no receipt for this run"; exit 1; }
-TOP=$(sed -n 's/^top=//p' "$K/receipt"); [ -n "$TOP" ]
-[ "$(readlink -e "$K/toplevel")" = "$TOP" ] || { echo "STOP: the out-link moved"; exit 1; }
-[ "$(readlink -e /run/current-system)" = "$(readlink -e /run/booted-system)" ] || { echo "STOP: running is not booted"; exit 1; }
-PREV=$(readlink /nix/var/nix/profiles/system); printf '%s\n' "$PREV" > "$K/previous"
-echo "previous generation: $PREV -> $(readlink -e /nix/var/nix/profiles/system)"
+REV=$(git rev-parse HEAD); [ -n "$REV" ]; K=~/gate-roots/$REV-$TARGET
+a=$(cat ~/gate-roots/ACTIVE); [ "$a" = "$K" ] || { echo "STOP: not the active run"; exit 1; }
+v() { local x; x=$(sed -n "s/^$1=//p" "$K/receipt"); [ -n "$x" ] || { echo "STOP: no $1 in the receipt" >&2; exit 1; }; printf '%s' "$x"; }
+[ "$(v rev)" = "$REV" ] && [ "$(v target)" = "$TARGET" ] || { echo "STOP: the receipt is for another run"; exit 1; }
+TOP=$(v top); CUR=$(v current); OSP=$(v os_prefix); CFG=$(v config_txt); GEN=$(v profile)
+x=$(readlink -e "$K/toplevel"); [ "$x" = "$TOP" ] || { echo "STOP: the out-link moved"; exit 1; }
+x=$(readlink -e /run/current-system); y=$(readlink -e /run/booted-system)
+[ "$x" = "$CUR" ] && [ "$y" = "$CUR" ] || { echo "STOP: the running or booted system changed"; exit 1; }
+x=$(readlink /nix/var/nix/profiles/system); [ "$x" = "$GEN" ] || { echo "STOP: the system profile moved"; exit 1; }
+x=$(sha256sum /boot/firmware/config.txt); [ "${x%% *}" = "$CFG" ] || { echo "STOP: config.txt changed"; exit 1; }
+x=$(cat "/boot/firmware/$OSP/system-link"); [ "$x" = "$CUR" ] || { echo "STOP: the next boot changed"; exit 1; }
+echo "previous: $GEN -> $CUR (next boot via $OSP)"
 sudo nix-env -p /nix/var/nix/profiles/system --set "$TOP" < /dev/null
 sudo "$TOP/bin/switch-to-configuration" switch < /dev/null
-[ "$(readlink -e /run/current-system)" = "$TOP" ] || { echo "STOP: the running system is not $TOP"; exit 1; }
-[ "$(git rev-parse HEAD)" = "$REV" ] || { echo "STOP: HEAD moved"; exit 1; }
-echo "switched to $TOP at $REV"
+x=$(readlink -e /run/current-system); [ "$x" = "$TOP" ] || { echo "STOP: the running system is not $TOP"; exit 1; }
+x=$(cat "/boot/firmware/$OSP/system-link"); [ "$x" = "$TOP" ] || { echo "STOP: the next boot is $x, not $TOP"; exit 1; }
+x=$(git rev-parse HEAD); [ "$x" = "$REV" ] || { echo "STOP: HEAD moved"; exit 1; }
+echo "switched to $TOP at $REV; the next boot selects it"
 GATE
 ```
 
 Only the final `switched to …` line means success. Never switch with `sudo nixos-rebuild switch` after a gate run without `sudo`: root evaluates that switch, which is a different evaluation from the one this gate checked.
 
-**If the switch fails.** Report the last line it printed at once. `nix-env --set` makes the gated system the profile's current generation, and `switch-to-configuration` writes the boot files before it activates anything. So after a failure the next boot may start the gated system even though the old one is still running. To see what the next boot selects:
+**If the switch fails.** Report the last line it printed at once. The receipt names the previous profile generation (`profile=`) and the system that was running (`current=`). The Pi's next boot is whatever the `system-link` file names, in the directory that `config.txt`'s `os_prefix=` points to. Read it, without changing anything:
 
 ```bash
-readlink /nix/var/nix/profiles/system; cat ~/gate-roots/<rev>-<target>/previous
+cat ~/gate-roots/<rev>-<target>/receipt
+p=$(sed -n 's/^os_prefix=//p' /boot/firmware/config.txt); echo "next boot: $p -> $(cat "/boot/firmware/$p/system-link")"
+readlink /nix/var/nix/profiles/system
 ```
 
-If the first line is not the recorded previous generation, the next boot selects the gated system. To go back, take the number `N` from the recorded `system-N-link`. Only the owner runs these:
+There are three outcomes:
+- **The next boot names the gated toplevel, but the running system is the old one.** A reboot would start the gated system.
+- **The next boot names the receipt's `current=`.** A reboot would start the old system. The profile may still point at the new generation.
+- **Anything else.** STOP, and ask the owner.
+
+To make the previous generation the profile and the boot default again, take the number `N` from the receipt's `profile=system-N-link`. Only the owner runs these:
 
 ```bash
 sudo nix-env -p /nix/var/nix/profiles/system --switch-generation N
 sudo /nix/var/nix/profiles/system/bin/switch-to-configuration boot
 ```
 
-`boot` makes generation `N` the boot default again without changing the running system.
+Then read the next-boot line again: it must name the receipt's `current=`. `boot` changes the boot default and the profile, not the running system.
 
-A gate run is valid only for the revision and target it ran at. Any change to HEAD, including a merge that changes this runbook, means blocks 1-4 run again at the new HEAD before a switch. After a successful switch the system profile holds the toplevel, and the run's directory can go: `find ~/gate-roots/<rev>-<target> -xdev -delete`. Do the same for an abandoned run: its roots otherwise keep its downloads on the Pi.
+**Clean-up.** After a successful switch the system profile holds the toplevel, so the run's directory and roots can go. Run the same block for an abandoned run, or one that stopped: its roots otherwise keep its downloads on the Pi. It removes only the run that `ACTIVE` names, and only when that is this revision and target:
+
+```bash
+bash -euo pipefail <<'GATE'
+TARGET=rpi5-full
+exec 9> ~/gate-roots/.lock; flock -n 9 || { echo "STOP: another gate block is running"; exit 1; }
+cd ~/nixos-config
+REV=$(git rev-parse HEAD); [ -n "$REV" ]; K=~/gate-roots/$REV-$TARGET
+a=$(cat ~/gate-roots/ACTIVE); [ "$a" = "$K" ] || { echo "STOP: ACTIVE names $a, not this run"; exit 1; }
+find "$K" -xdev -delete; rm -f ~/gate-roots/ACTIVE
+echo "PASS clean-up: removed $K"
+GATE
+```
+
+A gate run is valid only for the revision and target it ran at. Any change to HEAD, including a merge that changes this runbook, means blocks 1-4 run again at the new HEAD before a switch.
 
 With `sudo`, these two lines must not appear. If they appear on a `sudo` run, it is a STOP.
 
