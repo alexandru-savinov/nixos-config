@@ -37,7 +37,7 @@ echo "exit: $?"
 
 What each part does:
 - **No `sudo`:** on the Pi, `sudo nix build` fails on the checkout, which `nixos` owns (libgit2 ownership), so the dry run runs as `nixos`. The Nix daemon then ignores the two TTL options and says so; see "Dry run without `sudo`" below.
-- **The two TTL options** make Nix ask the caches again instead of reusing remembered answers, so a recent eviction shows up.
+- **The two TTL options** would make Nix ask the caches again instead of reusing remembered answers, so that a recent eviction shows up. They take effect only for a trusted user. On the Pi, as `nixos`, the daemon ignores them and prints the two warnings below: those warnings show the overrides were ignored, so cached answers stay eligible for reuse.
 - **`allow-import-from-derivation false`** stops evaluation from building anything.
 - **`--no-update-lock-file`** stops Nix from changing the `flake.lock` you reviewed. If Nix reports that it needs to update the lock file, stop: the checkout is not the one you reviewed.
 
@@ -50,7 +50,7 @@ Nix prints up to three lists:
 
 **Stop and do not switch** if any of these happens:
 1. The exit code is not 0, or Nix prints any `error:` line.
-2. Nix prints any `warning:` line that is not exactly identical to a line in the known-warnings list below, for example an unreachable substituter or an ignored setting.
+2. Nix prints any `warning:` line that is not exactly identical to a line in the known-warnings list below, for example an unreachable substituter. The two "not a trusted user" TTL lines are known only under the condition in "Dry run without `sudo`" below.
 3. A "don't know how to build these paths" list appears.
 4. The "will be built" list has **any kernel, firmware or device-tree derivation**. The names below are examples only, not a complete list:
    - kernel: `linux_rpi`, `linux-rpi`, `linux-config-`, `linux-6.`;
@@ -59,6 +59,7 @@ Nix prints up to three lists:
 
    The packaging steps in "Packaging of fetched kernel and firmware" below are the only exception, and only under the condition stated there. The kernel derivation itself (for example `linux_rpi-bcm2712-6.12.47-stable_20250916`, with no `-modules` suffix) and every vendor firmware package are never an exception.
 5. The "will be built" list has **any entry not on the expected list below**, including any entry you cannot classify.
+6. The two "not a trusted user" TTL lines were printed: the gate is not cleared. An agent stops; only the owner proceeds, through the Owner override.
 
 ### Known warnings
 
@@ -83,7 +84,7 @@ warning: ignoring the client-specified setting 'narinfo-cache-positive-ttl', bec
 
 With `sudo`, these two lines must not appear; if they appear on a `sudo` run, it is a STOP.
 
-**A dry run that prints them does not clear the gate on its own.** They mean the daemon reused its remembered cache answers: a "present" answer is kept for up to 30 days (`narinfo-cache-positive-ttl` 2592000 on the Pi). A path evicted from the cache since then can still show as "will be fetched". `fallback false` does not stop Nix from then building that path from source. So:
+**A dry run that prints them does not clear the gate on its own.** They show the TTL overrides were ignored, so the daemon's remembered cache answers stay eligible for reuse: a "present" answer is kept for up to 30 days (`narinfo-cache-positive-ttl` 2592000 on the Pi). A path evicted from the cache since then can still show as "will be fetched". `fallback false` does not stop Nix from then building that path from source. So:
 - **An agent** that sees these two lines stops. It may gather evidence for the owner only by dry runs and reads: it never builds or pre-builds anything, because a build can turn a stale cache entry into a local build, the kernel included. It does not switch the Pi.
 - **The owner** switches through the override below, until `scripts/rpi5-gate.sh` lands.
 

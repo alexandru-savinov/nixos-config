@@ -2,6 +2,8 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+**rpi5 host rule:** On the rpi5 host itself, agents run evaluations and dry runs only. No `nix build`, `nix flake check`, `nix-store --realise`, image builds, `nix fmt` or other checkout writes, and no `nixos-rebuild` of any kind. Every build or switch of an rpi5 target is the owner's, per the Owner override in docs/rpi5-switch-cache-check.md. This rule overrides any recipe in this file or in the repository's docs.
+
 **Pi cache gate:** every Pi build or switch line anywhere in this repo is subject to this gate; none is a standalone instruction. See `docs/rpi5-switch-cache-check.md`.
 
 ## Current Environment
@@ -44,13 +46,12 @@ Retired 2026-08-20 (destroyed, not coming back — see `docs/retired.md`): `sanc
 # kernel, firmware or device-tree build, any error, any unexpected local
 # build, or any warning not allowed by the runbook's exact warning rule.
 
-# Build and validate (only after the cache gate passed)
+# Validate (may build; never on the Pi, see the rpi5 host rule)
 nix flake check
 nix fmt
-nixos-rebuild build --flake .#rpi5-full
 
-# Deploy (local, only after the cache gate passed)
-sudo nixos-rebuild switch --flake .#rpi5-full
+# rpi5: agents run dry runs and reads only; builds and switches are the
+# owner's, per the Owner override in docs/rpi5-switch-cache-check.md.
 
 # Tests
 nix-shell --run "pytest tests/ -v"
@@ -158,8 +159,8 @@ nix flake check
 #    Skip steps 3 and 4 if `git status --porcelain` prints anything: the
 #    gate runs only on a clean, committed tree.
 
-# 4. Build current host (only after the cache gate passed)
-nixos-rebuild build --flake .#rpi5-full
+# 4. rpi5: agents run dry runs and reads only; builds and switches are the
+#    owner's, per the Owner override in docs/rpi5-switch-cache-check.md.
 ```
 
 This ensures broken code isn't left behind when context-switching. On a
@@ -244,9 +245,10 @@ B=chore/bump-claude-shared-$(date -u +%Y%m%d%H%M) && W=~/nixos-config-${B##*/} \
 cd ~/nixos-config && git fetch origin && git switch main && git pull --ff-only \
   && H=$(git rev-parse HEAD) && test -n "$H" && test "$H" = "$(git rev-parse origin/main)" \
   && S=$(git status --porcelain) && test -z "$S" && echo "$H"
-# 3. Run the cache gate in docs/rpi5-switch-cache-check.md and read the
-#    result; stop here if it says STOP. Only after it passed:
-sudo nixos-rebuild switch --flake .#rpi5-full
+# 3. Run the cache gate's dry run in docs/rpi5-switch-cache-check.md and
+#    read the result; stop here if it says STOP.
+# 4. rpi5: agents run dry runs and reads only; builds and switches are the
+#    owner's, per the Owner override in docs/rpi5-switch-cache-check.md.
 ```
 
 See `~/.claude-shared/README.md` for the full rebuild matrix.
@@ -287,7 +289,8 @@ formatting failures.
 1. **State the hypothesis** — one sentence: *"I believe the root cause is X because Y."* Name the exact option, file, or behavior.
 2. **Design a minimal test** — the smallest command that confirms or refutes the hypothesis *without making changes*:
    ```bash
-   nixos-rebuild dry-build --flake .#rpi5-full 2>&1 | grep -iE "warn|error"  # capture current state
+   out=$(mktemp) && rc=0 && nix build --dry-run --no-update-lock-file --option allow-import-from-derivation false \
+     .#nixosConfigurations.rpi5-full.config.system.build.toplevel > "$out" 2>&1 || rc=$?; echo "exit $rc, output in $out"  # capture current state; read the whole file
    nix eval .#nixosConfigurations.rpi5-full.config.<option>                   # inspect value
    grep -r "optionName" modules/                                              # find where it's set
    ```
