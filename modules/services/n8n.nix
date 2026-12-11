@@ -104,20 +104,25 @@ let
                   DB_PATH="/var/lib/n8n/.n8n/database.sqlite"
                   if [[ -f "$DB_PATH" ]]; then
                     # Check if admin user exists
-                    ADMIN_EXISTS=$(${pkgs.util-linux}/bin/runuser -u n8n -- ${pkgs.sqlite}/bin/sqlite3 "$DB_PATH" \
+                    ADMIN_EXISTS=$(${pkgs.util-linux}/bin/runuser -u n8n -- ${pkgs.sqlite}/bin/sqlite3 -batch -init /dev/null "$DB_PATH" \
                       "SELECT COUNT(*) FROM user WHERE email='admin@localhost.com';")
 
-                    if [[ "$ADMIN_EXISTS" -eq 0 ]]; then
+                    # A plain count only: never evaluated as arithmetic (sqlite3 runs as n8n).
+                    if [[ ! "$ADMIN_EXISTS" =~ ^[0-9]+$ ]]; then
+                      echo "ERROR: unexpected admin user count from the database" >&2
+                      exit 1
+                    fi
+                    if [[ "$ADMIN_EXISTS" == "0" ]]; then
                       # Create admin user with generated UUID
                       ADMIN_ID=$(${pkgs.util-linux}/bin/uuidgen)
-                      ${pkgs.util-linux}/bin/runuser -u n8n -- ${pkgs.sqlite}/bin/sqlite3 "$DB_PATH" "
+                      ${pkgs.util-linux}/bin/runuser -u n8n -- ${pkgs.sqlite}/bin/sqlite3 -batch -init /dev/null "$DB_PATH" "
                         INSERT INTO user (id, email, firstName, lastName, password, role, disabled, createdAt, updatedAt)
                         VALUES ('$ADMIN_ID', 'admin@localhost.com', 'Admin', 'User', '$ADMIN_HASH', 'global:owner', 0, datetime('now'), datetime('now'));
                       "
                       echo "Created admin user: admin@localhost.com"
                     else
                       # Update existing admin password
-                      ${pkgs.util-linux}/bin/runuser -u n8n -- ${pkgs.sqlite}/bin/sqlite3 "$DB_PATH" \
+                      ${pkgs.util-linux}/bin/runuser -u n8n -- ${pkgs.sqlite}/bin/sqlite3 -batch -init /dev/null "$DB_PATH" \
                         "UPDATE user SET password='$ADMIN_HASH', updatedAt=datetime('now') WHERE email='admin@localhost.com';"
                       echo "Updated admin user password"
                     fi
@@ -735,10 +740,10 @@ in
           # workflow remains in the DB as active=1 but is silently skipped at boot.
           # When deactivating, clear activeVersionId back to NULL.
           if [ "$wf_active" = "true" ]; then
-            runuser -u n8n -- sqlite3 "$DB_PATH" \
+            runuser -u n8n -- sqlite3 -batch -init /dev/null "$DB_PATH" \
               "UPDATE workflow_entity SET active=1, activeVersionId=versionId WHERE id='$wf_id';"
           else
-            runuser -u n8n -- sqlite3 "$DB_PATH" \
+            runuser -u n8n -- sqlite3 -batch -init /dev/null "$DB_PATH" \
               "UPDATE workflow_entity SET active=0, activeVersionId=NULL WHERE id='$wf_id';"
           fi
           echo "  Set $wf_id active=$wf_active"

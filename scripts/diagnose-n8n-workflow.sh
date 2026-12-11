@@ -10,7 +10,7 @@
 #
 #   sudo -u n8n n8n-diagnose-workflow <workflow-name> < n8n-workflows/<workflow-name>.json
 #
-# It only reads: the database is opened with sqlite3 -readonly, the n8n CLI is not
+# It only reads: the database is opened with sqlite3 -readonly (no rc file), the n8n CLI is not
 # used, and it makes no network request. Everything printed from the JSON or the
 # database has control characters removed first.
 
@@ -86,7 +86,7 @@ echo "  Connections: $(jq '.connections | length' "$SOURCE_FILE")"
 echo
 
 echo "[2] Database"
-DB_EXISTS=$(sqlite3 -readonly "$DB_PATH" "SELECT COUNT(*) FROM workflow_entity WHERE id='$WORKFLOW_ID';")
+DB_EXISTS=$(sqlite3 -readonly -batch -init /dev/null "$DB_PATH" "SELECT COUNT(*) FROM workflow_entity WHERE id='$WORKFLOW_ID';")
 if [[ "$DB_EXISTS" == "0" ]]; then
   echo "  Workflow NOT found in database"
   echo "  Action: import $SOURCE_NAME as n8n (n8n import:workflow)"
@@ -94,7 +94,7 @@ if [[ "$DB_EXISTS" == "0" ]]; then
 fi
 echo "  Workflow found in database"
 # The stored workflow, read-only: name, nodes, connections and settings are JSON text columns.
-sqlite3 -readonly -json "$DB_PATH" \
+sqlite3 -readonly -batch -init /dev/null -json "$DB_PATH" \
   "SELECT name, nodes, connections, settings FROM workflow_entity WHERE id='$WORKFLOW_ID';" \
   | jq '.[0] | {name, nodes: (.nodes | fromjson? // .), connections: (.connections | fromjson? // .), settings: ((.settings // "{}") | fromjson? // .)}' \
     > "$DB_FILE"
@@ -120,10 +120,10 @@ jq -r '.nodes[] | "    - \(.name) (\(.type))"' "$DB_FILE" | clean
 echo
 
 echo "[5] Duplicate names"
-DUPLICATE_COUNT=$(sqlite3 -readonly "$DB_PATH" "SELECT COUNT(*) FROM workflow_entity WHERE name=(SELECT name FROM workflow_entity WHERE id='$WORKFLOW_ID');")
+DUPLICATE_COUNT=$(sqlite3 -readonly -batch -init /dev/null "$DB_PATH" "SELECT COUNT(*) FROM workflow_entity WHERE name=(SELECT name FROM workflow_entity WHERE id='$WORKFLOW_ID');")
 if [[ "$DUPLICATE_COUNT" -gt 1 ]]; then
   echo "  Found $DUPLICATE_COUNT workflows with the same name:"
-  sqlite3 -readonly "$DB_PATH" "SELECT id, active, updatedAt FROM workflow_entity WHERE name=(SELECT name FROM workflow_entity WHERE id='$WORKFLOW_ID');" | clean | sed 's/^/    /'
+  sqlite3 -readonly -batch -init /dev/null "$DB_PATH" "SELECT id, active, updatedAt FROM workflow_entity WHERE name=(SELECT name FROM workflow_entity WHERE id='$WORKFLOW_ID');" | clean | sed 's/^/    /'
 else
   echo "  No duplicates found"
 fi
@@ -137,7 +137,7 @@ elif [[ ! "$WEBHOOK_PATH" =~ ^[a-zA-Z0-9/_-]+$ ]]; then
   echo "  Webhook path contains unexpected characters; skipped"
 else
   say "  Expected webhook path: $WEBHOOK_PATH"
-  WEBHOOK_COUNT=$(sqlite3 -readonly "$DB_PATH" "SELECT COUNT(*) FROM webhook_entity WHERE webhookPath='$WEBHOOK_PATH';")
+  WEBHOOK_COUNT=$(sqlite3 -readonly -batch -init /dev/null "$DB_PATH" "SELECT COUNT(*) FROM webhook_entity WHERE webhookPath='$WEBHOOK_PATH';")
   echo "  Registered in database: $WEBHOOK_COUNT"
   if [[ "$WEBHOOK_COUNT" -gt 1 ]]; then
     echo "  Multiple webhooks registered for the same path"
