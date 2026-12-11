@@ -7,6 +7,10 @@ let
 in
 pkgs.testers.runNixOSTest {
   name = "errorflow-alert";
+  # A passing run takes about 3 minutes in CI. The default limit is an hour,
+  # so a hang ran on until the hosted runner was lost and no log was kept
+  # (I-153). Stop the test after 10 minutes so it fails with its log instead.
+  globalTimeout = 600;
   nodes.choir = { config, lib, ... }:
     let
       package = lib.removeSuffix "/bin/errorflow-alert-gate" config.users.users.errorflow-alert.shell;
