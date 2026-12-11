@@ -1,0 +1,320 @@
+#!/usr/bin/env bash
+# Failure-injection test for scripts/rpi5-gate.sh (Mythos's contract, item 7).
+#
+#   bash tests/rpi5-gate-test.sh <scripts/rpi5-gate.sh> <tests/fixtures/rpi5-gate>
+#
+# Each case runs a copy of the shipped script that differs only in its CONSTANTS
+# block, against stubbed git, nix, nix-store, nix-env and sudo, a fake store and
+# a fake /boot/firmware. The fixtures are the real Pi output of 2026-12-11.
+# Every failure case must exit non-zero, never print the success line and never
+# reach sudo (the activation). Positive controls must switch exactly once.
+set -euo pipefail
+
+SHIPPED=$1
+FIX=$2
+W=$(mktemp -d)
+W=$(cd "$W" && pwd -P) # no symlink in the fake store's path, as in /nix/store
+if [ -z "${RPI5_GATE_TEST_KEEP:-}" ]; then trap 'chmod -R u+w "$W" 2> /dev/null || :; find "$W" -xdev -delete' EXIT; else echo "keeping $W"; fi
+fails=0
+pass() { echo "ok   $1"; }
+fail() { echo "FAIL $1: $2"; fails=$((fails + 1)); }
+
+# Real tools the script may use, and nothing else: an undeclared dependency then
+# breaks the positive control instead of passing unnoticed.
+REAL=$W/realbin
+mkdir -p "$REAL"
+for t in bash env flock sha256sum sort grep sed awk cmp cp diff readlink mkdir mktemp jq split wc cat tail find ln rm touch chmod printf sleep; do
+  ln -s "$(command -v "$t")" "$REAL/$t"
+done
+
+# Fake store paths: 32 characters from the store alphabet.
+h() { printf '%032d' "$1"; }
+
+# setup <case>: a fresh case directory with stubs, fake systems and firmware.
+setup() {
+  C=$W/$1
+  mkdir -p "$C"/{bin,store,home,checkout,profiles,fw/nixos/default}
+  S=$C/store
+  REV=23e954d4a0e33513636cfa723b4c023354142ff5
+  # The fixtures with /nix/store pointed at the fake store.
+  for f in plan build confirm; do sed "s|/nix/store|$S|g" "$FIX/$f.txt" > "$C/$f.txt"; done
+  # The re-plan: the plan without its fetch section.
+  awk '/will be fetched/ {f = 1; next} f && /^  / {next} {f = 0; print}' "$C/plan.txt" > "$C/replan.txt"
+  TOP=$(tail -n 1 "$C/build.txt")
+  CUR=$S/$(h 1)-nixos-system-rpi5-current
+  DRV=$S/9162h78wfh5kdwhflc3ampcabzr3xq4d-nixos-system-rpi5-25.11.20260313.3e20095.drv
+  CFG=$S/$(h 2)-config.txt
+  printf '# generated\nkernel=kernel.img\nos_prefix=nixos/default/\ninitramfs initrd followkernel\n' > "$CFG"
+  FWI=$S/$(h 3)-install-firmware.sh
+  printf '#!/bin/sh\ncp %s "$target/config.txt"\n' "$CFG" > "$FWI"
+  LOADER_SH=$S/$(h 4)-nixos-generations-builder.sh
+  printf '#!/bin/sh\n%s -c "$default" -d "$fwtarget"\n' "$FWI" > "$LOADER_SH"
+  LOADER="$LOADER_SH -g 4 -f /boot/firmware -c"
+  for x in linux initrd dtbs; do mkdir -p "$S/$(h 5)-$x"; done
+  mksys "$CUR"
+  mksys "$TOP"
+  # The gated system's switch-to-configuration is the activation stub.
+  cat > "$TOP/bin/switch-to-configuration" << EOF
+#!$REAL/bash
+# INSTALL_BOOTLOADER=$LOADER
+echo switch >> "$C/activate.log"
+. "$C/scenario"
+[ -n "\${act_no_current:-}" ] || ln -sfn "$TOP" "$C/current"
+cp "$CFG" "$C/fw/config.txt"
+[ -z "\${act_edit_config:-}" ] || echo "dtoverlay=extra" >> "$C/fw/config.txt"
+if [ -n "\${act_wrong_next:-}" ]; then echo "$CUR" > "$C/fw/nixos/default/system-link"; else echo "$TOP" > "$C/fw/nixos/default/system-link"; fi
+EOF
+  chmod +x "$TOP/bin/switch-to-configuration"
+  ln -s "$CUR" "$C/current"
+  ln -s "$CUR" "$C/booted"
+  ln -s "$CUR" "$C/profiles/system-382-link"
+  ln -s system-382-link "$C/profiles/system"
+  cp "$CFG" "$C/fw/config.txt"
+  echo "$CUR" > "$C/fw/nixos/default/system-link"
+  # The closure: the plan's paths, the systems' parts, and the derivation itself.
+  { echo "$DRV"; grep -oE "$S/[^ ']+" "$C/plan.txt" | sort -u; echo "$CUR"; echo "$S/$(h 5)-linux"; } > "$C/closure.txt"
+  : > "$C/scenario"
+  stubs
+  # The tested copy: the shipped script with only its CONSTANTS block replaced.
+  {
+    sed '/^# BEGIN CONSTANTS/,$d' "$SHIPPED"
+    cat << EOF
+# BEGIN CONSTANTS (the test replaces exactly these lines; nothing else differs)
+GATE_ENV=$REAL/env
+GATE_BASH=$REAL/bash
+GATE_PATH=$C/bin:$REAL
+GATE_HOME=$C/home
+CHECKOUT=$C/checkout
+LOCK=$C/home/.rpi5-gate.lock
+STORE=$S
+CURRENT=$C/current
+BOOTED=$C/booted
+PROFILE=$C/profiles/system
+FIRMWARE=$C/fw
+EOF
+    sed '1,/^# END CONSTANTS/{/^# END CONSTANTS/!d}' "$SHIPPED"
+  } > "$C/rpi5-gate.sh"
+  chmod +x "$C/rpi5-gate.sh"
+}
+
+# mksys <path>: a system with kernel, initrd, dtbs, kernel-params, bootspec, loader.
+mksys() {
+  mkdir -p "$1/bin"
+  ln -s "$S/$(h 5)-linux" "$1/kernel"
+  ln -s "$S/$(h 5)-initrd" "$1/initrd"
+  ln -s "$S/$(h 5)-dtbs" "$1/dtbs"
+  echo "console=tty1 init=$1/init" | sed "s|$1|SYS|" > "$1/kernel-params"
+  printf '{"org.nixos.bootspec.v1":{"init":"%s/init","kernel":"%s","label":"NixOS %s"}}\n' "$1" "$S/$(h 5)-linux" "$(basename "$1")" > "$1/boot.json"
+  printf '#!/bin/sh\n# INSTALL_BOOTLOADER=%s\n' "$LOADER" > "$1/bin/switch-to-configuration"
+}
+
+stubs() {
+  local B=$C/bin
+  cat > "$B/git" << EOF
+#!$REAL/bash
+. "$C/scenario"
+n=\$(cat "$C/git.n" 2> /dev/null || echo 0); n=\$((n + 1)); echo \$n > "$C/git.n"
+case "\$*" in
+  "status --porcelain") [ -z "\${git_fail:-}" ] || exit 128; [ "\$n" -lt "\${dirty_from:-999}" ] || echo " M flake.nix" ;;
+  "rev-parse HEAD") if [ "\$n" -ge "\${rev_moves_from:-999}" ]; then echo 1111111111111111111111111111111111111111; else echo "\${rev:-$REV}"; fi ;;
+  *) echo "unexpected git \$*" >&2; exit 2 ;;
+esac
+EOF
+  cat > "$B/nix" << EOF
+#!$REAL/bash
+. "$C/scenario"
+env > "$C/nix.env"
+case "\$1 \$2" in
+  "config show") echo "\${fallback:-false}" ;;
+  "build --dry-run")
+    n=\$(cat "$C/dry.n" 2> /dev/null || echo 0); n=\$((n + 1)); echo \$n > "$C/dry.n"
+    eval "f=\\\${dry\${n}:-}"; eval "rc=\\\${dry\${n}_rc:-0}"
+    [ -n "\$f" ] || case \$n in 1) f=plan ;; 2) f=replan ;; *) f=confirm ;; esac
+    cat "$C/\$f.txt" >&2; exit "\$rc" ;;
+  "eval --raw")
+    eval_n=\$(cat "$C/eval.n" 2> /dev/null || echo 0); eval_n=\$((eval_n + 1)); echo \$eval_n > "$C/eval.n"
+    [ -z "\${eval_rc:-}" ] || exit "\$eval_rc"
+    [ -z "\${eval_warn:-}" ] || echo "warning: \$eval_warn" >&2
+    case "\${@: -1}" in
+      *.toplevel.drvPath) printf '%s' "\${drv:-$DRV}" ;;
+      *.installBootLoader) printf '%s' "$LOADER" ;;
+      *) exit 1 ;;
+    esac ;;
+  "build --out-link")
+    ln -sfn "\${top_link:-$TOP}" "\$3"
+    [ -z "\${build_extra:-}" ] || echo "\$build_extra" >&2
+    cat "$C/build.txt" >&2
+    exit "\${build_rc:-0}" ;;
+  *) echo "unexpected nix \$*" >&2; exit 2 ;;
+esac
+EOF
+  cat > "$B/nix-store" << EOF
+#!$REAL/bash
+. "$C/scenario"
+case "\$1" in
+  --realise)
+    n=\$(cat "$C/realise.n" 2> /dev/null || echo 0); n=\$((n + 1)); echo \$n > "$C/realise.n"
+    [ "\$n" != "\${realise_fail_on:-0}" ] || { echo "error: cannot fetch" >&2; exit 1; }
+    root=\$3; shift 4; i=0
+    for p in "\$@"; do
+      case \$p in *.drv) echo "would build \$p" >> "$C/built-by-realise"; esac
+      [ -e "\$p" ] || mkdir -p "\$p"
+      if [ \$i -eq 0 ]; then ln -sfn "\$p" "\$root"; else ln -sfn "\$p" "\$root-\$i"; fi
+      i=\$((i + 1)); echo "\$p"
+    done ;;
+  --query) cat "$C/closure.txt"; [ -z "\${closure_extra:-}" ] || echo "\$closure_extra" ;;
+  *) echo "unexpected nix-store \$*" >&2; exit 2 ;;
+esac
+EOF
+  cat > "$B/nix-env" << EOF
+#!$REAL/bash
+echo nix-env >> "$C/activate.log"
+[ "\$1 \$3" = "-p --set" ] || exit 2
+ln -sfn "\$4" "$C/profiles/system-383-link"; ln -sfn system-383-link "$C/profiles/system"
+EOF
+  cat > "$B/sudo" << EOF
+#!$REAL/bash
+echo "\$*" >> "$C/sudo.log"
+exec "\$@"
+EOF
+  chmod +x "$B"/*
+}
+
+# run <args...>: run the tested copy; output in $C/out, status in $RC.
+# The shebang is "#!/run/current-system/sw/bin/bash -p"; the test runs the same
+# interpreter mode with its own bash (the shebang itself is checked below).
+run() { RC=0; "$REAL/bash" -p "$C/rpi5-gate.sh" "$@" > "$C/out" 2>&1 || RC=$?; }
+token() { "$REAL/bash" -p "$C/rpi5-gate.sh" plan rpi5-full 2>&1 | sed -n 's/^  scripts\/rpi5-gate.sh switch rpi5-full //p'; : > "$C/dry.n"; rm -f "$C/dry.n" "$C/git.n" "$C/eval.n"; }
+
+# expect_stop <name>: non-zero, no success line, nothing activated.
+expect_stop() {
+  if [ "$RC" -eq 0 ]; then fail "$1" "exit 0"; return; fi
+  if grep -q '^switched to' "$C/out"; then fail "$1" "printed the success line"; return; fi
+  if [ -e "$C/sudo.log" ] || [ -e "$C/activate.log" ]; then fail "$1" "reached activation"; return; fi
+  if [ -e "$C/built-by-realise" ]; then fail "$1" "handed a .drv to nix-store --realise"; return; fi
+  if [ -n "${2:-}" ] && ! grep -qF -- "$2" "$C/out"; then fail "$1" "no '$2' in: $(tail -n 1 "$C/out")"; return; fi
+  pass "$1"
+}
+# expect_post_stop <name>: activated once, then a post-activation check stopped it.
+expect_post_stop() {
+  if [ "$RC" -eq 0 ] || grep -q '^switched to' "$C/out"; then fail "$1" "succeeded"; return; fi
+  if [ "$(cat "$C/activate.log" 2> /dev/null)" != "$(printf 'nix-env\nswitch')" ]; then fail "$1" "activation log: $(cat "$C/activate.log" 2> /dev/null)"; return; fi
+  if [ -n "${2:-}" ] && ! grep -qF -- "$2" "$C/out"; then fail "$1" "no '$2' in: $(tail -n 1 "$C/out")"; return; fi
+  pass "$1"
+}
+expect_switch() {
+  if [ "$RC" -ne 0 ]; then fail "$1" "exit $RC: $(tail -n 2 "$C/out" | tr '\n' ' ')"; return; fi
+  if [ "$(tail -n 1 "$C/out")" != "switched to $TOP at $REV" ]; then fail "$1" "last line: $(tail -n 1 "$C/out")"; return; fi
+  if [ "$(cat "$C/activate.log")" != "$(printf 'nix-env\nswitch')" ]; then fail "$1" "activation log: $(cat "$C/activate.log")"; return; fi
+  local r s
+  r=$(grep -n -- '--switch-generation 382 && sudo' "$C/out" | cut -d: -f1 | head -n 1)
+  s=$(grep -n '^switched to' "$C/out" | cut -d: -f1)
+  if [ -z "$r" ] || [ "$r" -ge "$s" ]; then fail "$1" "no recovery line with generation 382 before activation"; return; fi
+  pass "$1"
+}
+# case <name> <scenario lines...>: setup, write the scenario, get a token.
+scen() { setup "$1"; shift; local kv; for kv in "$@"; do printf '%s=%q\n' "${kv%%=*}" "${kv#*=}"; done > "$C/scenario"; }
+# sv <key> <value>: add to this case's scenario after setup (so $S, $CUR, $TOP are this case's).
+sv() { printf '%s=%q\n' "$1" "$2" >> "$C/scenario"; }
+
+# The tested copy differs from the shipped script only inside CONSTANTS.
+setup bytes
+if cmp -s <(sed '/^# BEGIN CONSTANTS/,/^# END CONSTANTS/d' "$SHIPPED") <(sed '/^# BEGIN CONSTANTS/,/^# END CONSTANTS/d' "$C/rpi5-gate.sh") \
+  && [ "$(grep -c '^# BEGIN CONSTANTS' "$C/rpi5-gate.sh")" = 1 ]; then pass "tested copy = shipped bytes outside CONSTANTS"
+else fail bytes "the tested copy differs outside CONSTANTS"; fi
+
+[ "$(head -n 1 "$SHIPPED")" = "#!/run/current-system/sw/bin/bash -p" ] && pass "shebang is bash -p" || fail shebang "$(head -n 1 "$SHIPPED")"
+[ -x "$SHIPPED" ] && pass "the shipped script is executable" || fail exec "not executable"
+
+# --- positive controls ---
+scen success
+T=$(token)
+[ -n "$T" ] && pass "plan prints a token" || fail "plan" "no token"
+run switch rpi5-full "$T"; expect_switch "switch: success, one activation, recovery line first"
+grep -q 'would build' "$C/out" && fail "success" "realise asked to build" || :
+
+# The scrub: poison NIX_CONFIG, BASH_ENV, PATH and an exported function.
+scen scrub
+T=$(token)
+echo "touch $C/bash-env-ran" > "$C/bashenv"
+mkdir -p "$C/evil"; printf '#!/bin/sh\ntouch %s/evil-ran\n' "$C" > "$C/evil/git"; chmod +x "$C/evil/git"
+RC=0
+( export NIX_CONFIG="substituters = http://evil" BASH_ENV="$C/bashenv" PATH="$C/evil:$PATH"
+  git() { touch "$C/fn-ran"; }; export -f git
+  "$REAL/bash" -p "$C/rpi5-gate.sh" switch rpi5-full "$T" ) > "$C/out" 2>&1 || RC=$?
+expect_switch "scrub: poisoned caller still switches cleanly"
+for m in bash-env-ran evil-ran fn-ran; do [ ! -e "$C/$m" ] && pass "scrub: no $m" || fail scrub "$m"; done
+grep -q NIX_CONFIG "$C/nix.env" && fail scrub "NIX_CONFIG reached nix" || pass "scrub: NIX_CONFIG did not reach nix"
+
+# Accepting a boot change: the hash is the same across runs, a wrong one is refused.
+scen boot-accept
+rm "$TOP/kernel"; ln -s "$S/$(h 6)-linux" "$TOP/kernel"; mkdir -p "$S/$(h 6)-linux"
+T=$(token)
+run switch rpi5-full "$T"; expect_stop "boot change without accept" "only the owner may continue"
+H1=$(sed -n 's/^boot change hash: //p' "$C/out")
+rm -f "$C/dry.n" "$C/git.n" "$C/eval.n" "$C/realise.n"
+run switch rpi5-full "$T" --accept-boot-change "$(printf '%064d' 0)"; expect_stop "boot change with a wrong hash"
+H2=$(sed -n 's/^boot change hash: //p' "$C/out")
+[ -n "$H1" ] && [ "$H1" = "$H2" ] && pass "boot change hash is stable across runs" || fail boot-hash "$H1 vs $H2"
+rm -f "$C/dry.n" "$C/git.n" "$C/eval.n" "$C/realise.n"
+run switch rpi5-full "$T" --accept-boot-change "$H1"; expect_switch "boot change accepted with the right hash"
+
+# --- one case per guard: each must stop before activation ---
+stage2() { RC=0; "$REAL/env" -i "$@" "$REAL/bash" --noprofile --norc "$C/rpi5-gate.sh" --stage2 plan rpi5-full > "$C/out" 2>&1 || RC=$?; }
+scen stage1-p; RC=0; "$REAL/bash" "$C/rpi5-gate.sh" plan rpi5-full > "$C/out" 2>&1 || RC=$?; expect_stop "stage1-p: not through another shell" "run scripts/rpi5-gate.sh directly"
+scen env-names; stage2 HOME="$C/home" PATH="$C/bin:$REAL" NIX_CONFIG=x; expect_stop "env-names" "unexpected environment variable NIX_CONFIG"
+scen env-func; stage2 HOME="$C/home" PATH="$C/bin:$REAL" 'BASH_FUNC_git%%=() { :; }'; expect_stop "env-names: exported function" "unexpected environment variable BASH_FUNC_git"
+scen env-values; stage2 HOME=/ PATH="$C/bin:$REAL"; expect_stop "env-values" "HOME or PATH"
+scen tools; T=$(token); rm "$REAL/jq"; run switch rpi5-full "$T"; ln -s "$(command -v jq)" "$REAL/jq"; expect_stop "tools" "jq not found"
+scen lock; T=$(token); flock "$C/home/.rpi5-gate.lock" sleep 30 & LP=$!; sleep 1; run switch rpi5-full "$T"; kill $LP; wait $LP 2> /dev/null || :; expect_stop "lock" "holds"
+scen clean-start dirty_from=1; run switch rpi5-full x; expect_stop "clean-start" "not clean"
+scen git-fails git_fail=1; run switch rpi5-full x; expect_stop "git status failing reads as dirty, not clean"
+scen rev rev=notarev; run switch rpi5-full x; expect_stop "rev" "bad revision"
+scen fallback fallback=true; run switch rpi5-full x; expect_stop "fallback" "fallback is true"
+scen dry-exit dry1_rc=1; run switch rpi5-full x; expect_stop "dry-exit" "exited 1"
+scen no-error; T=$(token); echo "error: boom" >> "$C/plan.txt"; run switch rpi5-full "$T"; expect_stop "no-error" "error in the plan"
+scen known-warnings; T=$(token); echo "warning: something new" >> "$C/plan.txt"; run switch rpi5-full "$T"; expect_stop "known-warnings" "unknown warning in the plan"
+scen buildable; T=$(token); printf "don't know how to build these paths:\n  %s/%s-x\n" "$S" "$(h 7)" >> "$C/plan.txt"; run switch rpi5-full "$T"; expect_stop "buildable" "unbuildable"
+scen token; run switch rpi5-full "$(printf '%064d' 0)"; expect_stop "token" "the plan changed"
+scen fetch-count; sed -i 's/^these 28 paths will be fetched/these 29 paths will be fetched/' "$C/plan.txt"; T=$(token); run switch rpi5-full "$T"; expect_stop "fetch-count" "the plan says 29"
+scen fetch-paths; sed -i "s|^these 28 paths will be fetched\\(.*\\)|these 29 paths will be fetched\\1\\n  $S/$(h 8)-evil.drv|" "$C/plan.txt"; T=$(token); run switch rpi5-full "$T"; expect_stop "fetch-paths" "not a plain store path"
+scen fetch-singular; awk -v s="$S/$(h 9)-one" '/will be fetched/ {print "this path will be fetched (0.01 MiB download, 0.02 MiB unpacked):"; print "  " s; f = 1; next} f && /^  / {next} {f = 0; print}' "$C/plan.txt" > "$C/p1"; mv "$C/p1" "$C/plan.txt"; T=$(token); run switch rpi5-full "$T"; expect_switch "fetch-singular: a one-path plan switches"
+scen fetch-exit realise_fail_on=1; T=$(token); run switch rpi5-full "$T"; expect_stop "fetch-exit" "the fetch failed"
+scen drv; sv drv "$S/not-a-drv"; T=$(token); run switch rpi5-full "$T"; expect_stop "drv" "bad derivation path"
+scen eval-exit eval_rc=3; T=$(token); run switch rpi5-full "$T"; expect_stop "eval-exit" "exited 3"
+scen eval-warning "eval_warn=surprise"; T=$(token); run switch rpi5-full "$T"; expect_stop "eval stderr is checked" "unknown warning in the eval-drv"
+scen closure-paths; sv closure_extra "$S/$(h 9)-bad path"; T=$(token); run switch rpi5-full "$T"; expect_stop "closure-paths" "not a plain store path in the closure"
+scen root-exit realise_fail_on=2; T=$(token); run switch rpi5-full "$T"; expect_stop "root-exit" "rooting the closure failed"
+scen replan-fetch dry2=plan; T=$(token); run switch rpi5-full "$T"; expect_stop "replan-fetch" "still fetches"
+scen replan-list; T=$(token); sed -i '0,/\.drv$/{/\.drv$/d}' "$C/replan.txt"; run switch rpi5-full "$T"; expect_stop "replan-list" "the build list changed"
+scen build-exit build_rc=1; T=$(token); run switch rpi5-full "$T"; expect_stop "build-exit" "the build exited 1"
+scen build-list; sv build_extra "building '$S/$(h 9)-evil.drv'..."; T=$(token); run switch rpi5-full "$T"; expect_stop "build-list" "not in the plan"
+scen build-list-elsewhere; sv build_extra "building '/elsewhere/$(h 9)-evil.drv'..."; T=$(token); run switch rpi5-full "$T"; expect_stop "build-list: a derivation outside the store prefix" "not in the plan"
+scen top; sv top_link "$CUR"; T=$(token); run switch rpi5-full "$T"; expect_stop "top" "out-link is not the built toplevel"
+scen confirm-empty dry3=replan; T=$(token); run switch rpi5-full "$T"; expect_stop "confirm-empty" "not empty"
+scen one-match; T=$(token); printf '# %s/%s-nixos-generations-builder.sh\n' "$S" "$(h 9)" >> "$CUR/bin/switch-to-configuration"; run switch rpi5-full "$T"; expect_stop "one-match" "expected one boot loader installer"
+scen os-prefix-count; T=$(token); for f in "$CFG" "$C/fw/config.txt"; do echo "os_prefix=nixos/default/" >> "$f"; done; run switch rpi5-full "$T"; expect_stop "os-prefix-count" "2 os_prefix lines"
+scen loader-gated; T=$(token); printf '#!/bin/sh\n' > "$C/stc"; cat "$C/stc" > "$TOP/bin/switch-to-configuration"; run switch rpi5-full "$T"; expect_stop "loader-gated" "does not run its own loader"
+scen boot-kernel-params; T=$(token); echo "quiet" >> "$TOP/kernel-params"; run switch rpi5-full "$T"; expect_stop "boot: kernel-params differ" "only the owner"
+scen boot-json; T=$(token); sed -i 's/"kernel"/"kernelx"/' "$TOP/boot.json"; run switch rpi5-full "$T"; expect_stop "boot: boot.json differs" "only the owner"
+scen boot-config; T=$(token); echo "dtoverlay=by-hand" >> "$C/fw/config.txt"; run switch rpi5-full "$T"; expect_stop "boot: live config.txt differs from the generated one" "only the owner"
+scen boot-next; T=$(token); echo "$S/$(h 9)-other" > "$C/fw/nixos/default/system-link"; run switch rpi5-full "$T"; expect_stop "boot: next boot is not the running system" "only the owner"
+scen boot-booted; T=$(token); ln -sfn "$TOP" "$C/booted"; run switch rpi5-full "$T"; expect_stop "boot: running is not booted" "only the owner"
+scen boot-loader; T=$(token); cp "$LOADER_SH" "$S/$(h 9)-nixos-generations-builder.sh"; printf '#!/bin/sh\n# INSTALL_BOOTLOADER=%s/%s-nixos-generations-builder.sh -g 4\n' "$S" "$(h 9)" > "$CUR/bin/switch-to-configuration"; run switch rpi5-full "$T"; expect_stop "boot: a new loader installer" "only the owner"
+scen unreadable; T=$(token); chmod 000 "$CUR/kernel-params"; run switch rpi5-full "$T"; chmod 644 "$CUR/kernel-params"; expect_stop "an unreadable file stops" "cannot compare kernel-params"
+scen generation; T=$(token); ln -sfn not-a-generation "$C/profiles/system"; run switch rpi5-full "$T"; expect_stop "generation" "cannot read the system generation"
+scen clean-end; T=$(token); echo "dirty_from=3" > "$C/scenario"; run switch rpi5-full "$T"; expect_stop "clean-end" "no longer clean"
+scen head-end; T=$(token); echo "rev_moves_from=4" > "$C/scenario"; run switch rpi5-full "$T"; expect_stop "head-end" "HEAD moved"
+
+# --- after activation: non-zero, no success line ---
+scen post-current; T=$(token); echo act_no_current=1 > "$C/scenario"; run switch rpi5-full "$T"; expect_post_stop "post-current" "the running system is"
+scen post-next-boot; T=$(token); echo act_wrong_next=1 > "$C/scenario"; run switch rpi5-full "$T"; expect_post_stop "post-next-boot" "the next boot"
+scen post-config; T=$(token); echo act_edit_config=1 > "$C/scenario"; run switch rpi5-full "$T"; expect_post_stop "post-config" "config.txt changed"
+scen post-head; T=$(token); echo "rev_moves_from=5" > "$C/scenario"; run switch rpi5-full "$T"; expect_post_stop "post-head" "HEAD moved during the switch"
+
+# --- usage ---
+scen usage; run switch rpi5-full; expect_stop "usage: missing token" "usage"
+scen usage-target; run plan rpi4; expect_stop "usage: bad target" "usage"
+
+echo "failures: $fails"
+[ "$fails" -eq 0 ]
