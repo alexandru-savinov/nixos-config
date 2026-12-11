@@ -97,7 +97,7 @@
         var cands = [], probes = [], e, k;
         e = m.home; for (k = 0; k < %%ART_BACKTRACK%% && isPara(e); k++) { cands.push({ el: e, d: -k }); e = prevEl(e); }
         e = nextEl(m); if (e === art) e = nextEl(art);
-        for (k = 1; k <= 4 && isPara(e); k++) { cands.push({ el: e, d: k }); e = nextEl(e); }
+        for (k = 1; k <= %%ART_FORWARD%% && isPara(e); k++) { cands.push({ el: e, d: k }); e = nextEl(e); }
         for (j = 0; j < cands.length; j++) {
           var pr = document.createElement("div"); pr.style.height = "0px";
           col.insertBefore(pr, nextEl(cands[j].el)); probes.push(pr);

@@ -108,14 +108,11 @@ test("shelf, complete Tom Sawyer text, and offline pages", t => {
   }
 });
 
-test("repagination cannot float a Tom Sawyer plate before its anchor", t => {
-  const { out, result } = fixture(t);
-  assert.equal(result.status, 0, result.stderr);
-  const html = fs.readFileSync(path.join(out, "book", "t-1.html"), "utf8");
+// Run a generated page's picture layout (placeArt) on a fake column: the earlier paragraph
+// ends at a page boundary, the anchor starts the next page and the following paragraph is a
+// better fit than the anchor. Returns the column's children after two layouts.
+function layoutAfterAnchor(html) {
   const source = html.slice(html.indexOf("  function nextEl("), html.indexOf("  // Memory:"));
-
-  // The earlier paragraph ends at a page boundary. The anchor starts the
-  // next page and the following paragraph is a better fit than the anchor.
   const children = [];
   function element(tagName, className, top) {
     return {
@@ -147,8 +144,28 @@ test("repagination cannot float a Tom Sawyer plate before its anchor", t => {
   };
   const context = { col, H: 100, document: { createElement: () => element("DIV", "") } };
   vm.runInNewContext(source + "\nplaceArt(); placeArt();", context);
+  return { children, earlier, anchor, marker, plate, later };
+}
+
+test("repagination cannot float a Tom Sawyer plate before its anchor", t => {
+  const { out, result } = fixture(t);
+  assert.equal(result.status, 0, result.stderr);
+  const { children, earlier, anchor, marker, plate, later } =
+    layoutAfterAnchor(fs.readFileSync(path.join(out, "book", "t-1.html"), "utf8"));
   assert.deepEqual(children, [earlier, anchor, later, marker, plate]);
   assert.equal(marker.home, anchor);
+});
+
+test("repagination keeps a Flatland figure right after its marker paragraph", t => {
+  const { out, result } = fixture(t);
+  assert.equal(result.status, 0, result.stderr);
+  for (const id of ["f-1", "f-6", "f-19"]) {
+    const { children, earlier, anchor, marker, plate, later } =
+      layoutAfterAnchor(fs.readFileSync(path.join(out, "book", id + ".html"), "utf8"));
+    // The marker fills the rest of the anchor's page, so the figure starts the next page.
+    assert.deepEqual(children, [earlier, anchor, marker, plate, later], id);
+    assert.equal(marker.style.height, "85px", id);
+  }
 });
 
 // Flatland: the section each [Illustration N] marker is in, and the end of the paragraph before it.
@@ -225,16 +242,42 @@ test("Flatland: a surprise in the text fails the build", t => {
     [text => text.replace("Section 3.  Concerning", "Section 3. Concerning"), /flatland: unexpected heading: Section 3\. Concerning/],
     [text => text.replace("[Illustration 5]\n", ""), /flatland: an ASCII approximation without its \[Illustration\] marker in section 9/],
     [text => text.replace("[Illustration 5]\n", "[Illustration 6]\n"), /flatland: expected illustration 5, got 6/],
-    [text => text.replace(/^\[Illustration 10\]$/m, "[Illustration 10]\n\n[ASCII approximation follows]\n\n   x\n\nA paragraph.\n\n[Illustration 11]"), /flatland: expected 10 illustrations, got 11/],
+    [text => text.replace(/\n\nOnce more we ascended into space\./, "\n\n[Illustration 11]\n\n[ASCII approximation follows]\n\n   x\n\nOnce more we ascended into space."), /flatland: expected 10 illustrations, got 11/],
     [text => text.replace(/(\[Illustration 4\]\n\n)\[ASCII approximation follows\]\n/, "$1"), /flatland: illustration 4 is not followed by its ASCII approximation/],
     [text => text.replace("but a straight line.\n", "but a straight line.\n\n    an indented surprise\n"), /flatland: unexpected indented line in section 1/],
     [text => text.replace("PART II:  OTHER WORLDS\n\n\"O brave", "PART III:  OTHER WORLDS\n\n\"O brave"), /flatland: unexpected/],
     [text => text.replace("  20.  How the Sphere encouraged me in a Vision", "  20.  How the Sphere encouraged me"), /flatland: contents entry 20 does not match/],
     [text => text.replace("Preface to the Second and Revised Edition, 1884.", "Preface."), /flatland: no preface/],
+    [text => text.replace(/^(By the Editor\n)[\s\S]*?(?=^CONTENTS:)/m, "$1\n"), /flatland: the preface: expected 9 paragraphs, got 0/],
+    [text => text.replace(/^( {2}\(1\) {5}_{10}.*)$/m, "$1\n   a line of prose hidden in the drawing"), /flatland: illustration 1: the ASCII approximation is not the pinned one/],
+    [text => text.replace(/^ {2}(\(1\) {5}_{10})/m, " $1"), /flatland: illustration 1: the ASCII approximation is not the pinned one/],
+    [text => text.replace("but a straight line.\n", "but a straight [sic] line.\n"), /flatland: unexpected bracket in section 1/],
+    [text => text.replace("but a straight line.\n", "but a straight line.]\n"), /flatland: unexpected bracket in section 1/],
+    [text => text.replace("dwell.]\n", "dwell.\n"), /flatland: unclosed \[Note: in section 15/],
+    [text => text.replace("[Note:  When I say", "[Note:  [Note:  When I say"), /flatland: unexpected bracket in section 15/],
+    [text => text.replace(/^(   1\.  [^\n]+)\n(   2\.  [^\n]+)$/m, "$2\n$1"), /flatland: contents entry 1 is out of order/],
+    [text => text.replace(/ +THE END of FLATLAND\n[\s\S]*?(?=\n\*\*\* END OF)/, "A page mentions \"/img/fl-end.png\" in plain prose.\n"), /flatland: no end box/],
+    [text => text.replace("Melted into air into thin air |", "Melted into air, into thin air|"), /flatland: unexpected end box/],
+    [text => text.replace("FLATLAND                                       SPACELAND", "FLATLAND                                       SPACELAND!"), /flatland: unexpected/],
+    [text => text.replace(/\n\nOnce more we ascended into space\./, "\n\nA paragraph more.\n\nOnce more we ascended into space."), /flatland: section 19: expected \d+ paragraphs, got \d+/],
   ]) {
-    const { result } = fixture(t, null, null, edit);
+    // Every edit must change the text, or the case tests nothing.
+    let changed = false;
+    const { result } = fixture(t, null, null, text => { const out = edit(text); changed = out !== text; return out; });
+    assert.ok(changed, "the edit changed nothing: " + String(re));
     assert.notEqual(result.status, 0, String(re));
     assert.match(result.stderr, re);
+  }
+});
+
+test("Flatland: a part title is escaped in the heading and the contents", t => {
+  const { out, result } = fixture(t, null, null, text => text.replace(/^(PART II: {2})OTHER WORLDS$/gm, "$1OTHER <B>WORLDS</B> & MORE"));
+  assert.equal(result.status, 0, result.stderr);
+  const f13 = fs.readFileSync(path.join(out, "book", "f-13.html"), "utf8");
+  const toc = fs.readFileSync(path.join(out, "book", "f-index.html"), "utf8");
+  for (const html of [f13, toc]) {
+    assert.match(html, /Part II: Other &lt;B&gt;Worlds&lt;\/B&gt; &amp; More/);
+    assert.doesNotMatch(html, /<B>/i);
   }
 });
 
@@ -250,8 +293,13 @@ test("Flatland: a figure file that is missing or not a PNG fails the build", t =
   assert.match(run().stderr, /ENOENT.*ill_007\.png/);
 });
 
+// A shell from PATH (the build's stdenv has one; a sandbox may have no /bin/sh).
+const SH = (process.env.PATH || "").split(":").map(d => path.join(d, "sh")).find(f => fs.existsSync(f)) || "/bin/sh";
+// A complete 1x1 JPEG.
+const JPEG = Buffer.from("/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=", "base64");
+
 // Start server.js the way systemd does: a listening socket on fd 3, LISTEN_PID = its own pid.
-async function serve(t, out) {
+async function serve(t, out, imgDir) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kindle-srv-"));
   const state = path.join(dir, "state");
   fs.mkdirSync(state);
@@ -259,9 +307,9 @@ async function serve(t, out) {
   const sock = net.createServer();
   await new Promise(resolve => sock.listen(0, "127.0.0.1", resolve));
   const { port } = sock.address();
-  const child = spawn("/bin/sh", ["-c", 'LISTEN_PID=$$ LISTEN_FDS=1 exec "$0" "$1"', process.execPath, server], {
+  const child = spawn(SH, ["-c", 'LISTEN_PID=$$ LISTEN_FDS=1 exec "$0" "$1"', process.execPath, server], {
     stdio: ["ignore", "pipe", "pipe", sock._handle.fd],
-    env: { PATH: process.env.PATH, STATE_DIR: state, READER_DIR: out, WIFISTUB: path.join(dir, "wifistub") },
+    env: { PATH: process.env.PATH, STATE_DIR: state, READER_DIR: out, WIFISTUB: path.join(dir, "wifistub"), ...(imgDir ? { IMG_DIR: imgDir } : {}) },
   });
   sock.close();
   t.after(() => { child.kill(); fs.rmSync(dir, { recursive: true }); });
@@ -271,8 +319,8 @@ async function serve(t, out) {
     child.stderr.on("data", d => { log += d; });
     child.on("exit", code => reject(new Error("server exited " + code + ": " + log)));
   });
-  const get = async p => {
-    const r = await fetch("http://127.0.0.1:" + port + p);
+  const get = async (p, headers) => {
+    const r = await fetch("http://127.0.0.1:" + port + p, { headers });
     return { status: r.status, type: r.headers.get("content-type"), body: Buffer.from(await r.arrayBuffer()) };
   };
   return { state, get };
@@ -321,4 +369,33 @@ test("server: /pos, /r and /img accept the Flatland ids and figures the build em
   for (const ch of ["2-21", "d-16", "t-37", "3-1"]) assert.equal((await get("/pos?ch=" + ch + "&f=0.5")).status, 400, ch);
   for (const p of ["/r/index", "/r/d-index", "/r/t-index", "/r/2-8", "/r/d-3", "/r/t-36"]) assert.equal((await get(p)).status, 200, p);
   assert.deepEqual(posOf("position-flatland.json"), { ch: "f-22", f: 0.25 });
+});
+
+test("server: the other books' JPEG pictures come from IMG_DIR; oversized requests are refused", async t => {
+  const { out, result } = fixture(t);
+  assert.equal(result.status, 0, result.stderr);
+  const books = JSON.parse(fs.readFileSync(path.join(out, "books.json")));
+  const tomImgs = books.find(b => b.slug === "tomsawyer").imgs;
+  const imgDir = fs.mkdtempSync(path.join(os.tmpdir(), "kindle-img-"));
+  t.after(() => fs.rmSync(imgDir, { recursive: true }));
+  fs.writeFileSync(path.join(imgDir, "cover-kapitan.jpg"), JPEG);
+  fs.writeFileSync(path.join(imgDir, tomImgs[0]), JPEG);
+  fs.writeFileSync(path.join(imgDir, "unlisted.jpg"), JPEG);
+  const { get } = await serve(t, out, imgDir);
+
+  for (const f of ["cover-kapitan.jpg", tomImgs[0]]) {
+    const r = await get("/img/" + f);
+    assert.equal(r.status, 200, f);
+    assert.equal(r.type, "image/jpeg", f);
+    assert.ok(r.body.equals(JPEG), f);
+  }
+  assert.equal((await get("/img/" + tomImgs[1])).status, 404, "listed but missing");
+  assert.equal((await get("/img/unlisted.jpg")).status, 404, "present but not listed");
+  assert.equal((await get("/img/fl-01.png")).status, 200);
+
+  // Node's header limit (16 KiB) refuses an oversized request line or header; the server lives on.
+  assert.equal((await get("/r/f-1?" + "x".repeat(20000))).status, 431);
+  assert.equal((await get("/", { "x-big": "y".repeat(20000) })).status, 431);
+  assert.equal((await get("/pos?ch=f-1&f=0.5&n=" + "9".repeat(16))).status, 400);
+  assert.equal((await get("/r/f-1")).status, 200);
 });
