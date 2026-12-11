@@ -469,6 +469,7 @@ let
                 tailscaleServe.enable = false;
                 communityPackages = [ "n8n-nodes-example" ];
                 adminPasswordFile = "/run/secrets/n8n-admin-password";
+                workflows = [ "/etc/n8n-test-workflow.json" ];
               };
             }
           ];
@@ -483,6 +484,8 @@ let
         diagText = if diag == null then "" else diag.text or "";
         # Every line that opens the database: sqlite3 on "$DB_PATH".
         sqlitePre = builtins.filter (l: lib.hasInfix "sqlite3" l && !(lib.hasPrefix "#" (lib.trim l))) (lib.splitString "\n" pre);
+        sqliteSync = builtins.filter (l: lib.hasInfix "sqlite3" l && !(lib.hasPrefix "#" (lib.trim l)))
+          (lib.splitString "\n" (cfg.systemd.services.n8n-workflow-sync.script or ""));
         sqliteCalls = builtins.filter (l: lib.hasInfix "sqlite3" l && lib.hasInfix "\"$DB_PATH\"" l && !(lib.hasPrefix "#" (lib.trim l)))
           (lib.splitString "\n" diagText);
         checks = {
@@ -508,6 +511,10 @@ let
           inherit preWired;
           noMkdir = !(lib.hasInfix "mkdir" pre);
           adminSqliteAsN8n = sqlitePre != [ ] && builtins.all (l: lib.hasInfix "runuser -u n8n --" l) sqlitePre;
+          # No sqlite3 call reads an rc file (n8n's home is its state dir), and the
+          # root setup takes the admin count only as a plain number, never as arithmetic.
+          noSqliteRc = sqliteSync != [ ] && builtins.all (l: lib.hasInfix "-init /dev/null" l) (sqlitePre ++ sqliteCalls ++ sqliteSync);
+          adminCountChecked = lib.hasInfix ''[[ ! "$ADMIN_EXISTS" =~ ^[0-9]+$ ]]'' pre && !(lib.hasInfix ''"$ADMIN_EXISTS" -eq'' pre);
           # The diagnostic: installed, n8n-only with the exact command, stdin source,
           # reads the database only with sqlite3 -readonly (no n8n CLI, which migrates),
           # makes no network request, compares settings too, and sanitizes what it prints.

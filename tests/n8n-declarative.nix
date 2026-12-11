@@ -164,6 +164,11 @@ pkgs.testers.nixosTest {
     out = machine.succeed("sudo -u n8n n8n-diagnose-workflow test-declarative-import < /root/checkout/wf.json 2>&1")
     assert "Workflow found in database" in out, out
     assert "settings" in out, out
+    # An rc file in n8n's home (its state dir) is never read by the diagnostic's sqlite3.
+    machine.succeed("sudo -u n8n sh -c 'printf \".print RCFILE-READ\\n\" > /var/lib/n8n/.sqliterc'")
+    out = machine.succeed("sudo -u n8n n8n-diagnose-workflow test-declarative-import < /root/checkout/wf.json 2>&1")
+    assert "RCFILE-READ" not in out, out
+    machine.succeed("rm /var/lib/n8n/.sqliterc")
     after = machine.succeed("sha256sum /var/lib/n8n/.n8n/database.sqlite* | sort")
     assert before == after, f"database changed:\n{before}\n{after}"
 
