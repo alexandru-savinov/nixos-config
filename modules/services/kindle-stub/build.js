@@ -14,7 +14,7 @@
 // Each picture goes right after the paragraph of its chapter whose text ends with `anchor`
 // (the zero-based `nth` match when the anchor repeats). Tom Sawyer also specifies a 1-based
 // `after` paragraph, which must be at or beyond the anchor. The server reads JPEGs from imagesDir.
-const fs = require("fs"), path = require("path"), crypto = require("crypto");
+const fs = require("fs"), path = require("path"), crypto = require("crypto"), zlib = require("zlib");
 
 const OLD_LETTERS = { "ѣ": "е", "і": "и", "ѳ": "ф", "ѵ": "и" };
 // Only apply grammatical changes to reviewed forms. For example, an -ія noun ends
@@ -268,6 +268,12 @@ function parseFlatland(text) {
     return "<p>" + prose(t) + "</p>";
   };
   const noteClosed = where => { if (inNote) fail("unclosed [Note: in " + where); };
+  // A line outside the paragraphs (title page, part headings) has no notes, so no bracket at all.
+  const noBrackets = (l, where) => {
+    const k = l.search(/[[\]]/);
+    if (k >= 0) fail("unexpected bracket in " + where + ": " + l.slice(Math.max(0, k - 30), k + 30));
+    return l;
+  };
   const indented = l => /^ /.test(l);
   const titleCase = s => s.toLowerCase().replace(/\b[a-z]/g, c => c.toUpperCase());
   const PARTS = ["I", "II"];
@@ -297,7 +303,7 @@ function parseFlatland(text) {
   const pre = [];
   expect(/^Flatland: {2}A Romance of Many Dimensions$/, "the title");
   pre.push('<p class="c">Flatland: A Romance of Many Dimensions</p>');
-  pre.push('<p class="c">' + prose(expect(/^Edwin A\. Abbott \(1838-1926\. /, "the author line")) + "</p>");
+  pre.push('<p class="c">' + prose(noBrackets(expect(/^Edwin A\. Abbott \(1838-1926\. /, "the author line"), "the author line")) + "</p>");
   skipBlank();
   const titleStart = i;
   const title = box();
@@ -306,7 +312,7 @@ function parseFlatland(text) {
   drop(titleStart, i - 2); drop(i - 1, i);                // all but its last line, which is kept as text
   // The drawn title page has the first quotation but not the last.
   pre.push(figure("fl-intro.png", ""), '<p class="c"><i>' + esc(title[title.length - 1]) + "</i></p>");
-  pre.push('<p class="c">' + prose(expect(/^With Illustrations by the Author, A SQUARE/, "the illustrations line")) + "</p>");
+  pre.push('<p class="c">' + prose(noBrackets(expect(/^With Illustrations by the Author, A SQUARE/, "the illustrations line"), "the illustrations line")) + "</p>");
   skipBlank();
   const dedication = block();
   DEBUG("dedication", sha(dedication));
@@ -367,6 +373,7 @@ function parseFlatland(text) {
     if ((m = l.match(/^PART ([IVX]+): {2}(\S.*)$/))) {
       if (m[1] !== PARTS[part]) fail("unexpected " + l);
       part++;
+      noBrackets(m[2], "the heading of part " + m[1]);
       partName = "Part " + m[1] + ": " + titleCase(m[2]);
       i++;
       skipBlank();
@@ -567,13 +574,58 @@ const fill = (o) => tpl
   .replace("%%PREV%%", () => o.prev).replace("%%NEXT%%", () => o.next)
   .replace("%%ISCH%%", () => o.isCh ? "true" : "false").replace("%%BODY%%", () => o.body);
 
+// A PNG a decoder will draw: the signature, then whole chunks (length, type, data, CRC), each
+// with a correct CRC: one IHDR of 13 bytes, first, with a valid non-interlaced format; a PLTE
+// before the image data of an indexed image; the IDAT chunks in one unbroken run, whose zlib
+// stream inflates to exactly the size IHDR implies, every row with filter type 0-4; an empty IEND that ends the
+// file (no IDAT at all fails the inflate). Each rule is its own line, and test.js has a
+// figure that only that line refuses.
+// colour type -> [samples per pixel, allowed bit depths]
+const PNG_BITS = { 0: [1, [1, 2, 4, 8, 16]], 2: [3, [8, 16]], 3: [1, [1, 2, 4, 8]], 4: [2, [8, 16]], 6: [4, [8, 16]] };
+function isPng(b) {
+  if (b.length < 8 || !b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return false;
+  let at = 8, n = 0, ihdr = null, idatRun = 0, plte = false;               // idatRun: 0 before, 1 inside, 2 after the IDAT run
+  const idat = [];
+  while (at + 12 <= b.length) {
+    const len = b.readUInt32BE(at), type = b.toString("latin1", at + 4, at + 8);
+    if (at + 12 + len > b.length) return false;              // PNG-GUARD chunk-fits
+    const data = b.subarray(at + 8, at + 8 + len);
+    if (zlib.crc32(b.subarray(at + 4, at + 8 + len)) !== b.readUInt32BE(at + 8 + len)) return false; // PNG-GUARD crc
+    if (n === 0 && type !== "IHDR") return false;              // PNG-GUARD ihdr-first
+    if (type === "IHDR" && len !== 13) return false;           // PNG-GUARD ihdr-13
+    if (type === "IHDR" && ihdr) return false;                 // PNG-GUARD one-ihdr
+    if (type === "IHDR") {
+      ihdr = { w: data.readUInt32BE(0), h: data.readUInt32BE(4), depth: data[8], colour: data[9] };
+      const f = PNG_BITS[ihdr.colour];
+      if (!ihdr.w || !ihdr.h || !f || !f[1].includes(ihdr.depth) || data[10] || data[11] || data[12]) return false; // PNG-GUARD ihdr-format
+      ihdr.bits = f ? f[0] * ihdr.depth : 0;
+    }
+    if (type === "IDAT" && idatRun === 2) return false;        // PNG-GUARD idat-run
+    if (type === "PLTE") plte = true;
+    if (type === "IDAT" && ihdr.colour === 3 && !plte) return false; // PNG-GUARD plte
+    if (type === "IDAT") { idatRun = 1; idat.push(data); } else if (idatRun === 1) idatRun = 2;
+    at += 12 + len;
+    n++;
+    if (type === "IEND") {
+      if (len !== 0) return false;                             // PNG-GUARD iend-empty
+      if (at !== b.length) return false;                       // PNG-GUARD iend-last
+      let raw = null;
+      try { raw = zlib.inflateSync(Buffer.concat(idat)); } catch (e) { /* refused on the next line */ }
+      if (raw === null) return false;                          // PNG-GUARD inflate
+      const row = 1 + Math.ceil(ihdr.w * ihdr.bits / 8);
+      if (raw.length !== ihdr.h * row) return false;           // PNG-GUARD data-length
+      for (let y = 0; y < ihdr.h; y++) if (raw[y * row] > 4) return false; // PNG-GUARD filter
+      return true;
+    }
+  }
+  return false;
+}
+
 fs.mkdirSync(path.join(out, "book"), { recursive: true });
 for (const bk of books) {
   for (const [name, src] of bk.figs || []) {
     const png = fs.readFileSync(path.join(flatlandImgs, src));
-    if (!png.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) {
-      throw new Error(bk.slug + ": " + src + " is not a PNG");
-    }
+    if (!isPng(png)) throw new Error(bk.slug + ": " + src + " is not a PNG");
     fs.mkdirSync(path.join(out, "img"), { recursive: true });
     fs.writeFileSync(path.join(out, "img", name), png);
   }
