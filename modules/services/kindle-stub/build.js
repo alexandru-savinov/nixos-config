@@ -226,7 +226,7 @@ const sha = lines => crypto.createHash("sha256").update(lines.join("\n")).digest
 // The pinned text's layouts the parser drops or replaces, by hash: a change in any of them (a line
 // of prose slipped into a drawing, say) fails the build instead of being dropped with it.
 const FLAT_PINNED = {
-  title: "33bb375d321cf5a9", end: "b44c3bc11754b0ec",
+  title: "33bb375d321cf5a9", dedication: "5a1593a45b104065", contents: "2bb85e2f843c6731", words: "fed590b9715bf12d:34159", end: "b44c3bc11754b0ec",
   standIns: ["2dde36e95d8a31b8", "00795f3967b1c84a", "fae362e594e5f730", "f75f0ded1d43d397", "fbdcdc15b93d2376", "7e7595743d42f32c", "004f501529840496", "acff4da9e986da01", "0a288d0ea03ae122", "dc03c50007203934"],
   // Paragraphs per page (f-0..f-22), centered blocks included, so lost or added text fails too.
   paras: [9, 9, 7, 14, 18, 12, 20, 8, 7, 12, 14, 9, 16, 16, 25, 18, 73, 12, 19, 38, 14, 8, 15],
@@ -244,12 +244,20 @@ function parseFlatland(text) {
   if (endAt < 0) fail("no END marker");
   if (endAt < startAt) fail("END marker before START marker");
   const lines = all.slice(startAt + 1, endAt);
+  // The pinned text is printable ASCII: a tab or any other character is a surprise.
+  lines.forEach((l, k) => { if (!/^[\x20-\x7e]*$/.test(l)) fail("unexpected character in line " + (startAt + 2 + k)); });
+  // Lines whose words do not reach the pages (layouts replaced by figures, the source's contents).
+  const dropped = new Set();
+  const drop = (from, to) => { for (let k = from; k < to; k++) dropped.add(k); };
+  const words = s => s.toLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
   const prose = s => esc(s.replace(/--/g, "—").replace(/ {2,}/g, " "));
   // A paragraph: its lines joined. Square brackets only enclose the author's notes, "[Note: ...]",
   // which may run over several paragraphs but not past the end of a section.
   let inNote = false;
   const para = (b, where) => {
     const t = b.join(" ");
+    const h = b.find(l => /^(Section \d|PART [IVX]+:)/.test(l));
+    if (h) fail("unexpected heading inside a paragraph in " + where + ": " + h.slice(0, 60));
     for (const m of t.matchAll(/\[(Note: )?|\]/g)) {
       if (m[0] === "]" ? !inNote : inNote || !m[1]) fail("unexpected bracket in " + where + ": " + t.slice(Math.max(0, m.index - 30), m.index + 30));
       inNote = m[0] !== "]";
@@ -292,12 +300,14 @@ function parseFlatland(text) {
   const title = box();
   DEBUG("title", sha(lines.slice(titleStart, i)));
   if (sha(lines.slice(titleStart, i)) !== FLAT_PINNED.title) fail("unexpected title box");
+  drop(titleStart, i - 2); drop(i - 1, i);                // all but its last line, which is kept as text
   // The drawn title page has the first quotation but not the last.
   pre.push(figure("fl-intro.png", ""), '<p class="c"><i>' + esc(title[title.length - 1]) + "</i></p>");
   pre.push('<p class="c">' + prose(expect(/^With Illustrations by the Author, A SQUARE/, "the illustrations line")) + "</p>");
   skipBlank();
   const dedication = block();
-  if (!/^ +To$/.test(dedication[0]) || !dedication.every(indented)) fail("unexpected dedication");
+  DEBUG("dedication", sha(dedication));
+  if (sha(dedication) !== FLAT_PINNED.dedication) fail("unexpected dedication");
   pre.push('<p class="c">' + dedication.map(l => esc(l.trim())).join("<br>") + "</p>");
   skipBlank();
   if (lines[i] !== "Preface to the Second and Revised Edition, 1884.") fail("no preface");
@@ -307,12 +317,16 @@ function parseFlatland(text) {
     head: pre.join("\n") + "\n<h2>Preface to the Second and Revised Edition, 1884</h2>\n<p class=\"c\">By the Editor</p>", paras: [] };
   for (skipBlank(); i < lines.length && lines[i] !== "CONTENTS:"; skipBlank()) {
     const b = block();
-    if (b.every(indented)) preface.paras.push('<p class="c">' + b.map(l => esc(l.trim())).join("<br>") + "</p>");
+    if (b.every(indented)) {
+      para(b, "the preface");                             // the same bracket and heading checks
+      preface.paras.push('<p class="c">' + b.map(l => esc(l.trim())).join("<br>") + "</p>");
+    }
     else if (b.some(indented)) fail("unexpected indented line in the preface: " + b.find(indented).slice(0, 60));
     else preface.paras.push(para(b, "the preface"));
   }
   noteClosed("the preface");
   if (i >= lines.length) fail("no contents");
+  const contentsStart = i;
   i++;
 
   // Contents: read for a cross-check of the section titles, not shown (f-index is built instead).
@@ -331,6 +345,11 @@ function parseFlatland(text) {
     else if (!/^PART [IVX]+: {2}/.test(l) && l !== "Section") fail("unexpected contents line: " + l.slice(0, 60));
     i++;
   }
+  // The contents list is checked line for line; its titles also have to match the headings below.
+  let contentsEnd = i; while (lines[contentsEnd - 1] === "") contentsEnd--;
+  DEBUG("contents", sha(lines.slice(contentsStart, contentsEnd)));
+  if (sha(lines.slice(contentsStart, contentsEnd)) !== FLAT_PINNED.contents) fail("unexpected contents");
+  drop(contentsStart, contentsEnd);
 
   // The parts and their sections.
   const chapters = [preface];
@@ -377,6 +396,7 @@ function parseFlatland(text) {
       i++;
       skipBlank();
       if (lines[i] !== "[ASCII approximation follows]") fail("illustration " + figs + " is not followed by its ASCII approximation");
+      const asciiAt = i;
       i++;
       skipBlank();
       const standIn = i - 1;
@@ -389,6 +409,7 @@ function parseFlatland(text) {
       if (figs <= FLAT_FIGS && sha(lines.slice(standIn, last)) !== FLAT_PINNED.standIns[figs - 1]) {
         fail("illustration " + figs + ": the ASCII approximation is not the pinned one");
       }
+      drop(asciiAt, last);
       if (!cur.paras.length) fail("illustration " + figs + " has no paragraph before it");
       if (figs > FLAT_FIGS) continue;                                                  // counted, reported below
       cur.paras[cur.paras.length - 1] += "\n" + figure("fl-" + String(figs).padStart(2, "0") + ".png", "Illustration " + figs);
@@ -396,12 +417,14 @@ function parseFlatland(text) {
     }
     if (/^ +THE END of FLATLAND$/.test(l)) {
       if (cur.n !== 22) fail("the end in section " + cur.n);
+      const endLine = i;
       i++;
       const endStart = i;
       box();
       DEBUG("end", sha(lines.slice(endStart, i)));
       if (sha(lines.slice(endStart, i)) !== FLAT_PINNED.end) fail("unexpected end box");
       endSeen = true;
+      drop(endLine, i);
       skipBlank();
       if (i < lines.length) fail("text after the end: " + lines[i].slice(0, 60));
       cur.paras[cur.paras.length - 1] += "\n" + figure("fl-end.png", "");
@@ -422,6 +445,21 @@ function parseFlatland(text) {
   chapters.forEach((c, k) => {
     if (c.paras.length !== FLAT_PINNED.paras[k]) fail((k ? "section " + k : "the preface") + ": expected " + FLAT_PINNED.paras[k] + " paragraphs, got " + c.paras.length);
   });
+
+  // Conservation: the words of the pages, in order, are exactly the words of the text between the
+  // markers, less the dropped layouts. Whatever a check above missed, no word is lost or added.
+  const fromSource = lines.flatMap((l, k) => dropped.has(k) ? [] : words(l));
+  const onPages = chapters.flatMap(c => words([c.head, ...c.paras].join("\n")
+    .replace(/<[^>]*>/g, " ").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&")));
+  const at = fromSource.findIndex((w, k) => w !== onPages[k]);
+  if (at >= 0 || fromSource.length !== onPages.length) {
+    const k = at >= 0 ? at : Math.min(fromSource.length, onPages.length);
+    fail("the pages do not carry the text word for word, at word " + k + ": source \"" + fromSource.slice(k, k + 8).join(" ") +
+      "\", pages \"" + onPages.slice(k, k + 8).join(" ") + "\"");
+  }
+  // And those words are the pinned ones: any edit to the text fails here, if nothing earlier.
+  DEBUG("words", sha(fromSource) + ":" + fromSource.length);
+  if (sha(fromSource) + ":" + fromSource.length !== FLAT_PINNED.words) fail("the text is not the pinned one (" + fromSource.length + " words)");
   return chapters;
 }
 
@@ -512,14 +550,16 @@ for (const bk of books) {
 
 // A book with its own figures (Flatland) never floats one away from its marker: the figure
 // follows its paragraph, at the latest at the top of the next page.
+// Every value goes in through a callback: a string replacement would expand "$&", "$'" and the
+// like in the text.
 const fill = (o) => tpl
-  .replace("%%LANG%%", o.lang ? ' lang="' + o.lang + '"' : "")
-  .replace("%%DOCTITLE%%", o.doctitle).replace("%%ID%%", o.id).replace(/%%KEY%%/g, o.key)
-  .replace("%%ART_BACKTRACK%%", o.anchorOrLater || o.figs ? 1 : 4)
-  .replace("%%ART_FORWARD%%", o.figs ? 0 : 4)
-  .replace("%%TOC%%", o.toc)
-  .replace("%%PREV%%", o.prev).replace("%%NEXT%%", o.next)
-  .replace("%%ISCH%%", o.isCh ? "true" : "false").replace("%%BODY%%", o.body);
+  .replace("%%LANG%%", () => o.lang ? ' lang="' + o.lang + '"' : "")
+  .replace("%%DOCTITLE%%", () => o.doctitle).replace("%%ID%%", () => o.id).replace(/%%KEY%%/g, () => o.key)
+  .replace("%%ART_BACKTRACK%%", () => o.anchorOrLater || o.figs ? 1 : 4)
+  .replace("%%ART_FORWARD%%", () => o.figs ? 0 : 4)
+  .replace("%%TOC%%", () => o.toc)
+  .replace("%%PREV%%", () => o.prev).replace("%%NEXT%%", () => o.next)
+  .replace("%%ISCH%%", () => o.isCh ? "true" : "false").replace("%%BODY%%", () => o.body);
 
 fs.mkdirSync(path.join(out, "book"), { recursive: true });
 for (const bk of books) {

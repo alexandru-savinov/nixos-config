@@ -246,7 +246,8 @@ test("Flatland: a surprise in the text fails the build", t => {
     [text => text.replace(/(\[Illustration 4\]\n\n)\[ASCII approximation follows\]\n/, "$1"), /flatland: illustration 4 is not followed by its ASCII approximation/],
     [text => text.replace("but a straight line.\n", "but a straight line.\n\n    an indented surprise\n"), /flatland: unexpected indented line in section 1/],
     [text => text.replace("PART II:  OTHER WORLDS\n\n\"O brave", "PART III:  OTHER WORLDS\n\n\"O brave"), /flatland: unexpected/],
-    [text => text.replace("  20.  How the Sphere encouraged me in a Vision", "  20.  How the Sphere encouraged me"), /flatland: contents entry 20 does not match/],
+    [text => text.replace("  20.  How the Sphere encouraged me in a Vision", "  20.  How the Sphere encouraged me"), /flatland: unexpected contents/],
+    [text => text.replace("Section 20.  How the Sphere encouraged me in a Vision", "Section 20.  How the Sphere encouraged me in a Dream"), /flatland: contents entry 20 does not match/],
     [text => text.replace("Preface to the Second and Revised Edition, 1884.", "Preface."), /flatland: no preface/],
     [text => text.replace(/^(By the Editor\n)[\s\S]*?(?=^CONTENTS:)/m, "$1\n"), /flatland: the preface: expected 9 paragraphs, got 0/],
     [text => text.replace(/^( {2}\(1\) {5}_{10}.*)$/m, "$1\n   a line of prose hidden in the drawing"), /flatland: illustration 1: the ASCII approximation is not the pinned one/],
@@ -260,6 +261,15 @@ test("Flatland: a surprise in the text fails the build", t => {
     [text => text.replace("Melted into air into thin air |", "Melted into air, into thin air|"), /flatland: unexpected end box/],
     [text => text.replace("FLATLAND                                       SPACELAND", "FLATLAND                                       SPACELAND!"), /flatland: unexpected/],
     [text => text.replace(/\n\nOnce more we ascended into space\./, "\n\nA paragraph more.\n\nOnce more we ascended into space."), /flatland: section 19: expected \d+ paragraphs, got \d+/],
+    // Codex r2 mutations on #748.
+    [text => text.replace(/^ +(?:Of that most rare and excellent Gift of MODESTY|Among the Superior Races)\n/gm, ""), /flatland: unexpected dedication/],
+    [text => text.replace("PART I:  THIS WORLD", "PART I:  THIS WORLD\nPART X:  This prose is silently dropped."), /flatland: unexpected contents/],
+    [text => text.replace("The Inhabitants of SPACE IN GENERAL", "[unexpected] The Inhabitants of SPACE IN GENERAL"), /flatland: unexpected dedication/],
+    [text => text.replace("but a straight line.", "but a straight line.\n\tunexpected indentation"), /flatland: unexpected character in line \d+/],
+    [text => text.replace("but a straight line.", "Section 23.  EXTRA SECTION\nbut a straight line."), /flatland: unexpected heading inside a paragraph in section 1: Section 23\./],
+    // Text the structural checks let through still has to be the pinned text, word for word.
+    [text => text.replace("but a straight line.", "but a straight and narrow line."), /flatland: the text is not the pinned one/],
+    [text => text.replace("Hearing these words the King", "Hearing these the King"), /flatland: the text is not the pinned one/],
   ]) {
     // Every edit must change the text, or the case tests nothing.
     let changed = false;
@@ -271,14 +281,39 @@ test("Flatland: a surprise in the text fails the build", t => {
 });
 
 test("Flatland: a part title is escaped in the heading and the contents", t => {
-  const { out, result } = fixture(t, null, null, text => text.replace(/^(PART II: {2})OTHER WORLDS$/gm, "$1OTHER <B>WORLDS</B> & MORE"));
+  const { out, result } = fixture(t, null, null, text => text.replace("PART II:  OTHER WORLDS\n\n\"O brave", "PART II:  OTHER <> & WORLDS\n\n\"O brave"));
   assert.equal(result.status, 0, result.stderr);
   const f13 = fs.readFileSync(path.join(out, "book", "f-13.html"), "utf8");
   const toc = fs.readFileSync(path.join(out, "book", "f-index.html"), "utf8");
   for (const html of [f13, toc]) {
-    assert.match(html, /Part II: Other &lt;B&gt;Worlds&lt;\/B&gt; &amp; More/);
-    assert.doesNotMatch(html, /<B>/i);
+    assert.match(html, /Part II: Other &lt;&gt; &amp; Worlds/);
+    assert.doesNotMatch(html, /Other <>/);
   }
+});
+
+test("page text with $' and $& is written as is", t => {
+  const { out, result } = fixture(t, null, null, text => text.replace("but a straight line.", () => "but a straight $' line $&."));
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(fs.readFileSync(path.join(out, "book", "f-1.html"), "utf8"), /but a straight \$' line \$&amp;\.<\/p>\n<div class="artmk">/);
+});
+
+test("Flatland: the emitted pages carry every word of the text between the markers", t => {
+  // The build checks this itself; here it must also hold for what was written to disk.
+  const { out, result } = fixture(t);
+  assert.equal(result.status, 0, result.stderr);
+  const words = h => (h.replace(/<[^>]*>/g, " ").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&")
+    .toLowerCase().match(/[\p{L}\p{N}]+/gu) || []);
+  const body = id => fs.readFileSync(path.join(out, "book", id + ".html"), "utf8").split('<div id="col">\n')[1].split("\n</div></div>\n<script>")[0];
+  const emitted = FLAT_IDS.flatMap(id => words(body(id)));
+  const src = fs.readFileSync(flatland, "utf8").replace(/\r\n/g, "\n");
+  const inner = src.slice(src.search(/^\*\*\* START OF/m), src.search(/^\*\*\* END OF/m)).replace(/^.*\n/, "");
+  const source = inner.toLowerCase().match(/[\p{L}\p{N}]+/gu);       // plain text: no tags to strip
+  assert.ok(emitted.length > 33000, String(emitted.length));
+  // Every emitted word comes from the source in order; what the source has beyond that is only
+  // the contents list, the ASCII stand-ins, the boxes' other lines and the transcriber's notes.
+  let k = 0;
+  for (const w of emitted) { while (k < source.length && source[k] !== w) k++; assert.ok(k++ < source.length, w); }
+  assert.ok(source.length - emitted.length < 1200, String(source.length - emitted.length));
 });
 
 test("Flatland: a figure file that is missing or not a PNG fails the build", t => {
@@ -294,9 +329,12 @@ test("Flatland: a figure file that is missing or not a PNG fails the build", t =
 });
 
 // A shell from PATH (the build's stdenv has one; a sandbox may have no /bin/sh).
-const SH = (process.env.PATH || "").split(":").map(d => path.join(d, "sh")).find(f => fs.existsSync(f)) || "/bin/sh";
-// A complete 1x1 JPEG.
-const JPEG = Buffer.from("/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=", "base64");
+const SH = (process.env.PATH || "").split(":").map(d => path.join(d, "sh")).find(f => {
+  try { fs.accessSync(f, fs.constants.X_OK); return fs.statSync(f).isFile(); } catch (e) { return false; }
+}) || "/bin/sh";
+// A complete 1x1 JPEG (SOI ... EOI).
+const JPEG = Buffer.from("/9j/4AAQSkZJRgABAQAAZABkAAD/4QCARXhpZgAATU0AKgAAAAgABAEaAAUAAAABAAAAPgEbAAUAAAABAAAARgEoAAMAAAABAAIAAIdpAAQAAAABAAAATgAAAAAAAABkAAAAAQAAAGQAAAABAAOgAQADAAAAAQABAACgAgAEAAAAAQAAAAGgAwAEAAAAAQAAAAEAAAAA/+0AOFBob3Rvc2hvcCAzLjAAOEJJTQQEAAAAAAAAOEJJTQQlAAAAAAAQ1B2M2Y8AsgTpgAmY7PhCfv/AABEIAAEAAQMBIgACEQEDEQH/xAAfAAABBQEBAQEBAQAAAAAAAAAAAQIDBAUGBwgJCgv/xAC1EAACAQMDAgQDBQUEBAAAAX0BAgMABBEFEiExQQYTUWEHInEUMoGRoQgjQrHBFVLR8CQzYnKCCQoWFxgZGiUmJygpKjQ1Njc4OTpDREVGR0hJSlNUVVZXWFlaY2RlZmdoaWpzdHV2d3h5eoOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4eLj5OXm5+jp6vHy8/T19vf4+fr/xAAfAQADAQEBAQEBAQEBAAAAAAAAAQIDBAUGBwgJCgv/xAC1EQACAQIEBAMEBwUEBAABAncAAQIDEQQFITEGEkFRB2FxEyIygQgUQpGhscEJIzNS8BVictEKFiQ04SXxFxgZGiYnKCkqNTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqCg4SFhoeIiYqSk5SVlpeYmZqio6Slpqeoqaqys7S1tre4ubrCw8TFxsfIycrS09TV1tfY2dri4+Tl5ufo6ery8/T19vf4+fr/2wBDABsbGxsbGy8bGy9CLy8vQllCQkJCWXBZWVlZWXCIcHBwcHBwiIiIiIiIiIijo6Ojo6O+vr6+vtXV1dXV1dXV1dX/2wBDASEjIzYyNl0yMl3fl3yX39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39//3QAEAAH/2gAMAwEAAhEDEQA/AOhooooA/9k=", "base64");
+assert.ok(JPEG.subarray(0, 2).equals(Buffer.from([0xff, 0xd8])) && JPEG.subarray(-2).equals(Buffer.from([0xff, 0xd9])));
 
 // Start server.js the way systemd does: a listening socket on fd 3, LISTEN_PID = its own pid.
 async function serve(t, out, imgDir) {
