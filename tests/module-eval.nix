@@ -468,6 +468,7 @@ let
                 encryptionKeyFile = "/run/secrets/n8n-encryption-key";
                 tailscaleServe.enable = false;
                 communityPackages = [ "n8n-nodes-example" ];
+                adminPasswordFile = "/run/secrets/n8n-admin-password";
               };
             }
           ];
@@ -481,6 +482,7 @@ let
         diag = lib.findFirst (p: (p.name or "") == "n8n-diagnose-workflow") null cfg.environment.systemPackages;
         diagText = if diag == null then "" else diag.text or "";
         # Every line that opens the database: sqlite3 on "$DB_PATH".
+        sqlitePre = builtins.filter (l: lib.hasInfix "sqlite3" l && !(lib.hasPrefix "#" (lib.trim l))) (lib.splitString "\n" pre);
         sqliteCalls = builtins.filter (l: lib.hasInfix "sqlite3" l && lib.hasInfix "\"$DB_PATH\"" l && !(lib.hasPrefix "#" (lib.trim l)))
           (lib.splitString "\n" diagText);
         checks = {
@@ -490,18 +492,31 @@ let
           tmpfilesConfig = builtins.elem "z /var/lib/n8n/.n8n/config 0600 n8n n8n -" rules;
           # The setup runs as root under the same umask: every directory it makes is
           # created owned by n8n, parent before child, never by a bare mkdir -p.
-          handoffParentFirst = lib.hasInfix "install -d -o n8n -g n8n -m 0700 /var/lib/n8n/.n8n /var/lib/n8n/.n8n/nodes" pre;
-          dataDirsHandoff = lib.hasInfix ''install -d -o n8n -g n8n -m 0700 "$dir"'' pre;
+          # The root setup never creates, chowns or writes inside the state directory as
+          # root: directories are made by n8n itself (runuser), after refusing a symlink,
+          # and the admin-password update runs as n8n too.
+          handoffParentFirst = lib.hasInfix "runuser -u n8n -- install -d -m 0700 /var/lib/n8n/.n8n /var/lib/n8n/.n8n/nodes" pre;
+          dataDirsHandoff = lib.hasInfix ''runuser -u n8n -- install -d -m 0700 "$dir"'' pre;
+          refusesSymlinks = lib.hasInfix ''[[ -L "$p" ]]'' pre;
+          noRootChownInstall = !(lib.hasInfix "install -d -o" pre);
           preRead = lib.hasInfix "ENV_FILE" pre;
           inherit preWired;
           noMkdir = !(lib.hasInfix "mkdir" pre);
-          # The diagnostic is installed, refuses any user but n8n with the exact
-          # command, reads its workflow on stdin, and opens the database read-only.
+          adminSqliteAsN8n = sqlitePre != [ ] && builtins.all (l: lib.hasInfix "runuser -u n8n --" l) sqlitePre;
+          tmpfilesNodes = builtins.elem "z /var/lib/n8n/.n8n/nodes 0700 n8n n8n -" rules;
+          tmpfilesData = builtins.all (d: builtins.elem "z /var/lib/n8n/${d} 0700 n8n n8n -" rules) [ "anki-decks" "jobs" "cache" ];
+          # The diagnostic: installed, n8n-only with the exact command, stdin source,
+          # reads the database only with sqlite3 -readonly (no n8n CLI, which migrates),
+          # makes no network request, compares settings too, and sanitizes what it prints.
           diagInstalled = diag != null;
           diagUserGuard = lib.hasInfix ''if [[ "$(id -un)" != n8n ]]'' diagText
             && lib.hasInfix "sudo -u n8n n8n-diagnose-workflow" diagText;
           diagStdin = lib.hasInfix "SOURCE_FILE=" diagText && !(lib.hasInfix "REPO_ROOT" diagText);
           diagReadonly = sqliteCalls != [ ] && builtins.all (l: lib.hasInfix "sqlite3 -readonly " l) sqliteCalls;
+          diagNoNetwork = !(lib.hasInfix "curl" diagText) && !(lib.hasInfix "wget" diagText);
+          diagNoN8nCli = !(lib.hasInfix "export:workflow" diagText) && !(lib.hasInfix "N8N_BIN" diagText);
+          diagComparesSettings = lib.hasInfix ".settings" diagText;
+          diagSanitizes = lib.hasInfix "clean()" diagText && !(lib.hasInfix "echo -e" diagText);
         };
         failed = builtins.attrNames (lib.filterAttrs (_: v: !v) checks);
       in
