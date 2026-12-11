@@ -1204,7 +1204,9 @@ def cmd_bans(a) -> int:
     # --limit 0: cscli returns only the newest 100 alerts by default
     # (clidecision/decisions.go, crowdsec 1.7.2); a home decision past the
     # first hundred would otherwise read clean.
-    out, err = _engine([a.cscli, "decisions", "list", "-o", "json", "--limit", "0"], "cscli")
+    # -c pins the client configuration to a root-controlled file: without it
+    # cscli reads /etc/crowdsec, which the crowdsec account can write.
+    out, err = _engine([a.cscli, "-c", a.cscli_config, "decisions", "list", "-o", "json", "--limit", "0"], "cscli")
     if err:
         errors.append(err)
     else:
@@ -1269,6 +1271,7 @@ def main(argv: list[str]) -> int:
     au.add_argument("--etc-sudoers", default="/etc/sudoers")
     bn = sub.add_parser("bans")
     bn.add_argument("--cscli", required=True)
+    bn.add_argument("--cscli-config", required=True)
     bn.add_argument("--fail2ban-client", required=True)
     bn.add_argument("--cidrs", required=True)
     bn.add_argument("--state-dir", default=os.environ.get("STATE_DIRECTORY"))

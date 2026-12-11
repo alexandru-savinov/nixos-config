@@ -126,14 +126,61 @@ done
 
 # Controls: a plain second argument passes the checks and reaches the
 # build with exactly the expected flake reference as one argument.
-run deploy.sh sancta-choir .
-if logged nixos-rebuild build --flake '.#sancta-choir' --max-jobs 1 --cores 1; then
-    ok "deploy.sh builds .#sancta-choir from a plain flake path"
+run deploy.sh test-host .
+if logged nixos-rebuild build --flake '.#test-host' --max-jobs 1 --cores 1; then
+    ok "deploy.sh builds .#test-host from a plain flake path"
 else
-    bad "deploy.sh builds .#sancta-choir from a plain flake path (rc=$RC)"
+    bad "deploy.sh builds .#test-host from a plain flake path (rc=$RC)"
 fi
-run install.sh sancta-choir feature/x-1.2
-if logged sudo nixos-rebuild build --flake 'github:alexandru-savinov/nixos-config/feature/x-1.2#sancta-choir' --max-jobs 1 --cores 1; then
+# Without /run/current-system/switch-inhibitors (absent in the build sandbox
+# and before NixOS 26.11), deploy.sh refuses sancta-choir before any build.
+# The sancta-choir switch guard's LOGIC. The harness cannot create
+# /run/current-system, so the guard block is cut from each script by its
+# markers, pointed at a fixture directory, and run for the three cases under
+# env -i. This does not cover the scripts' real startup path: bash reads
+# BASH_ENV and imported functions before the guard runs, so a caller who
+# controls the environment can alter it (accepted residual,
+# docs/sancta-choir-2611-boot-transition.md).
+guard_msg='sancta-choir: the running generation has no switch-inhibitors; use a planned boot transition, not a switch (docs/sancta-choir-2611-boot-transition.md)'
+for script in deploy.sh install.sh bootstrap.sh; do
+    block=$(sed -n '/^# begin choir-switch-guard$/,/^# end choir-switch-guard$/p' "$root/scripts/$script")
+    if [ "$(printf '%s\n' "$block" | grep -c 'current-system')" -lt 2 ]; then
+        bad "$script has the choir switch guard block"
+        continue
+    fi
+    for case in old-nixos new-nixos fresh-host; do
+        cs=$work/cs-$case
+        mkdir -p "$cs/run"
+        case $case in
+            old-nixos) mkdir -p "$cs/run/current-system" ;;
+            new-nixos) mkdir -p "$cs/run/current-system" && : >"$cs/run/current-system/switch-inhibitors" ;;
+            fresh-host) ;;
+        esac
+        out=$(env -i "${child_bash[@]}" -c "HOSTNAME=sancta-choir
+${block//\/run\/current-system/$cs/run/current-system}
+echo passed" </dev/null 2>&1)
+        rc=$?
+        case $case in
+            old-nixos) want_rc=1 want=$guard_msg ;;
+            *) want_rc=0 want=passed ;;
+        esac
+        if [ "$rc" -eq "$want_rc" ] && printf '%s\n' "$out" | grep -qxF -- "$want"; then
+            ok "$script choir switch guard: $case"
+        else
+            bad "$script choir switch guard: $case (rc=$rc)"
+        fi
+    done
+done
+# On this host /run/current-system is absent (a fresh host), so the scripts
+# themselves pass the guard for sancta-choir.
+run deploy.sh sancta-choir .
+if [ -e /run/current-system ] || logged nixos-rebuild build --flake '.#sancta-choir' --max-jobs 1 --cores 1; then
+    ok "deploy.sh passes the guard for sancta-choir on a fresh host"
+else
+    bad "deploy.sh passes the guard for sancta-choir on a fresh host (rc=$RC)"
+fi
+run install.sh test-host feature/x-1.2
+if logged sudo nixos-rebuild build --flake 'github:alexandru-savinov/nixos-config/feature/x-1.2#test-host' --max-jobs 1 --cores 1; then
     ok "install.sh builds the GitHub ref for a plain branch"
 else
     bad "install.sh builds the GitHub ref for a plain branch (rc=$RC)"
@@ -141,8 +188,8 @@ fi
 # bootstrap.sh stops at its root check (the harness is never root). The
 # retry hint names only the validated host and branch: a trailing argument
 # never reaches it, even when echo would interpret backslashes.
-run BASHOPTS=xpg_echo bootstrap.sh sancta-choir main '\;id'
-if [ "$RC" -eq 1 ] && printf '%s\n' "$OUT" | grep -qxF -- '  re-run as root with: sancta-choir main' \
+run BASHOPTS=xpg_echo bootstrap.sh test-host main '\;id'
+if [ "$RC" -eq 1 ] && printf '%s\n' "$OUT" | grep -qxF -- '  re-run as root with: test-host main' \
     && ! printf '%s\n' "$OUT" | grep -qF -- ';id' && ! called; then
     ok "bootstrap.sh retry hint names only the validated host and branch"
 else

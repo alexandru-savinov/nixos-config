@@ -841,6 +841,26 @@ let
       then true
       else builtins.throw "FAIL: sancta-choir has a crowdsec-firewall-bouncer unit (or crowdsec is off); bans wait for a council-gated step";
 
+    sancta-choir-firewall-ports =
+      let
+        firewall = self.nixosConfigurations.sancta-choir.config.networking.firewall;
+        actual = {
+          inherit (firewall) allowedTCPPorts allowedTCPPortRanges allowedUDPPorts allowedUDPPortRanges interfaces;
+        };
+        # origin/main (ed7bed8): OpenSSH and CrowdSec opt out. Tailscale
+        # opens UDP 41641, and no module adds per-interface port rules.
+        expected = {
+          allowedTCPPorts = [ ];
+          allowedTCPPortRanges = [ ];
+          allowedUDPPorts = [ 41641 ];
+          allowedUDPPortRanges = [ ];
+          interfaces = { };
+        };
+      in
+      if actual == expected
+      then true
+      else builtins.throw "FAIL: sancta-choir firewall ports: expected ${builtins.toJSON expected}, got ${builtins.toJSON actual}";
+
     # Disk-pressure policy on sancta-choir: generation-count GC (not nix.gc),
     # min/max-free, weekly optimise, journald caps, auditd margin.
     choir-disk-policy =
@@ -863,8 +883,8 @@ let
           minFree = cfg.nix.settings.min-free == gib 5;
           maxFree = cfg.nix.settings.max-free == gib 15;
           optimiseOn = cfg.nix.optimise.automatic == true;
-          journaldMax = nixpkgs.lib.hasInfix "SystemMaxUse=2G" cfg.services.journald.extraConfig;
-          journaldFree = nixpkgs.lib.hasInfix "SystemKeepFree=4G" cfg.services.journald.extraConfig;
+          journaldMax = cfg.services.journald.settings.Journal.SystemMaxUse == "2G";
+          journaldFree = cfg.services.journald.settings.Journal.SystemKeepFree == "4G";
           auditSpaceLeft = cfg.security.auditd.settings.space_left == 4096;
           auditSpaceLeftAction = cfg.security.auditd.settings.space_left_action == "syslog";
           auditAdminSuspend = cfg.security.auditd.settings.admin_space_left_action == "suspend";
@@ -1508,8 +1528,9 @@ let
         bSvc = choir.systemd.services.soc-alarm-bans;
         argv = svc: svc.serviceConfig.ExecStart;
         chattr = builtins.unsafeDiscardStringContext "${self.nixosConfigurations.sancta-choir.pkgs.e2fsprogs}/bin/chattr";
+        cscli = builtins.unsafeDiscardStringContext (lib.getExe' choir.services.crowdsec.package "cscli");
         envOf = svc: svc.serviceConfig.Environment or [ ];
-        whitelist = (builtins.head choir.services.crowdsec.localConfig.parsers.s02Enrich).whitelist.cidr;
+        whitelist = (builtins.head choir.services.crowdsec.settings.parsers.s02Enrich).whitelist.cidr;
         ignoreIP = choir.services.fail2ban.ignoreIP;
         shape = c: path: c.verifica == "age" && c.tinta == path && c.nivel == "incident"
           && c.picat_dupa == 2 && c.prag == "20m";
@@ -1630,8 +1651,9 @@ let
           bansSandbox = bSvc.serviceConfig.IPAddressDeny == "any"
             && bSvc.serviceConfig.IPAddressAllow == "localhost"
             && bSvc.serviceConfig.CapabilityBoundingSet == [ "CAP_DAC_READ_SEARCH" ]
-            && bSvc.serviceConfig.ProtectSystem == "strict"
-            && builtins.elem "USER=${choir.services.crowdsec.user}" (envOf bSvc);
+            && bSvc.serviceConfig.ProtectSystem == "strict";
+          bansCscli = lib.hasInfix "--cscli ${cscli} " (argv bSvc)
+            && builtins.match ".*--cscli-config /nix/store/[a-z0-9]{32}-soc-alarm-cscli-config/config\\.yaml .*" (argv bSvc) != null;
 
           # Zero other notifications: vigil is the only voice.
           noOnFailure = (aSvc.onFailure or [ ]) == [ ] && (bSvc.onFailure or [ ]) == [ ]
@@ -2705,6 +2727,29 @@ let
       else
         builtins.throw "FAIL: sancta-soul-open and sancta-soul-mount must set restartIfChanged = false and stopIfChanged = false";
 
+    # CrowdSec on choir keeps the 25.11 unit restrictions and fails visibly
+    # when hub setup fails (26.11 split setup into its own unit).
+    crowdsec-choir-hardening =
+      let
+        services = self.nixosConfigurations.sancta-choir.config.systemd.services;
+        svc = services.crowdsec;
+        setup = services.crowdsec-setup;
+        lib = nixpkgs.lib;
+        hardened = s: (s.serviceConfig.PrivateUsers or false) == true
+          && (s.serviceConfig.ProtectKernelLogs or false) == true
+          && (s.serviceConfig.DynamicUser or false) == true;
+        # No command runs outside the sandbox: no "+" (or "!") prefixed Exec*.
+        privileged = s: lib.any
+          (v: lib.any (c: lib.hasPrefix "+" (toString c) || lib.hasPrefix "!" (toString c)) (lib.toList v))
+          (lib.attrValues (lib.filterAttrs (k: _: lib.hasPrefix "Exec" k) s.serviceConfig));
+      in
+      if hardened svc && hardened setup
+        && !(privileged setup)
+        && builtins.elem "crowdsec-setup.service" (svc.requires or [ ])
+        && builtins.elem "crowdsec-setup.service" (svc.after or [ ])
+      then true
+      else builtins.throw "FAIL: crowdsec and crowdsec-setup on sancta-choir must keep PrivateUsers, ProtectKernelLogs and DynamicUser, setup must run no privileged command, and the daemon must Require crowdsec-setup";
+
     studio-n8n-choir =
       let
         lib = nixpkgs.lib;
@@ -2796,6 +2841,48 @@ let
           unitEnvFileRejected = fires
             (extend (on ++ [{ systemd.services.n8n.serviceConfig.EnvironmentFile = lib.mkForce [ "-/run/n8n/env" "/run/agenix/openrouter-api-key" ]; }]))
             modelWall;
+          # systemd credentials fail closed: only exactly [ ] or null is
+          # absent. A list, a string, "" and [ "" ] are all refused.
+          loadCredentialRejected =
+            let cfg = extend (on ++ [{ systemd.services.n8n.serviceConfig.LoadCredential = [ "openrouter:/run/agenix/openrouter-api-key" ]; }]);
+            in fires cfg modelWall && toplevelFails cfg;
+          loadCredentialStringRejected = fires
+            (extend (on ++ [{ systemd.services.n8n.serviceConfig.LoadCredential = lib.mkForce "x:/path"; }]))
+            modelWall;
+          loadCredentialEmptyStringRejected = fires
+            (extend (on ++ [{ systemd.services.n8n.serviceConfig.LoadCredential = lib.mkForce ""; }]))
+            modelWall;
+          loadCredentialEmptyEntryRejected = fires
+            (extend (on ++ [{ systemd.services.n8n.serviceConfig.LoadCredential = lib.mkForce [ "" ]; }]))
+            modelWall;
+          loadCredentialEncryptedRejected = fires
+            (extend (on ++ [{ systemd.services.n8n.serviceConfig.LoadCredentialEncrypted = [ "openrouter:/run/agenix/openrouter-api-key.cred" ]; }]))
+            modelWall;
+          setCredentialRejected = fires
+            (extend (on ++ [{ systemd.services.n8n.serviceConfig.SetCredential = [ "openrouter:placeholder" ]; }]))
+            modelWall;
+          # The message names the directive and the shape of its value, never
+          # the content: no secret and no credential ID reaches a log.
+          credentialValueNotPrinted =
+            let
+              firingMessage = cfg: lib.concatMapStrings (a: a.message)
+                (lib.filter (a: !a.assertion && lib.hasPrefix modelWall a.message) cfg.assertions);
+              listMsg = firingMessage (extend (on ++ [{ systemd.services.n8n.serviceConfig.SetCredential = [ "probeid:probevalue" ]; }]));
+              stringMsg = firingMessage (extend (on ++ [{ systemd.services.n8n.serviceConfig.LoadCredential = lib.mkForce "probeid:/run/probepath"; }]));
+            in
+            listMsg != "" && stringMsg != ""
+            && lib.all (m: !(lib.hasInfix "probeid" m) && !(lib.hasInfix "probevalue" m) && !(lib.hasInfix "probepath" m)) [ listMsg stringMsg ]
+            && lib.hasInfix ''"SetCredential":"list(1)"'' listMsg
+            && lib.hasInfix ''"LoadCredential":"string"'' stringMsg;
+          importCredentialRejected = fires
+            (extend (on ++ [{ systemd.services.n8n.serviceConfig.ImportCredential = [ "openrouter" ]; }]))
+            modelWall;
+          # The stock choir config (gate on, no overrides) evaluates clean,
+          # including the empty LoadCredential the 26.11 n8n module declares.
+          stockConfigClean =
+            builtins.seq onCfg.system.build.toplevel.drvPath true
+            && holds onCfg modelWall
+            && (onCfg.systemd.services.n8n.serviceConfig.LoadCredential or [ ]) == [ ];
           modelKeyRejectedWhileOff = fires
             (extend [{ services.n8n-tailscale.openrouterApiKeyFile = "/run/agenix/openrouter-api-key"; }])
             modelWall;
@@ -3627,7 +3714,11 @@ let
         disabledWithKey = extend false key addresses { };
         # Choir's rendered extraConfig on origin/main at bbcf96a3c, with only the
         # SFTP server's package path normalized so OpenSSH upgrades can change it.
-        inactiveSshHash = "d1868f36392f90c630025cb09c665f7e4428ab675610045f663069a85320e41a";
+        # NixOS 26.11 (OpenSSH 10.6p2): the rendered config drops "Banner none"
+        # (now the default). Host keys stay pinned to rsa and ed25519
+        # (networking.nix), so no new HostKey line. No other line changed
+        # against 25.11 (hash d1868f36...).
+        inactiveSshHash = "ba927647c56f3bd71a67c10b855c8926ce8aba081d526e9610a15071665fe5f1";
         sameInactiveSsh = c:
           let
             ssh = c.services.openssh;

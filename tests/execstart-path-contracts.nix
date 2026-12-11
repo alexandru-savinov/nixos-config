@@ -403,6 +403,16 @@
   #     ExecReload's `kill "-HUP" $MAINPID` has no off-store token at all
   #     (`$MAINPID` is a systemd-substituted PID, not a path). Same
   #     newly-visible-after-the-tokenizer-fix history as bluetooth above.
+  # Added for NixOS 26.11 (I-32, sancta-choir; verified by evaluating each
+  # unit's Exec* lines at nixpkgs dd3cfcaf) to vendorOperands below, which
+  # allows only these exact operands. In every one the program is a full
+  # /nix/store path; the only off-store tokens are file arguments:
+  #   getty@ / serial-getty@ / container-getty@ / console-getty — nixpkgs'
+  #     getty module; `agetty --issue-file
+  #     /etc/issue:/etc/issue.d:/run/issue:/run/issue.d`, a list of ISSUE
+  #     FILE paths agetty reads, not commands looked up on $PATH.
+  #   logrotate / logrotate-checkconf — nixpkgs' logrotate module; the only
+  #     off-store token is `/etc/logrotate.conf`, a CONFIG FILE argument.
   # Excluding these BY NAME, each with its own reason above, is the honest
   # choice — excluding by a shared pattern (e.g. "not sancta-*") would also
   # silently hide a real future sancta-owned unit that happened to match.
@@ -416,6 +426,23 @@
     "bluetooth"
     "home-assistant"
   ];
+
+  # Narrower than vendorExceptions, keyed by host and scope: a unit is
+  # excluded only while every in-scope Exec* line uses the listed directive,
+  # runs the listed package's program from /nix/store (matched by store
+  # name), and has off-store tokens only at the listed token positions with
+  # exactly the listed values. Anything else (another executable, another
+  # position, directive or path) puts the unit back in scope as UNDECLARED.
+  vendorOperands = {
+    sancta-choir.system = {
+      "getty@" = { directive = "ExecStart"; pname = "util-linux"; operands = { "4" = "/etc/issue:/etc/issue.d:/run/issue:/run/issue.d"; }; };
+      "serial-getty@" = { directive = "ExecStart"; pname = "util-linux"; operands = { "4" = "/etc/issue:/etc/issue.d:/run/issue:/run/issue.d"; }; };
+      "container-getty@" = { directive = "ExecStart"; pname = "util-linux"; operands = { "4" = "/etc/issue:/etc/issue.d:/run/issue:/run/issue.d"; }; };
+      "console-getty" = { directive = "ExecStart"; pname = "util-linux"; operands = { "4" = "/etc/issue:/etc/issue.d:/run/issue:/run/issue.d"; }; };
+      "logrotate" = { directive = "ExecStart"; pname = "logrotate"; operands = { "1" = "/etc/logrotate.conf"; }; };
+      "logrotate-checkconf" = { directive = "ExecStart"; pname = "logrotate"; operands = { "2" = "/etc/logrotate.conf"; }; };
+    };
+  };
 
   # Maintainer-curated map: nixpkgs package `pname` (verified empirically —
   # `nix eval .#nixosConfigurations.sancta-choir.pkgs --apply '...v.pname...'`

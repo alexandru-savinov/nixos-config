@@ -1016,6 +1016,7 @@ class Runners(unittest.TestCase):
             os.utime(p, (12345, 12345))
         status = f2b("203.0.113.9").replace("\t", " ")
         rc = sva.main(["bans", "--cscli", fake(self.d, "cscli", "echo null\n"),
+                       "--cscli-config", "/pinned/cscli/config.yaml",
                        "--fail2ban-client", fake(self.d, "f2b", f"cat <<'E'\n{status}E\n"),
                        "--cidrs", ",".join(NEVER_BAN), "--state-dir", self.sd,
                        "--stamp", self.stamp, "--health-stamp", self.health])
@@ -2070,8 +2071,10 @@ echo 'output=- 1762790400.042:42 0x514' > "$cp"
         self.assertIn("ALARM audit", out)
 
     def bans(self, cscli_body, f2b_body):
-        guard = 'case " $* " in *" --limit 0 "*) ;; *) echo "default limit 100" >&2; exit 3;; esac\n'
+        guard = ('case " $* " in *" --limit 0 "*) ;; *) echo "default limit 100" >&2; exit 3;; esac\n'
+                 '[ "$1 $2" = "-c /pinned/cscli/config.yaml" ] || { echo "unpinned config" >&2; exit 4; }\n')
         rc = sva.main(["bans", "--cscli", fake(self.d, "cscli", guard + cscli_body),
+                       "--cscli-config", "/pinned/cscli/config.yaml",
                        "--fail2ban-client", fake(self.d, "f2b", f2b_body),
                        "--cidrs", ",".join(NEVER_BAN),
                        "--state-dir", self.sd, "--stamp", self.stamp, "--health-stamp", self.health])

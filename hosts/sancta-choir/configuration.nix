@@ -54,10 +54,10 @@
   };
 
   # Cap the journal so it cannot eat the disk.
-  services.journald.extraConfig = ''
-    SystemMaxUse=2G
-    SystemKeepFree=4G
-  '';
+  services.journald.settings.Journal = {
+    SystemMaxUse = "2G";
+    SystemKeepFree = "4G";
+  };
 
   imports = [
     ./hardware-configuration.nix
