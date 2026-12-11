@@ -45,6 +45,15 @@ let
                 ENV_FILE="/run/n8n/env"
                 : > "$ENV_FILE"
 
+                # Every path this setup touches in n8n's state directory must be a real
+                # directory (or absent): a symlink or anything else stops the start.
+                for p in /var/lib/n8n/.n8n /var/lib/n8n/.n8n/nodes /var/lib/n8n/anki-decks /var/lib/n8n/jobs /var/lib/n8n/cache; do
+                  if [[ -L "$p" ]] || { [[ -e "$p" ]] && [[ ! -d "$p" ]]; }; then
+                    echo "ERROR: $p is not a directory; refusing to start" >&2
+                    exit 1
+                  fi
+                done
+
                 # Port configuration
                 echo "N8N_PORT=${toString cfg.port}" >> "$ENV_FILE"
 
@@ -86,20 +95,20 @@ let
                   DB_PATH="/var/lib/n8n/.n8n/database.sqlite"
                   if [[ -f "$DB_PATH" ]]; then
                     # Check if admin user exists
-                    ADMIN_EXISTS=$(${pkgs.sqlite}/bin/sqlite3 "$DB_PATH" \
+                    ADMIN_EXISTS=$(${pkgs.util-linux}/bin/runuser -u n8n -- ${pkgs.sqlite}/bin/sqlite3 "$DB_PATH" \
                       "SELECT COUNT(*) FROM user WHERE email='admin@localhost.com';")
 
                     if [[ "$ADMIN_EXISTS" -eq 0 ]]; then
                       # Create admin user with generated UUID
                       ADMIN_ID=$(${pkgs.util-linux}/bin/uuidgen)
-                      ${pkgs.sqlite}/bin/sqlite3 "$DB_PATH" "
+                      ${pkgs.util-linux}/bin/runuser -u n8n -- ${pkgs.sqlite}/bin/sqlite3 "$DB_PATH" "
                         INSERT INTO user (id, email, firstName, lastName, password, role, disabled, createdAt, updatedAt)
                         VALUES ('$ADMIN_ID', 'admin@localhost.com', 'Admin', 'User', '$ADMIN_HASH', 'global:owner', 0, datetime('now'), datetime('now'));
                       "
                       echo "Created admin user: admin@localhost.com"
                     else
                       # Update existing admin password
-                      ${pkgs.sqlite}/bin/sqlite3 "$DB_PATH" \
+                      ${pkgs.util-linux}/bin/runuser -u n8n -- ${pkgs.sqlite}/bin/sqlite3 "$DB_PATH" \
                         "UPDATE user SET password='$ADMIN_HASH', updatedAt=datetime('now') WHERE email='admin@localhost.com';"
                       echo "Updated admin user password"
                     fi
@@ -151,26 +160,25 @@ let
                 ${optionalString (cfg.communityPackages != []) ''
                   echo "N8N_COMMUNITY_PACKAGES_ENABLED=true" >> "$ENV_FILE"
 
-                  # Create the nodes directory for community packages, owned by n8n.
-                  # This script runs as root under the unit's UMask 0077: a plain
-                  # create would leave a missing .n8n root-owned 0700, and n8n could
-                  # not start. So each level is created as n8n:n8n 0700, parent first.
-                  install -d -o n8n -g n8n -m 0700 /var/lib/n8n/.n8n /var/lib/n8n/.n8n/nodes
+                  # The nodes directory for community packages is created by n8n itself
+                  # (never by root inside n8n's state directory), parent first.
+                  ${pkgs.util-linux}/bin/runuser -u n8n -- install -d -m 0700 /var/lib/n8n/.n8n /var/lib/n8n/.n8n/nodes
                 ''}
 
-                # Fix npm cache ownership (ExecStartPre runs as root, but n8n needs write access)
-                if [[ -d "/var/lib/n8n/.npm" ]]; then
-                  chown -R n8n:n8n /var/lib/n8n/.npm
+                # Fix npm cache ownership (ExecStartPre runs as root, but n8n needs write access).
+                # A symlink is skipped; -P never follows one inside the tree.
+                if [[ -d "/var/lib/n8n/.npm" && ! -L "/var/lib/n8n/.npm" ]]; then
+                  chown -R -P n8n:n8n /var/lib/n8n/.npm
                 fi
 
                 # Create data directories under StateDirectory for persistence and security
                 # anki-decks: APKG output for image-to-anki workflow
                 # jobs: async workflow status tracking (cleaned by n8n-cleanup-jobs timer)
                 # cache: generated image/audio cache for Anki (cleaned by n8n-cleanup-cache timer)
+                # Made by n8n itself, private (no root write inside the state directory)
                 for dir in /var/lib/n8n/anki-decks /var/lib/n8n/jobs /var/lib/n8n/cache; do
-                  # Owned by n8n and private, made in one step (no root-owned window)
-                  if ! install -d -o n8n -g n8n -m 0700 "$dir"; then
-                    echo "ERROR: Failed to create $dir as n8n:n8n 0700" >&2
+                  if ! ${pkgs.util-linux}/bin/runuser -u n8n -- install -d -m 0700 "$dir"; then
+                    echo "ERROR: Failed to create $dir" >&2
                     exit 1
                   fi
                 done
@@ -183,7 +191,7 @@ let
   # Runs only as the n8n user: sudo -u n8n n8n-diagnose-workflow <name> < n8n-workflows/<name>.json
   diagnoseWorkflowScript = pkgs.writeShellApplication {
     name = "n8n-diagnose-workflow";
-    runtimeInputs = [ pkgs.jq pkgs.sqlite pkgs.coreutils pkgs.curl pkgs.gnugrep pkgs.gnused pkgs.systemd ];
+    runtimeInputs = [ pkgs.jq pkgs.sqlite pkgs.coreutils ];
     text = builtins.readFile "${self}/scripts/diagnose-n8n-workflow.sh";
   };
 
@@ -527,6 +535,10 @@ in
     systemd.tmpfiles.rules = [
       "z /var/lib/n8n/.n8n 0700 n8n n8n -"
       "z /var/lib/n8n/.n8n/config 0600 n8n n8n -"
+      "z /var/lib/n8n/.n8n/nodes 0700 n8n n8n -"
+      "z /var/lib/n8n/anki-decks 0700 n8n n8n -"
+      "z /var/lib/n8n/jobs 0700 n8n n8n -"
+      "z /var/lib/n8n/cache 0700 n8n n8n -"
     ];
 
     # The workflow diagnostic, run as n8n (see scripts/diagnose-n8n-workflow.sh).
