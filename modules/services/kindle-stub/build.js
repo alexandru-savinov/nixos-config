@@ -268,6 +268,12 @@ function parseFlatland(text) {
     return "<p>" + prose(t) + "</p>";
   };
   const noteClosed = where => { if (inNote) fail("unclosed [Note: in " + where); };
+  // A line outside the paragraphs (title page, part headings) has no notes, so no bracket at all.
+  const noBrackets = (l, where) => {
+    const k = l.search(/[[\]]/);
+    if (k >= 0) fail("unexpected bracket in " + where + ": " + l.slice(Math.max(0, k - 30), k + 30));
+    return l;
+  };
   const indented = l => /^ /.test(l);
   const titleCase = s => s.toLowerCase().replace(/\b[a-z]/g, c => c.toUpperCase());
   const PARTS = ["I", "II"];
@@ -297,7 +303,7 @@ function parseFlatland(text) {
   const pre = [];
   expect(/^Flatland: {2}A Romance of Many Dimensions$/, "the title");
   pre.push('<p class="c">Flatland: A Romance of Many Dimensions</p>');
-  pre.push('<p class="c">' + prose(expect(/^Edwin A\. Abbott \(1838-1926\. /, "the author line")) + "</p>");
+  pre.push('<p class="c">' + prose(noBrackets(expect(/^Edwin A\. Abbott \(1838-1926\. /, "the author line"), "the author line")) + "</p>");
   skipBlank();
   const titleStart = i;
   const title = box();
@@ -306,7 +312,7 @@ function parseFlatland(text) {
   drop(titleStart, i - 2); drop(i - 1, i);                // all but its last line, which is kept as text
   // The drawn title page has the first quotation but not the last.
   pre.push(figure("fl-intro.png", ""), '<p class="c"><i>' + esc(title[title.length - 1]) + "</i></p>");
-  pre.push('<p class="c">' + prose(expect(/^With Illustrations by the Author, A SQUARE/, "the illustrations line")) + "</p>");
+  pre.push('<p class="c">' + prose(noBrackets(expect(/^With Illustrations by the Author, A SQUARE/, "the illustrations line"), "the illustrations line")) + "</p>");
   skipBlank();
   const dedication = block();
   DEBUG("dedication", sha(dedication));
@@ -367,6 +373,7 @@ function parseFlatland(text) {
     if ((m = l.match(/^PART ([IVX]+): {2}(\S.*)$/))) {
       if (m[1] !== PARTS[part]) fail("unexpected " + l);
       part++;
+      noBrackets(m[2], "the heading of part " + m[1]);
       partName = "Part " + m[1] + ": " + titleCase(m[2]);
       i++;
       skipBlank();
@@ -567,13 +574,28 @@ const fill = (o) => tpl
   .replace("%%PREV%%", () => o.prev).replace("%%NEXT%%", () => o.next)
   .replace("%%ISCH%%", () => o.isCh ? "true" : "false").replace("%%BODY%%", () => o.body);
 
+// A PNG: the signature, then whole chunks (length, type, data, CRC) from IHDR first to IEND,
+// which ends the file, with at least one IDAT. A truncated or padded file is refused.
+function isPng(b) {
+  if (b.length < 8 || !b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return false;
+  let at = 8, n = 0, idat = false;
+  while (at + 12 <= b.length) {
+    const len = b.readUInt32BE(at), type = b.toString("latin1", at + 4, at + 8);
+    if (at + 12 + len > b.length) return false;
+    if (n === 0 && (type !== "IHDR" || len !== 13)) return false;
+    if (type === "IDAT") idat = true;
+    at += 12 + len;
+    n++;
+    if (type === "IEND") return len === 0 && idat && at === b.length;
+  }
+  return false;
+}
+
 fs.mkdirSync(path.join(out, "book"), { recursive: true });
 for (const bk of books) {
   for (const [name, src] of bk.figs || []) {
     const png = fs.readFileSync(path.join(flatlandImgs, src));
-    if (!png.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) {
-      throw new Error(bk.slug + ": " + src + " is not a PNG");
-    }
+    if (!isPng(png)) throw new Error(bk.slug + ": " + src + " is not a PNG");
     fs.mkdirSync(path.join(out, "img"), { recursive: true });
     fs.writeFileSync(path.join(out, "img", name), png);
   }

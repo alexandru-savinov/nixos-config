@@ -274,6 +274,12 @@ test("Flatland: a surprise in the text fails the build", t => {
     [text => text.replace("The Inhabitants of SPACE IN GENERAL", "[unexpected] The Inhabitants of SPACE IN GENERAL"), /flatland: unexpected dedication/],
     [text => text.replace("but a straight line.", "but a straight line.\n\tunexpected indentation"), /flatland: unexpected character in line \d+/],
     [text => text.replace("but a straight line.", "Section 23.  EXTRA SECTION\nbut a straight line."), /flatland: unexpected heading inside a paragraph in section 1: Section 23\./],
+    // Codex r5 LOW: the title-page lines and the part headings get the bracket check too (the
+    // word check ignores punctuation, so a bracket there would otherwise pass).
+    [text => text.replace("(1838-1926.  English scholar", "(1838-1926.  [English] scholar"), /flatland: unexpected bracket in the author line/],
+    [text => text.replace("A SQUARE (Edwin A. Abbott)", "A SQUARE [Edwin A. Abbott]"), /flatland: unexpected bracket in the illustrations line/],
+    [text => text.replace("PART I:  THIS WORLD\n\n\"Be patient", "PART I:  THIS [WORLD\n\n\"Be patient"), /flatland: unexpected bracket in the heading of part I/],
+    [text => text.replace("PART II:  OTHER WORLDS\n\n\"O brave", "PART II:  OTHER [WORLDS]\n\n\"O brave"), /flatland: unexpected bracket in the heading of part II/],
     // Text the structural checks let through still has to be the pinned text, word for word.
     [text => text.replace("but a straight line.", "but a straight and narrow line."), /flatland: the text is not the pinned one/],
     [text => text.replace("Hearing these words the King", "Hearing these the King"), /flatland: the text is not the pinned one/],
@@ -355,10 +361,27 @@ test("Flatland: a figure file that is missing or not a PNG fails the build", t =
   // Read and write rather than copy: the store's files are read-only.
   for (const f of fs.readdirSync(figures)) fs.writeFileSync(path.join(dir, f), fs.readFileSync(path.join(figures, f)));
   const run = () => spawnSync(process.execPath, [build, tpl, path.join(dir, "out"), kapitan, dochka, pictures, tom, flatland, dir], { encoding: "utf8" });
-  fs.writeFileSync(path.join(dir, "ill_007.png"), "<html>not a picture</html>");
-  assert.match(run().stderr, /flatland: ill_007\.png is not a PNG/);
+  const fails = re => { const r = run(); assert.notEqual(r.status, 0, String(re)); assert.match(r.stderr, re); };
+  const good = fs.readFileSync(path.join(dir, "ill_007.png"));
+  const SIG = good.subarray(0, 8);
+  const notPng = /flatland: ill_007\.png is not a PNG/;
+  // Codex r5 LOW: a file is a PNG only from its signature through a complete chunk sequence
+  // (IHDR first, at least one IDAT, IEND last and at the very end).
+  for (const bad of [
+    Buffer.from("<html>not a picture</html>"),
+    SIG,                                                   // the signature alone
+    good.subarray(0, good.length - 12),                    // IEND cut off
+    good.subarray(0, 33),                                  // signature + IHDR only
+    Buffer.concat([good, Buffer.from("trailing")]),        // bytes after IEND
+    Buffer.concat([SIG, good.subarray(good.length - 12)]), // signature + IEND, no IHDR
+  ]) {
+    fs.writeFileSync(path.join(dir, "ill_007.png"), bad);
+    fails(notPng);
+  }
+  fs.writeFileSync(path.join(dir, "ill_007.png"), good);
+  assert.equal(run().status, 0);                           // the control: the real file passes
   fs.unlinkSync(path.join(dir, "ill_007.png"));
-  assert.match(run().stderr, /ENOENT.*ill_007\.png/);
+  fails(/ENOENT.*ill_007\.png/);
 });
 
 // A complete 1x1 JPEG (SOI ... EOI).
