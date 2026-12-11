@@ -37,7 +37,7 @@ echo "exit: $?"
 
 What each part does:
 - **No `sudo`:** on the Pi, `sudo nix build` fails on the checkout, which `nixos` owns (libgit2 ownership), so the dry run runs as `nixos`. The Nix daemon then ignores the two TTL options and says so; see "Dry run without `sudo`" below.
-- **The two TTL options** make Nix ask the caches again instead of reusing remembered answers, so a recent eviction shows up.
+- **The two TTL options** would make Nix ask the caches again instead of reusing remembered answers, so that a recent eviction shows up. They take effect only for a trusted user. On the Pi, as `nixos`, the daemon ignores them and prints the two warnings below: those warnings show the overrides were ignored, so cached answers stay eligible for reuse.
 - **`allow-import-from-derivation false`** stops evaluation from building anything.
 - **`--no-update-lock-file`** stops Nix from changing the `flake.lock` you reviewed. If Nix reports that it needs to update the lock file, stop: the checkout is not the one you reviewed.
 
@@ -83,7 +83,7 @@ warning: ignoring the client-specified setting 'narinfo-cache-positive-ttl', bec
 
 With `sudo`, these two lines must not appear; if they appear on a `sudo` run, it is a STOP.
 
-**A dry run that prints them does not clear the gate on its own.** They mean the daemon reused its remembered cache answers: a "present" answer is kept for up to 30 days (`narinfo-cache-positive-ttl` 2592000 on the Pi). A path evicted from the cache since then can still show as "will be fetched". `fallback false` does not stop Nix from then building that path from source. So:
+**A dry run that prints them does not clear the gate on its own.** They show the TTL overrides were ignored, so the daemon's remembered cache answers stay eligible for reuse: a "present" answer is kept for up to 30 days (`narinfo-cache-positive-ttl` 2592000 on the Pi). A path evicted from the cache since then can still show as "will be fetched". `fallback false` does not stop Nix from then building that path from source. So:
 - **An agent** that sees these two lines stops. It may gather evidence for the owner only by dry runs and reads: it never builds or pre-builds anything, because a build can turn a stale cache entry into a local build, the kernel included. It does not switch the Pi.
 - **The owner** switches through the override below, until `scripts/rpi5-gate.sh` lands.
 
