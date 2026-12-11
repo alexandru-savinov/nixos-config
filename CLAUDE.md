@@ -2,6 +2,8 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+**rpi5 host rule:** On the rpi5 host itself, agents run evaluations and dry runs only. No `nix build`, `nix flake check`, `nix-store --realise`, image builds, `nix fmt` or other checkout writes, and no `nixos-rebuild` of any kind. Every build or switch of an rpi5 target is the owner's, per the Owner override in docs/rpi5-switch-cache-check.md. This rule overrides any recipe in this file or in the repository's docs.
+
 **Pi cache gate:** every Pi build or switch line anywhere in this repo is subject to this gate; none is a standalone instruction. See `docs/rpi5-switch-cache-check.md`.
 
 ## Current Environment
@@ -287,7 +289,8 @@ formatting failures.
 1. **State the hypothesis** — one sentence: *"I believe the root cause is X because Y."* Name the exact option, file, or behavior.
 2. **Design a minimal test** — the smallest command that confirms or refutes the hypothesis *without making changes*:
    ```bash
-   nix build --dry-run .#nixosConfigurations.rpi5-full.config.system.build.toplevel 2>&1 | grep -iE "warn|error"  # capture current state (a dry run: nixos-rebuild may build its own helper)
+   nix build --dry-run --no-update-lock-file --option allow-import-from-derivation false \
+     .#nixosConfigurations.rpi5-full.config.system.build.toplevel > /tmp/dry-run.txt 2>&1  # capture current state; read the whole file
    nix eval .#nixosConfigurations.rpi5-full.config.<option>                   # inspect value
    grep -r "optionName" modules/                                              # find where it's set
    ```
