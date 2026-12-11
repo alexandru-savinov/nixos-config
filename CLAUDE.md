@@ -46,7 +46,7 @@ Retired 2026-08-20 (destroyed, not coming back — see `docs/retired.md`): `sanc
 # kernel, firmware or device-tree build, any error, any unexpected local
 # build, or any warning not allowed by the runbook's exact warning rule.
 
-# Validate (evaluation only)
+# Validate (may build; never on the Pi, see the rpi5 host rule)
 nix flake check
 nix fmt
 

@@ -50,7 +50,7 @@ Nix prints up to three lists:
 
 **Stop and do not switch** if any of these happens:
 1. The exit code is not 0, or Nix prints any `error:` line.
-2. Nix prints any `warning:` line that is not exactly identical to a line in the known-warnings list below, for example an unreachable substituter or an ignored setting.
+2. Nix prints any `warning:` line that is not exactly identical to a line in the known-warnings list below, for example an unreachable substituter. The two "not a trusted user" TTL lines are known only under the condition in "Dry run without `sudo`" below.
 3. A "don't know how to build these paths" list appears.
 4. The "will be built" list has **any kernel, firmware or device-tree derivation**. The names below are examples only, not a complete list:
    - kernel: `linux_rpi`, `linux-rpi`, `linux-config-`, `linux-6.`;
@@ -59,6 +59,7 @@ Nix prints up to three lists:
 
    The packaging steps in "Packaging of fetched kernel and firmware" below are the only exception, and only under the condition stated there. The kernel derivation itself (for example `linux_rpi-bcm2712-6.12.47-stable_20250916`, with no `-modules` suffix) and every vendor firmware package are never an exception.
 5. The "will be built" list has **any entry not on the expected list below**, including any entry you cannot classify.
+6. The two "not a trusted user" TTL lines were printed: the gate is not cleared. An agent stops; only the owner proceeds, through the Owner override.
 
 ### Known warnings
 
