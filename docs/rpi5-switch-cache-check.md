@@ -10,7 +10,7 @@ Every Pi build or switch line anywhere in this repo is subject to this gate; non
 
 > Hard gate 2 forbids the bootstrap, install and deploy scripts, and any tool that selects a source other than the local checkout at the recorded HEAD. It does not forbid `scripts/rpi5-gate.sh`, which evaluates only `git+file://<checkout>?rev=<HEAD>`, refuses a dirty tree and takes no ref argument.
 
-`scripts/rpi5-gate.sh` is not in the repository yet. Until it lands, a Pi switch is the owner's override in "Known warnings" below.
+A Pi switch is `scripts/rpi5-gate.sh switch`, run by the owner; see "The gate and switch" below. The owner override there is a fallback for when the script cannot run.
 
 **NixOS 26.11 upgrade:** do not switch `rpi5-full` to 26.11 until at least 48 hours after `sancta-choir` has actually switched to it.
 
@@ -59,7 +59,7 @@ Nix prints up to three lists:
 
    The packaging steps in "Packaging of fetched kernel and firmware" below are the only exception, and only under the condition stated there. The kernel derivation itself (for example `linux_rpi-bcm2712-6.12.47-stable_20250916`, with no `-modules` suffix) and every vendor firmware package are never an exception.
 5. The "will be built" list has **any entry not on the expected list below**, including any entry you cannot classify.
-6. The two "not a trusted user" TTL lines were printed: the gate is not cleared. An agent stops; only the owner proceeds, through the Owner override.
+6. The two "not a trusted user" TTL lines were printed: the gate is not cleared. An agent stops; only the owner proceeds, with `scripts/rpi5-gate.sh switch` (or its fallback override).
 
 ### Known warnings
 
@@ -86,24 +86,73 @@ With `sudo`, these two lines must not appear; if they appear on a `sudo` run, it
 
 **A dry run that prints them does not clear the gate on its own.** They show the TTL overrides were ignored, so the daemon's remembered cache answers stay eligible for reuse: a "present" answer is kept for up to 30 days (`narinfo-cache-positive-ttl` 2592000 on the Pi). A path evicted from the cache since then can still show as "will be fetched". `fallback false` does not stop Nix from then building that path from source. So:
 - **An agent** that sees these two lines stops. It may gather evidence for the owner only by dry runs and reads: it never builds or pre-builds anything, because a build can turn a stale cache entry into a local build, the kernel included. It does not switch the Pi.
-- **The owner** switches through the override below, until `scripts/rpi5-gate.sh` lands.
+- **The owner** switches with `scripts/rpi5-gate.sh switch`, which fetches first, roots and builds only the plan (below).
 
-**Owner override (until `scripts/rpi5-gate.sh` lands).** Only the owner runs this, once per switch:
+#### The gate and switch: `scripts/rpi5-gate.sh`
+
+Only the owner runs `switch`. An agent may run `plan` only, which evaluates and dry-runs and builds nothing. Run it as `nixos` from the checkout, directly, not through another shell:
+
+```bash
+cd ~/nixos-config
+scripts/rpi5-gate.sh plan rpi5-full
+# Read the printed plan against rules 1 to 5. If it passes, the owner runs the line it prints:
+scripts/rpi5-gate.sh switch rpi5-full <token>
+```
+
+- **What `plan` prints.** The dry run, in full, and a token: the sha256 of the revision, the target and the sorted "will be built" list.
+- **What `switch` does, in one process under one lock:**
+  1. It plans again and refuses a different token.
+  2. It fetches only the plan's "will be fetched" paths. `nix-store --realise` on a plain output path only substitutes it, so a path the cache no longer holds fails here, before anything is built.
+  3. It holds a GC root on every present path of the toplevel's derivation closure.
+  4. It re-plans: nothing may be left to fetch, and the build list must be unchanged.
+  5. It builds only those derivations, with no remote builders.
+  6. It confirms an empty plan.
+  7. It compares the boot surface (below).
+  8. It prints the recovery line, activates exactly the gated toplevel (`nix-env --set`, then its `switch-to-configuration switch`), and checks the result.
+- **How to read the result.** Every failure exits non-zero, and every failure before activation happens before any `sudo`. Only the last line, `switched to …`, means success.
+- **What it evaluates.** It evaluates only `git+file://<checkout>?ref=HEAD&rev=<HEAD>` of a clean checkout. The `ref=HEAD` avoids a "could not read HEAD ref" warning that the detached checkout otherwise prints. It takes no ref argument.
+- **Its environment.** It starts again under `env -i` with a fixed `PATH` and `HOME`. The interpreter is `bash -p`, so no `BASH_ENV` and no exported functions reach it.
+- **Its test.** `tests/rpi5-gate-test.sh` (the `rpi5-gate` flake check) injects a failure at every step and checks that the activation is never reached.
+
+**Boot surface.**
+
+> The switch changes nothing on the firmware partition except adding the new generation, when all three hold:
+> 1. the gated system's loader installer, bootspec, kernel, initrd, device trees and kernel parameters equal the running system's;
+> 2. the live `config.txt`, with its `os_prefix=` line removed, equals the `config.txt` the running system's loader generates, with the same line removed;
+> 3. the live `os_prefix` directory's `system-link` names the running system, which is also the booted one.
+>
+> If any of these fails, the script prints the diff and a hash of it, and stops. Only the owner may continue, by running `switch <target> <token> --accept-boot-change <hash>`.
+>
+> After activation, the script reads `os_prefix` again from the new `config.txt`. Its `system-link` must name the gated system. Unless a boot change was accepted, the rest of `config.txt` must be unchanged.
+
+**Condition 2 is checked more strictly than written: the whole file, with the `os_prefix=` line included.** On this loader:
+- the generated `config.txt` is the store file `boot.loader.raspberry-pi.configTxtPackage`, which `install-firmware.sh` copies to `/boot/firmware/config.txt` verbatim on every switch;
+- `os_prefix=nixos/default/` is the same for every generation.
+
+Removing that line would add nothing, and the whole-file compare also catches an edited `os_prefix`. The script finds the running system's generated file from its `switch-to-configuration` (the INSTALL_BOOTLOADER script, then `install-firmware.sh`, then `config.txt`, one match at each step). After activation it checks the whole file unchanged, unless a boot change was accepted.
+
+**If activation fails.** Before it activates, the script prints the one recovery line with `N` filled in. Only the owner runs it:
+
+```bash
+sudo nix-env -p /nix/var/nix/profiles/system --switch-generation N && sudo /nix/var/nix/profiles/system-N-link/bin/switch-to-configuration boot
+```
+
+If generation `N` is gone, the first command fails and nothing is written. Recovery is run by the owner only, by hand, and takes no lock. Another session moving the system profile during recovery is not covered; the next-boot read-back after recovery is the check.
+
+**What it does not cover.** Not covered: a session that runs `nixos-rebuild`, `nix-env` on the system profile or a garbage collection by hand while the script runs; anyone who already has `nixos` or root; the cache signing keys. The script's lock excludes only other runs of the script.
+
+**Fallback: owner override (only when `scripts/rpi5-gate.sh` cannot run).** Only the owner runs this, once per switch, in the same fetch-first order as the script:
 1. Clean tree; record `git rev-parse HEAD`.
 2. Dry run as `nixos`; read the plan against rules 1 to 5.
-3. Pre-build the toplevel as `nixos`; record its store path.
+3. Fetch exactly the step-2 "will be fetched" paths, and nothing else: `nix-store --realise <path> …`. On a plain output path this only substitutes; a path no longer in the cache fails here, before any build. Then dry run again: nothing to fetch, and the same "will be built" list as step 2. Only then build the toplevel as `nixos` and record its store path.
 4. Dry run again: nothing to build or fetch.
 5. Save a copy of `/boot/firmware/config.txt`.
 6. `nixos-rebuild switch --flake .#<target> --sudo`.
 7. `/run/current-system` equals the path from step 3; `HEAD` is unchanged; diff `config.txt` against the copy.
 
-Known residual: `nixos-rebuild` evaluates again and may build its own helper (Codex r1, finding 2). The owner accepts this per switch. Step 3 can turn a stale cache entry into a local build, the kernel included; the owner watches the build output and interrupts it if a `building` line names a derivation not in the step-2 plan.
+Known residual of the fallback: `nixos-rebuild` evaluates again and may build its own helper (Codex r1, finding 2). The owner accepts this per switch. Without GC roots, a garbage collection between step 3 and the build can still drop a present input; the owner watches the build output and interrupts it if a `building` line names a derivation not in the step-2 plan.
 
 Gate 3 is unchanged: the 48-hour rule for 26.11 stands, and an aggregate-only `firmware` build is an owner question.
-
-#### `scripts/rpi5-gate.sh` (planned): what it will not cover
-
-Not covered: a session that runs `nixos-rebuild`, `nix-env` on the system profile or a garbage collection by hand while the script runs; anyone who already has `nixos` or root; the cache signing keys. The script's lock excludes only other runs of the script.
 
 ### Expected local builds
 

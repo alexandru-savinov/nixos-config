@@ -1,0 +1,77 @@
+warning: ignoring the client-specified setting 'narinfo-cache-negative-ttl', because it is a restricted setting and you are not a trusted user
+warning: ignoring the client-specified setting 'narinfo-cache-positive-ttl', because it is a restricted setting and you are not a trusted user
+warning: ignoring the client-specified setting 'narinfo-cache-negative-ttl', because it is a restricted setting and you are not a trusted user
+warning: ignoring the client-specified setting 'narinfo-cache-positive-ttl', because it is a restricted setting and you are not a trusted user
+copying path '/nix/store/wasfs3790vk4l52zqwccbgsbmczbd6aj-source' from 'https://cache.nixos.org'...
+warning: ignoring the client-specified setting 'narinfo-cache-negative-ttl', because it is a restricted setting and you are not a trusted user
+warning: ignoring the client-specified setting 'narinfo-cache-positive-ttl', because it is a restricted setting and you are not a trusted user
+copying path '/nix/store/jr0crp0if9q7yxisyzx7nzx53ay7p2bz-source' from 'https://cache.nixos.org'...
+evaluation warning: 'system' has been renamed to/replaced by 'stdenv.hostPlatform.system'
+copying path '/nix/store/k30lg2bg76566x0j0hlk2fq94v93khdg-source' from 'https://cache.nixos.org'...
+these 37 derivations will be built:
+  /nix/store/37ns1j9kd31c3sdyj1k8c2rr6kq3qr3i-flatland-ill_006.png.drv
+  /nix/store/3rg2j173s49xmhp23j16dkzz6ak78dk6-kapitanskaya-dochka-5754617.wiki.drv
+  /nix/store/c4f6gaqdrdxbaz2880cvdjras2p768l6-flatland-pg201-20251224.txt.drv
+  /nix/store/dibmdx32avwk1y0i18ldz3s6lzd86qhx-pyatnadcatiletniy-kapitan-5648532.wiki.drv
+  /nix/store/6hwy7ivj9mvc8n0bxvg1b2011yfyyfbr-flatland-ill_001.png.drv
+  /nix/store/9vs21p93h5yl3qyllpa7skasiq3945y6-flatland-ill_002.png.drv
+  /nix/store/bs46r3adgqh38gw4grdalkajsrmy7yj5-flatland-ill_009.png.drv
+  /nix/store/i25zzaqzbkavjpdn6lhrhi2n430n1djh-flatland-ill_005.png.drv
+  /nix/store/mbwgd4fbz924s2yk80jc49xg0dqwsyry-flatland-ill_007.png.drv
+  /nix/store/r0zvfplhhkn6a6jwqcn3yf5xahf6gkcq-flatland-ill_003.png.drv
+  /nix/store/smffvsqj6x2srng5ii44hnqbms73xg1d-flatland-ill_010.png.drv
+  /nix/store/winwxfcriba623d404hs4kwvvjca5z80-flatland-ill_008.png.drv
+  /nix/store/wplkrs4928gjmsbwfv2f80lwqcigng4s-flatland-ill_004.png.drv
+  /nix/store/x3fcs2715nk82y0y7mhbq96wgj6dvm63-flatland-ill_intro.png.drv
+  /nix/store/zkryblh150v5l721pm5hssw4s8bk08mm-flatland-ill_ending.png.drv
+  /nix/store/h1icixgip3vzj7df8niav5a10im3x4v2-flatland-figures.drv
+  /nix/store/l841vpd5kddfgfiw38bc690a689cm2sg-tom-sawyer-5783244.wiki.drv
+  /nix/store/3f7x54zwy6zhhfbpd0lzzd5zvc8xasic-kindle-reader.drv
+  /nix/store/ziy99z4ly4r5qb1jvz5ks6jh71hmdknr-unit-script-n8n-workflow-sync-start.drv
+  /nix/store/3yhhp7sxdblgn5l077d773mix0vpwm5f-unit-n8n-workflow-sync.service.drv
+  /nix/store/5sqhk6dwds3x1sfyyh8s6z42i3hlayrz-stage-2-init.sh.drv
+  /nix/store/dci732hdrar82v1vawfwzvlyr3dbmvnd-unit-wireplumber.service-disabled.drv
+  /nix/store/pw6dd419jxglsiivvii7sn2mn0qi348d-unit-script-home-assistant-pre-start.drv
+  /nix/store/gswxcnnf1kr42v46pa6qdhfffwkaqr0l-unit-home-assistant.service.drv
+  /nix/store/h7imsfpn30vff6hkp55mq40080ahj0j5-unit-kindle-stub.service.drv
+  /nix/store/hi9q1ris7rsgn4mpr48v0zs0x8drcxw3-unit-console-getty.service-disabled.drv
+  /nix/store/iabq72bgx76xd3q9akg4zj05v01jrycq-unit-pipewire-pulse.service-disabled.drv
+  /nix/store/pbl147nrdmws3xfp8rpfv6pr6kbwp9sk-unit-pipewire.socket-disabled.drv
+  /nix/store/qapc7j2q40vf9ic1yr2sqy5hvx8qdd9q-unit-pipewire.service-disabled.drv
+  /nix/store/wmv54p7slks80y27hh8jvr4z9jsa6mbp-unit-pipewire-pulse.socket-disabled.drv
+  /nix/store/mmcaj15cihxz7bysb679n5r225a7658x-system-units.drv
+  /nix/store/72yyghv0yfp2x77xv5s7xlhm23jmjdvj-etc.drv
+  /nix/store/kpahypbkyzis9978g3l3azzkn2va40z1-builder.pl.drv
+  /nix/store/gpcxz8ih7fd26b04zymwzflrr5x7rkc2-perl-5.40.0-env.drv
+  /nix/store/qrysx73cqk456yskqxg8br106zkz7sa2-check-sshd-config.drv
+  /nix/store/wbw8sadfj2nj2v0ik7h5nrm81faympwy-boot.json.drv
+  /nix/store/9162h78wfh5kdwhflc3ampcabzr3xq4d-nixos-system-rpi5-25.11.20260313.3e20095.drv
+these 28 paths will be fetched (18.07 MiB download, 95.98 MiB unpacked):
+  /nix/store/9qcdkg7mh4l66x4ss55nfjcy49fv4d3l-curl-8.18.0
+  /nix/store/df295i98il2hlv1zlqbxqpqp4fmcxv7y-curl-8.18.0-bin
+  /nix/store/k1haw0iljds6cghx5mm1mwkln0x52yav-curl-8.18.0-dev
+  /nix/store/w05kwlq7fi80g6qrppmffj5x21vf6bbg-curl-8.18.0-man
+  /nix/store/5s1ma1girwixx1vvssldmgkhaij6fbg8-die-hook
+  /nix/store/33z594jqgj3vgi2i9h60qb7l8a6jazlc-ensure-all-wrappers-paths-exist
+  /nix/store/n1ph35382jpp66dmwnaj06l049hn7kf4-file-5.45
+  /nix/store/v5vs7phhlb8lg00l1cw76p6927688ysk-gnu-config-2024-01-01
+  /nix/store/k1yikyj1i12076l55k6vm8hcf5w6ah0p-gnumake-4.4.1
+  /nix/store/0krix8rw9wgxas48xr5hc1vrf1y7i2mp-krb5-1.22.1
+  /nix/store/q6900laawyvw2wpyc0cscc4kyjj6ckhy-krb5-1.22.1-dev
+  /nix/store/rnq1gn3l8jcrg6d136y12hidnb276bvy-krb5-1.22.1-lib
+  /nix/store/yis8a8wf2x0d9lmgyjqcaspgafssdmvp-libssh2-1.11.1
+  /nix/store/wyfsmsassxfbr0dk5ihh9f44lc8nsxhw-libssh2-1.11.1-dev
+  /nix/store/bwz1sdiq91z32pmh210hzr57v6lsisgw-lndir-1.0.5
+  /nix/store/7kgmxcwc4ggiwdl3djr83n4hpyp1ssj5-make-binary-wrapper-hook
+  /nix/store/k09v6iz79fn8irw1b9rjwwc8f21mchmd-make-shell-wrapper-hook
+  /nix/store/x334s5wfpc8jlv4dfynb0l63an3mfswl-mirrors-list
+  /nix/store/3ga580hk0gwd06wmncgj91chhl4b7xc3-nghttp2-1.67.1
+  /nix/store/02jrnvs7zk7sx92qcg3xqqsc9s7zyn4k-nghttp2-1.67.1-dev
+  /nix/store/9ki094gazc6syysfmnhnzzj81idbb6xl-nghttp2-1.67.1-lib
+  /nix/store/xqrk77vk2m4xzq4wvqvfzirh5nrg14jn-nodejs-22.22.0-dev
+  /nix/store/qfy63v0y8l6m5byqnpz4zqw4fkcilcqp-openssh-10.2p1-dev
+  /nix/store/f2199kwd4lg8x8m4r0s4pnnmsagacw66-openssl-3.6.1
+  /nix/store/n5qb5nmjajc20v86cag9gjcryfwnghsv-openssl-3.6.1-bin
+  /nix/store/dfaacy3fn2g6b56kn5cd1b5gbai6i0y7-openssl-3.6.1-dev
+  /nix/store/jn4y0wl6q68wzgs5wrzkhd8r8a61265s-stdenv-linux
+  /nix/store/2gg4awbdw11icxy6al3br3rzvh3d9f86-update-autotools-gnu-config-scripts-hook
