@@ -110,6 +110,8 @@ pkgs.testers.nixosTest {
 
     def start_n8n():
         # Start n8n and wait for its admin oneshot to finish; either failing fails here.
+        # The test restarts n8n in quick succession, so the start limit is reset first.
+        machine.succeed("systemctl reset-failed n8n-setup.service n8n.service n8n-admin.service")
         machine.succeed("systemctl start n8n.service")
         machine.wait_for_unit("n8n.service")
         machine.succeed("systemctl start n8n-admin.service")
@@ -216,7 +218,7 @@ pkgs.testers.nixosTest {
     def sidecar():
         stop_n8n()
         machine.succeed(f"touch {DB}-journal && chown root:root {DB}-journal")
-        machine.succeed("systemctl start n8n-setup.service")
+        machine.succeed("systemctl reset-failed n8n-setup.service && systemctl start n8n-setup.service")
         assert machine.succeed(f"stat -c '%U %G' {DB}-journal").strip() == "n8n n8n"
         machine.succeed(f"rm -f {DB}-journal")
         start_n8n()
