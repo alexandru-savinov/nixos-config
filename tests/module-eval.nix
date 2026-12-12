@@ -453,6 +453,27 @@ let
       ];
     };
 
+    # A failed or stopped SOC page rebuild reaches vigil: the unit's ExecStopPost writes a
+    # stamp outside /var/lib/sancta, and the soc-page contract ages it.
+    sancta-soc-page-stamp-contract =
+      let
+        choir = self.nixosConfigurations.sancta-choir.config;
+        stampPath = choir.services.sancta-soc-page.stampPath;
+        sc = choir.systemd.services.sancta-soc-page.serviceConfig;
+        contract = builtins.fromTOML (builtins.readFile ../hosts/sancta-choir/vigil-contracts/soc-page.toml);
+        checks = {
+          stampPathOption = stampPath == "/var/lib/sancta-soc-page/last-success";
+          stateDir = (sc.StateDirectory or null) == "sancta-soc-page" && (sc.StateDirectoryMode or null) == "0755";
+          execStopPost = builtins.any (e: nixpkgs.lib.hasSuffix "sancta-soc-page-stamp.sh" (toString e)) (nixpkgs.lib.toList (sc.ExecStopPost or [ ]));
+          stampEnv = builtins.elem "SANCTA_SOC_STAMP=${stampPath}" (sc.Environment or [ ]);
+          contractAge = contract.contract.verifica == "age" && contract.contract.prag == "26h";
+          contractTinta = contract.contract.tinta == stampPath;
+        };
+        failed = builtins.attrNames (nixpkgs.lib.filterAttrs (_: v: !v) checks);
+      in
+      if failed == [ ] then true
+      else builtins.throw "FAIL: sancta-soc-page stamp contract — failed checks: ${builtins.toJSON failed}";
+
     n8n-disabled = shouldEval "n8n: disabled" {
       modules = [
         ../modules/services/n8n.nix
