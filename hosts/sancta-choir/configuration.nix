@@ -564,15 +564,16 @@
   services.vigil = {
     enable = true;
     contractsDirs = [ ./vigil-contracts ];
-    # doctrine-guard.toml is a plain file `age` check on the stamp that
-    # sancta-doctrine-guard's own ExecStopPost writes (its stampPath option):
-    # mtime = now after a clean run, epoch + 1s after any other outcome, so a
-    # failed run reads picat on the next tick and a guard that stops running
-    # reads picat after 26h. vigil only stats a file; cmdAllow stays empty.
+    # doctrine-guard.toml and soc-page.toml are plain file `age` checks on the
+    # stamps that sancta-doctrine-guard's and sancta-soc-page's own ExecStopPost
+    # write (their stampPath options): mtime = now after a clean run, epoch + 1s
+    # after any other outcome, so a failed run reads picat on the next tick and
+    # a unit that stops running reads picat after 26h. vigil only stats a file;
+    # cmdAllow stays empty.
     # The SOC contracts read the evaluator and independent watchdog stamps.
     # +1 for vigil-contracts-n8n/n8n.toml, which ./n8n.nix adds to
     # contractsDirs only while the studio n8n exists.
-    expectedContracts = 16 + (if config.sancta.studio.n8n.enable then 1 else 0);
+    expectedContracts = 17 + (if config.sancta.studio.n8n.enable then 1 else 0);
     telegramEnvFile = config.age.secrets.backup-telegram-env.path;
     listenAddress = "100.94.191.54";
   };
