@@ -512,9 +512,11 @@ let
           adminClaimsPlaceholder = lib.hasInfix "roleSlug='global:owner'" adminScript && !(lib.hasInfix "INSERT INTO user" adminScript);
           # Workflow sync takes the key from the key file, trimmed like the service's. The
           # VM test (untrimmed key fixture, sync must import) is the runtime check.
-          syncKeyFromFile = lib.hasInfix "/run/secrets/n8n-encryption-key" syncScript
-            && !(lib.hasInfix "/run/n8n-setup/env" syncScript)
-            && lib.hasInfix "read_secret()" pre;
+          syncKeyFromFile =
+            let reader = builtins.unsafeDiscardStringContext "${cfg.services.n8n-tailscale.readSecretScript}"; in
+            lib.hasInfix "N8N_ENCRYPTION_KEY=$(${reader} /run/secrets/n8n-encryption-key)" syncScript
+            && lib.hasInfix "read_secret() { ${reader} \"$1\"; }" pre
+            && !(lib.hasInfix "/run/n8n-setup/env" syncScript);
           # The setup runs as root under the same umask: every directory it makes is
           # created owned by n8n, parent before child, never by a bare mkdir -p.
           # The root setup never creates, chowns or writes inside the state directory as

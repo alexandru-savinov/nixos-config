@@ -171,7 +171,16 @@ pkgs.testers.nixosTest {
         assert env == f"N8N_ENCRYPTION_KEY={KEY}", repr(env)
         cfgkey = machine.succeed("sudo -u n8n jq -r .encryptionKey /var/lib/n8n/.n8n/config").strip()
         assert cfgkey == KEY, repr(cfgkey)
-    check("service and sync key trimmed", key_trimmed)
+    check("service key trimmed", key_trimmed)
+    # The reader both the setup and workflow sync use (module-eval checks sync calls it)
+    # returns the trimmed key from the untrimmed fixture.
+    def reader_trims():
+        reader = machine.succeed("grep -o '/nix/store/[a-z0-9]*-n8n-read-secret' \"$(systemctl show -p ExecStart --value n8n-setup.service | grep -o '/nix/store/[^ ;]*n8n-setup-env')\" | head -1").strip()
+        sync = machine.succeed("cat \"$(systemctl show -p ExecStart --value n8n-workflow-sync.service | grep -o '/nix/store/[^ ;]*' | head -1)\"")
+        assert reader and reader in sync, (reader, sync[:400])
+        out = machine.succeed(f"{reader} /etc/n8n-encryption-key")
+        assert out == KEY, repr(out)
+    check("shared reader trims the key", reader_trims)
 
     # 1-2. Credentials
     check("credentials env var", lambda: machine.succeed(f"grep -z 'CREDENTIALS_OVERWRITE_DATA_FILE=/run/n8n-setup/credentials.json' /proc/{pid}/environ"))

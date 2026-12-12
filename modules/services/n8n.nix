@@ -42,6 +42,13 @@ let
   # systemd loads for n8n into a root-owned directory and prepares the state directory
   # without root ever writing through a path n8n controls. Exposed read-only as
   # setupScript for the tests.
+  # A secret's value as systemd's EnvironmentFile parser sees it: one line, surrounding
+  # blanks removed. The setup (for the service's env) and workflow sync (for the CLI)
+  # both read secrets only through this, so the two always get the same key.
+  readSecret = pkgs.writeShellScript "n8n-read-secret" ''
+    ${pkgs.coreutils}/bin/tr -d '\r\n' < "$1" | ${pkgs.gnused}/bin/sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'
+  '';
+
   setupEnvScript = pkgs.writeShellScript "n8n-setup-env" ''
     set -euo pipefail
 
@@ -59,9 +66,8 @@ let
 
     # Commands run as n8n never inherit the env writer's descriptor (fd 3).
     as_n8n() { ${pkgs.util-linux}/bin/runuser -u n8n -- "$@" 3>&-; }
-    # A secret's value as systemd's EnvironmentFile parser sees it: one line,
-    # surrounding whitespace removed. Workflow sync reads keys the same way.
-    read_secret() { ${pkgs.coreutils}/bin/tr -d '\r\n' < "$1" | ${pkgs.gnused}/bin/sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'; }
+    # Secrets are read through the shared reader (workflow sync uses it too).
+    read_secret() { ${readSecret} "$1"; }
 
     # Fresh install: the state directory does not exist until n8n.service starts,
     # and that waits for this unit. Root creates only the top directory, in the
@@ -244,6 +250,14 @@ let
 in
 {
   options.services.n8n-tailscale = {
+    readSecretScript = mkOption {
+      type = types.package;
+      default = readSecret;
+      readOnly = true;
+      internal = true;
+      description = "The secret reader shared by the setup and workflow sync (read by tests).";
+    };
+
     setupScript = mkOption {
       type = types.package;
       default = setupEnvScript;
@@ -738,7 +752,7 @@ in
         # The CLI needs the same encryption key as the service. It comes from the key file
         # itself (root-owned, outside anything n8n can write), trimmed exactly as the
         # setup trims it for the service, and is exported for runuser to pass on.
-        N8N_ENCRYPTION_KEY=$(tr -d '\r\n' < ${escapeShellArg (toString cfg.encryptionKeyFile)} | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+        N8N_ENCRYPTION_KEY=$(${readSecret} ${escapeShellArg (toString cfg.encryptionKeyFile)})
         export N8N_ENCRYPTION_KEY
 
         wait_for_n8n() {
