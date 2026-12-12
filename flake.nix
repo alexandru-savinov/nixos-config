@@ -406,6 +406,8 @@
 
           # deploy/install/bootstrap: argument checks run before any nix call.
           deploy-scripts-args = import ./tests/deploy-scripts-args.nix { inherit pkgs; };
+          # Daily advisory check: version-range and component logic against fixture feeds.
+          advisory-check = import ./tests/advisory-check.nix { inherit pkgs; };
 
           # Read-only diag account dispatcher: fixed verbs, validated args, no eval.
           choir-diag = import ./tests/choir-diag.nix { inherit pkgs; };

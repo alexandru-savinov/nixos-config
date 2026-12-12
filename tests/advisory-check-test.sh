@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+SCRIPT="${REPO_ROOT}/scripts/advisory-check.sh"
+FIXTURES="${REPO_ROOT}/tests/fixtures/advisory-check"
+
+fail() {
+  printf 'FAIL: %s\n' "$*" >&2
+  exit 1
+}
+
+assert_eq() {
+  local expected="$1"
+  local actual="$2"
+  local label="$3"
+  if [[ "$expected" != "$actual" ]]; then
+    fail "${label}: expected '${expected}', got '${actual}'"
+  fi
+}
+
+run_case() {
+  local state_dir="$1"
+  shift
+  local rc=0
+  bash "$SCRIPT" --state-dir "$state_dir" --host "test-host" "$@" || rc=$?
+  printf '%s' "$rc"
+}
+
+# 1. Running version inside range (also checks numeric month 10 >= 2) -> exit 1 + finding.
+d1="$(mktemp -d)"
+touch "${d1}/advisory-clean" # pre-existing clean stamp must be removed on finding
+rc="$(run_case "$d1" --ha-version "2025.10.0" --input-file "${FIXTURES}/alerts-valid.json")"
+assert_eq "1" "$rc" "in-range exit code"
+assert_eq "true" "$(jq -r '.fetch_ok' "${d1}/status.json")" "in-range fetch_ok"
+assert_eq "test-host" "$(jq -r '.host' "${d1}/status.json")" "in-range host"
+assert_eq "2025.10.0" "$(jq -r '.ha_version' "${d1}/status.json")" "in-range ha_version"
+assert_eq "1" "$(jq '.findings | length' "${d1}/status.json")" "in-range finding count"
+assert_eq "home-assistant" "$(jq -r '.findings[0].source' "${d1}/status.json")" "in-range source"
+assert_eq "example_core_advisory.markdown" "$(jq -r '.findings[0].id' "${d1}/status.json")" "in-range id"
+assert_eq "2025.11.0" "$(jq -r '.findings[0].fixed_in' "${d1}/status.json")" "in-range fixed_in"
+assert_eq "https://alerts.home-assistant.io/alerts/example_core_advisory/" "$(jq -r '.findings[0].url' "${d1}/status.json")" "in-range url"
+[[ -f "${d1}/advisory-ok" ]] || fail "in-range should touch advisory-ok"
+[[ ! -e "${d1}/advisory-clean" ]] || fail "in-range should remove advisory-clean"
+
+# 2. Running version equal to min (inclusive) -> exit 1 + finding.
+d2="$(mktemp -d)"
+rc="$(run_case "$d2" --ha-version "2025.2.0" --input-file "${FIXTURES}/alerts-valid.json")"
+assert_eq "1" "$rc" "min-boundary exit code"
+assert_eq "1" "$(jq '.findings | length' "${d2}/status.json")" "min-boundary finding count"
+
+# 3. Running version equal to resolved_in_version (exclusive) -> exit 0 + no finding.
+d3="$(mktemp -d)"
+rc="$(run_case "$d3" --ha-version "2025.11.0" --input-file "${FIXTURES}/alerts-valid.json")"
+assert_eq "0" "$rc" "resolved version exit code"
+assert_eq "true" "$(jq -r '.fetch_ok' "${d3}/status.json")" "resolved version fetch_ok"
+assert_eq "0" "$(jq '.findings | length' "${d3}/status.json")" "resolved version finding count"
+[[ -f "${d3}/advisory-ok" ]] || fail "resolved version should touch advisory-ok"
+[[ -f "${d3}/advisory-clean" ]] || fail "resolved version should touch advisory-clean"
+
+# 4. Alert using max without resolved_in_version -> finding below max, clean at max.
+d4a="$(mktemp -d)"
+rc="$(run_case "$d4a" --ha-version "2024.5.0" --input-file "${FIXTURES}/alerts-valid.json")"
+assert_eq "1" "$rc" "max-only in-range exit code"
+assert_eq "example_max_only.markdown" "$(jq -r '.findings[0].id' "${d4a}/status.json")" "max-only id"
+assert_eq "2024.7.0" "$(jq -r '.findings[0].fixed_in' "${d4a}/status.json")" "max-only fixed_in"
+
+d4b="$(mktemp -d)"
+rc="$(run_case "$d4b" --ha-version "2024.7.0" --input-file "${FIXTURES}/alerts-valid.json")"
+assert_eq "0" "$rc" "max-only boundary exit code"
+assert_eq "0" "$(jq '.findings | length' "${d4b}/status.json")" "max-only boundary finding count"
+
+# 5. No homeassistant range (absent, null, or empty object) -> exit 0 + no finding.
+d5="$(mktemp -d)"
+rc="$(run_case "$d5" --ha-version "2025.5.0" --input-file "${FIXTURES}/alerts-integration-only.json")"
+assert_eq "0" "$rc" "no-ha-range exit code"
+assert_eq "true" "$(jq -r '.fetch_ok' "${d5}/status.json")" "no-ha-range fetch_ok"
+assert_eq "0" "$(jq '.findings | length' "${d5}/status.json")" "no-ha-range finding count"
+
+# 6. Malformed JSON -> exit 2, fetch_ok=false, no advisory-ok stamp.
+d6="$(mktemp -d)"
+rc="$(run_case "$d6" --ha-version "2025.10.0" --input-file "${FIXTURES}/alerts-malformed.json")"
+assert_eq "2" "$rc" "malformed JSON exit code"
+assert_eq "false" "$(jq -r '.fetch_ok' "${d6}/status.json")" "malformed JSON fetch_ok"
+assert_eq "0" "$(jq '.findings | length' "${d6}/status.json")" "malformed JSON finding count"
+[[ ! -e "${d6}/advisory-ok" ]] || fail "malformed JSON must not touch advisory-ok"
+
+# 7. Non-array JSON object -> exit 2, fetch_ok=false.
+d7="$(mktemp -d)"
+printf '{"error":"unexpected"}\n' > "${d7}/not-array.json"
+rc="$(run_case "$d7" --ha-version "2025.10.0" --input-file "${d7}/not-array.json")"
+assert_eq "2" "$rc" "non-array JSON exit code"
+assert_eq "false" "$(jq -r '.fetch_ok' "${d7}/status.json")" "non-array JSON fetch_ok"
+
+# 8. Empty array -> exit 0, fetch_ok=true, findings=[].
+d8="$(mktemp -d)"
+rc="$(run_case "$d8" --ha-version "2025.10.0" --input-file "${FIXTURES}/alerts-empty.json")"
+assert_eq "0" "$rc" "empty array exit code"
+assert_eq "true" "$(jq -r '.fetch_ok' "${d8}/status.json")" "empty array fetch_ok"
+assert_eq "0" "$(jq '.findings | length' "${d8}/status.json")" "empty array finding count"
+[[ -f "${d8}/advisory-ok" ]] || fail "empty array should touch advisory-ok"
+[[ -f "${d8}/advisory-clean" ]] || fail "empty array should touch advisory-clean"
+
+# 9. No HA version (HA disabled on host) -> exit 0, ha_version=null.
+d9="$(mktemp -d)"
+rc="$(run_case "$d9")"
+assert_eq "0" "$rc" "ha-disabled exit code"
+assert_eq "null" "$(jq -r '.ha_version' "${d9}/status.json")" "ha-disabled ha_version"
+assert_eq "true" "$(jq -r '.fetch_ok' "${d9}/status.json")" "ha-disabled fetch_ok"
+
+# 10. Integration alerts count only for declared components; core alerts always count.
+d10="$(mktemp -d)"
+rc="$(run_case "$d10" --ha-version "2025.11.3" --components "roborock,zha" --input-file "${FIXTURES}/alerts-integration-range.json")"
+assert_eq "1" "$rc" "core-only exit code"
+assert_eq "core_dependency" "$(jq -r '[.findings[].id] | join(",")' "${d10}/status.json")" "core-only findings"
+d11="$(mktemp -d)"
+rc="$(run_case "$d11" --ha-version "2025.11.3" --components "example_cloud" --input-file "${FIXTURES}/alerts-integration-range.json")"
+assert_eq "core_dependency,cloud_service_shutdown" "$(jq -r '[.findings[].id] | join(",")' "${d11}/status.json")" "declared integration findings"
+d12="$(mktemp -d)"
+rc="$(run_case "$d12" --ha-version "2026.12.2" --components "" --input-file "${FIXTURES}/alerts-integration-range.json")"
+assert_eq "0" "$rc" "patched core exit code"
+
+printf 'PASS: all advisory-check tests passed\n'
