@@ -483,6 +483,8 @@ let
         # Every line that opens the database: sqlite3 on "$DB_PATH".
         sqlitePre = builtins.filter (l: lib.hasInfix "sqlite3" l && !(lib.hasPrefix "#" (lib.trim l))) (lib.splitString "\n" pre);
         syncScript = cfg.systemd.services.n8n-workflow-sync.script or "";
+        adminScript = cfg.systemd.services.n8n-admin.script or "";
+        sqliteAdmin = builtins.filter (l: lib.hasInfix "sqlite3" l && !(lib.hasPrefix "#" (lib.trim l))) (lib.splitString "\n" adminScript);
         sqliteSync = builtins.filter (l: lib.hasInfix "sqlite3" l && !(lib.hasPrefix "#" (lib.trim l)))
           (lib.splitString "\n" (cfg.systemd.services.n8n-workflow-sync.script or ""));
         checks = {
@@ -507,7 +509,7 @@ let
           # A fresh install: root creates only /var/lib/n8n, owned by n8n.
           coldBoot = lib.hasInfix "install -d -m 0700 -o n8n -g n8n /var/lib/n8n" pre;
           # A missing admin claims n8n's owner placeholder; nothing is inserted.
-          adminClaimsPlaceholder = lib.hasInfix "roleSlug='global:owner'" pre && !(lib.hasInfix "INSERT INTO user" pre);
+          adminClaimsPlaceholder = lib.hasInfix "roleSlug='global:owner'" adminScript && !(lib.hasInfix "INSERT INTO user" adminScript);
           # Workflow sync takes the key from the key file, trimmed like the service's.
           syncKeyFromFile = lib.hasInfix "/run/secrets/n8n-encryption-key" syncScript
             && !(lib.hasInfix "/run/n8n-setup/env" syncScript)
@@ -524,11 +526,18 @@ let
           preRead = lib.hasInfix "ENV_FILE" pre;
           inherit preWired;
           noMkdir = !(lib.hasInfix "mkdir" pre);
-          adminSqliteAsN8n = sqlitePre != [ ] && builtins.all (l: lib.hasInfix "as_n8n" l) sqlitePre;
+          # The admin user is set after n8n starts (n8n-admin.service), as n8n.
+          adminSqliteAsN8n = sqliteAdmin != [ ] && builtins.all (l: lib.hasInfix "as_n8n" l) sqliteAdmin
+            && !(lib.hasInfix "sqlite3" pre);
+          adminUnit = (cfg.systemd.services.n8n-admin.serviceConfig.User or null) == "root"
+            && builtins.elem "n8n.service" (cfg.systemd.services.n8n-admin.after or [ ])
+            && builtins.elem "n8n.service" (cfg.systemd.services.n8n-admin.wantedBy or [ ]);
+          # A change to the setup (n8n's env) restarts n8n.
+          restartOnSetupChange = builtins.elem setup (cfg.systemd.services.n8n.restartTriggers or [ ]);
           # No sqlite3 call reads an rc file (n8n's home is its state dir), and the
           # root setup takes the admin count only as a plain number, never as arithmetic.
-          noSqliteRc = sqliteSync != [ ] && builtins.all (l: lib.hasInfix "-init /dev/null" l) (sqlitePre ++ sqliteSync);
-          adminCountChecked = lib.hasInfix ''[[ ! "$ADMIN_EXISTS" =~ ^[0-9]+$ ]]'' pre && !(lib.hasInfix ''"$ADMIN_EXISTS" -eq'' pre);
+          noSqliteRc = sqliteSync != [ ] && builtins.all (l: lib.hasInfix "-init /dev/null" l) (sqliteAdmin ++ sqliteSync);
+          adminCountChecked = lib.hasInfix ''[[ ! "$ADMIN_EXISTS" =~ ^[0-9]+$ ]]'' adminScript && !(lib.hasInfix ''"$ADMIN_EXISTS" -eq'' adminScript);
           # The workflow diagnostic is not installed by this module (it has its own PR).
           noDiagnostic = !(builtins.any (p: (p.name or "") == "n8n-diagnose-workflow") cfg.environment.systemPackages);
         };

@@ -81,6 +81,10 @@ pkgs.testers.nixosTest {
     environment.systemPackages = [ pkgs.sqlite pkgs.jq ];
 
     networking.firewall.allowedTCPPorts = [ 5678 ];
+
+    # The fixture's placeholder community package must not reach the real installer
+    # (it needs the network and a real package); the test asserts it is absent.
+    systemd.services.n8n-community-packages.enable = pkgs.lib.mkForce false;
   };
 
   testScript = ''
@@ -106,6 +110,13 @@ pkgs.testers.nixosTest {
 
     # Get n8n process PID
     pid = machine.succeed("systemctl show --property MainPID --value n8n.service").strip()
+
+    # 0. On this fresh install the admin user exists: n8n-admin claimed the owner
+    # placeholder after n8n created its database. The community installer is absent.
+    print("Checking the admin user on a fresh install...")
+    machine.wait_until_succeeds("test \"$(systemctl show -p Result --value n8n-admin.service)\" = success && test \"$(systemctl show -p ActiveState --value n8n-admin.service)\" = inactive", timeout=240)
+    machine.wait_until_succeeds("test \"$(sudo -u n8n sqlite3 -batch -init /dev/null /var/lib/n8n/.n8n/database.sqlite \"SELECT COUNT(*) FROM user WHERE email='admin@localhost.com';\")\" = 1", timeout=60)
+    machine.fail("systemctl cat n8n-community-packages.service")
 
     # 1. Verify credentials file env var is set
     print("Checking credentials env var...")
@@ -151,8 +162,6 @@ pkgs.testers.nixosTest {
     # 6. The state directory is private to n8n on a fresh start, including what the root
     # setup creates under UMask 0077 (.n8n and .n8n/nodes, parent first) and the data dirs.
     print("Checking state directory modes...")
-    def mode(p):
-        return machine.succeed(f"stat -c '%a %U %G' {p}").strip()
     for p in ["/var/lib/n8n", "/var/lib/n8n/.n8n", "/var/lib/n8n/.n8n/nodes",
               "/var/lib/n8n/anki-decks", "/var/lib/n8n/jobs", "/var/lib/n8n/cache"]:
         assert mode(p) == "700 n8n n8n", f"{p}: {mode(p)}"
