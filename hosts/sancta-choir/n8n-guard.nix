@@ -36,7 +36,7 @@ let
   envNames = builtins.attrNames cfg.extraEnvironment ++ builtins.attrNames unitEnv;
   modelKeyEnvNames = builtins.filter isModelKeyName envNames;
 
-  # The wrapper's only EnvironmentFile is the one its root ExecStartPre
+  # The wrapper's only EnvironmentFile is the one n8n-setup.service (root)
   # writes from the typed options above; anything else is a side door.
   envFiles = lib.toList (serviceConfig.EnvironmentFile or [ ]);
   extraEnvFiles = builtins.filter (f: f != "-/run/n8n-setup/env") envFiles;

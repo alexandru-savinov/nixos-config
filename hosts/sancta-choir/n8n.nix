@@ -56,7 +56,7 @@ in
       }
     ];
 
-    # root-owned: only n8n's root ExecStartPre reads it into /run/n8n-setup/env.
+    # root-owned: only n8n-setup.service (root) reads it into /run/n8n-setup/env.
     age.secrets.${keyName} = secret keyName;
 
     services.n8n-tailscale = {

@@ -480,16 +480,11 @@ let
         pre = if setup == null then "" else setup.text or "";
         preWired = setup != null && builtins.elem (toString setup) (map toString (lib.toList (cfg.systemd.services.n8n-setup.serviceConfig.ExecStart or [ ])));
         rules = cfg.systemd.tmpfiles.rules or [ ];
-        diag = lib.findFirst (p: (p.name or "") == "n8n-diagnose-workflow") null cfg.environment.systemPackages;
-        diagText = if diag == null then "" else diag.text or "";
         # Every line that opens the database: sqlite3 on "$DB_PATH".
         sqlitePre = builtins.filter (l: lib.hasInfix "sqlite3" l && !(lib.hasPrefix "#" (lib.trim l))) (lib.splitString "\n" pre);
+        syncScript = cfg.systemd.services.n8n-workflow-sync.script or "";
         sqliteSync = builtins.filter (l: lib.hasInfix "sqlite3" l && !(lib.hasPrefix "#" (lib.trim l)))
           (lib.splitString "\n" (cfg.systemd.services.n8n-workflow-sync.script or ""));
-        # Every sqlite3 invocation in the diagnostic (a "sqlite3 -" line; the database is
-        # then reached through it).
-        sqliteCalls = builtins.filter (l: lib.hasInfix "sqlite3 -" l && !(lib.hasPrefix "#" (lib.trim l)))
-          (lib.splitString "\n" diagText);
         checks = {
           stateDirMode = (sc.StateDirectoryMode or null) == "0700";
           umask = (sc.UMask or null) == "0077";
@@ -499,41 +494,43 @@ let
           # Root hands a root-owned managed directory back without following links:
           # find -P discovers it, -execdir chown -h changes it from inside its parent.
           rootHandback = lib.hasInfix "-type d -user root -execdir chown -h n8n:n8n {} +" pre;
-          configModeAsN8n = lib.hasInfix "runuser -u n8n -- chmod 0600 /var/lib/n8n/.n8n/config" pre;
+          configModeAsN8n = lib.hasInfix "as_n8n chmod 0600 /var/lib/n8n/.n8n/config" pre;
+          # Every command run as n8n goes through as_n8n, which closes the env writer's fd 3.
+          fdClosedForN8n = lib.hasInfix ''runuser -u n8n -- "$@" 3>&-; }'' pre
+            && builtins.length (lib.splitString "runuser" pre) == 2;
+          # The credentials copy is removed before any step that can fail.
+          credsRemovedFirst =
+            let parts = lib.splitString ''rm -f "$SETUP_DIR/credentials.json"'' pre; in
+            builtins.length parts > 1
+            && !(lib.hasInfix "is not a directory" (builtins.head parts))
+            && !(lib.hasInfix "sqlite3" (builtins.head parts)) && !(lib.hasInfix "/var/lib/n8n/.n8n" (builtins.head parts));
+          # A fresh install: root creates only /var/lib/n8n, owned by n8n.
+          coldBoot = lib.hasInfix "install -d -m 0700 -o n8n -g n8n /var/lib/n8n" pre;
+          # A missing admin claims n8n's owner placeholder; nothing is inserted.
+          adminClaimsPlaceholder = lib.hasInfix "roleSlug='global:owner'" pre && !(lib.hasInfix "INSERT INTO user" pre);
+          # Workflow sync takes the key from the key file, trimmed like the service's.
+          syncKeyFromFile = lib.hasInfix "/run/secrets/n8n-encryption-key" syncScript
+            && !(lib.hasInfix "/run/n8n-setup/env" syncScript)
+            && lib.hasInfix "read_secret()" pre;
           # The setup runs as root under the same umask: every directory it makes is
           # created owned by n8n, parent before child, never by a bare mkdir -p.
           # The root setup never creates, chowns or writes inside the state directory as
           # root: directories are made by n8n itself (runuser), after refusing a symlink,
           # and the admin-password update runs as n8n too.
-          handoffParentFirst = lib.hasInfix "runuser -u n8n -- install -d -m 0700 /var/lib/n8n/.n8n /var/lib/n8n/.n8n/nodes" pre;
-          dataDirsHandoff = lib.hasInfix ''runuser -u n8n -- install -d -m 0700 "$dir"'' pre;
+          handoffParentFirst = lib.hasInfix "as_n8n install -d -m 0700 /var/lib/n8n/.n8n /var/lib/n8n/.n8n/nodes" pre;
+          dataDirsHandoff = lib.hasInfix ''as_n8n install -d -m 0700 "$dir"'' pre;
           refusesSymlinks = lib.hasInfix ''[[ -L "$p" ]]'' pre;
           noRootChownInstall = !(lib.hasInfix "install -d -o" pre);
           preRead = lib.hasInfix "ENV_FILE" pre;
           inherit preWired;
           noMkdir = !(lib.hasInfix "mkdir" pre);
-          adminSqliteAsN8n = sqlitePre != [ ] && builtins.all (l: lib.hasInfix "runuser -u n8n --" l) sqlitePre;
+          adminSqliteAsN8n = sqlitePre != [ ] && builtins.all (l: lib.hasInfix "as_n8n" l) sqlitePre;
           # No sqlite3 call reads an rc file (n8n's home is its state dir), and the
           # root setup takes the admin count only as a plain number, never as arithmetic.
-          noSqliteRc = sqliteSync != [ ] && builtins.all (l: lib.hasInfix "-init /dev/null" l) (sqlitePre ++ sqliteCalls ++ sqliteSync);
+          noSqliteRc = sqliteSync != [ ] && builtins.all (l: lib.hasInfix "-init /dev/null" l) (sqlitePre ++ sqliteSync);
           adminCountChecked = lib.hasInfix ''[[ ! "$ADMIN_EXISTS" =~ ^[0-9]+$ ]]'' pre && !(lib.hasInfix ''"$ADMIN_EXISTS" -eq'' pre);
-          # The diagnostic: installed, n8n-only with the exact command, stdin source,
-          # reads the database only with sqlite3 -readonly (no n8n CLI, which migrates),
-          # makes no network request, compares settings too, and sanitizes what it prints.
-          diagInstalled = diag != null;
-          diagUserGuard = lib.hasInfix ''if [[ "$(id -un)" != n8n ]]'' diagText
-            && lib.hasInfix "sudo -u n8n n8n-diagnose-workflow" diagText;
-          diagStdin = lib.hasInfix "SOURCE_FILE=" diagText && !(lib.hasInfix "REPO_ROOT" diagText);
-          diagReadonly = sqliteCalls != [ ] && builtins.all (l: lib.hasInfix "sqlite3 -readonly " l) sqliteCalls;
-          diagNoNetwork = !(lib.hasInfix "curl" diagText) && !(lib.hasInfix "wget" diagText);
-          diagNoN8nCli = !(lib.hasInfix "export:workflow" diagText) && !(lib.hasInfix "N8N_BIN" diagText);
-          diagComparesSettings = lib.hasInfix ".settings" diagText;
-          diagSanitizes = lib.hasInfix "clean()" diagText && !(lib.hasInfix "echo -e" diagText);
-          # Printed values are JSON strings (newlines visibly escaped); the id is checked
-          # inside jq; the verdict is on the published version n8n runs.
-          diagEscapes = lib.hasInfix "@json" diagText && lib.hasInfix ''test("\\A[A-Za-z0-9_-]+\\z")'' diagText;
-          diagPublished = lib.hasInfix "workflow_history" diagText && lib.hasInfix "activeVersionId" diagText;
-          diagWebhookScoped = lib.hasInfix "AND workflowId='$WORKFLOW_ID'" diagText;
+          # The workflow diagnostic is not installed by this module (it has its own PR).
+          noDiagnostic = !(builtins.any (p: (p.name or "") == "n8n-diagnose-workflow") cfg.environment.systemPackages);
         };
         failed = builtins.attrNames (lib.filterAttrs (_: v: !v) checks);
       in

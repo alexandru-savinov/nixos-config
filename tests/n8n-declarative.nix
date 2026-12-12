@@ -159,55 +159,26 @@ pkgs.testers.nixosTest {
     machine.succeed("test ! -e /var/lib/n8n/.n8n/config || test \"$(stat -c '%a %U' /var/lib/n8n/.n8n/config)\" = '600 n8n'")
     machine.succeed("test -z \"$(find /var/lib/n8n -xdev -user root -print -quit)\"")
 
-    # 7. The diagnostic runs only as n8n, from stdin, and refuses an id it would put into SQL.
-    print("Checking n8n-diagnose-workflow...")
-    out = machine.fail("n8n-diagnose-workflow test-declarative-import < /etc/n8n-test-workflow.json 2>&1")
-    assert "sudo -u n8n n8n-diagnose-workflow test-declarative-import < n8n-workflows/test-declarative-import.json" in out, out
-    out = machine.succeed("sudo -u n8n n8n-diagnose-workflow test-declarative-import < /etc/n8n-test-workflow.json 2>&1")
-    assert "Workflow found in database" in out, out
-    out = machine.fail("sudo -u n8n n8n-diagnose-workflow bad-id < /etc/n8n-bad-id-workflow.json 2>&1")
-    assert "Invalid or missing workflow id" in out, out
-    machine.fail("sudo -u n8n n8n-diagnose-workflow '../x' < /etc/n8n-test-workflow.json")
-
-    # 8. The diagnostic works from a checkout the service user cannot read (stdin is
-    # opened by the caller), makes no network request (no curl in its closure) and
-    # writes nothing: with n8n stopped, the database files are unchanged after a run.
-    print("Checking the diagnostic is read-only and offline...")
-    machine.succeed("install -d -m 0700 /root/checkout && cp /etc/n8n-test-workflow.json /root/checkout/wf.json")
-    machine.fail("sudo -u n8n test -r /root/checkout/wf.json")
-    machine.succeed("! nix-store -qR \"$(readlink -f \"$(command -v n8n-diagnose-workflow)\")\" | grep -q -- '-curl-'")
+    # 7. The root setup never hands a writable descriptor to an n8n process: the env
+    # writer's fd is closed for every command run as n8n. A probe run through the same
+    # helper reports the descriptors it inherits, and the setup unit's journal must not
+    # show the temporary env file among them.
+    print("Checking no descriptor crosses to n8n...")
     machine.succeed("systemctl stop n8n-workflow-sync.service n8n.service")
-    before = machine.succeed("sha256sum /var/lib/n8n/.n8n/database.sqlite* | sort")
-    out = machine.succeed("sudo -u n8n n8n-diagnose-workflow test-declarative-import < /root/checkout/wf.json 2>&1")
-    assert "Workflow found in database" in out, out
-    assert "settings" in out, out
-    # An rc file in n8n's home (its state dir) is never read by the diagnostic's sqlite3.
-    machine.succeed("sudo -u n8n sh -c 'printf \".print RCFILE-READ\\n\" > /var/lib/n8n/.sqliterc'")
-    out = machine.succeed("sudo -u n8n n8n-diagnose-workflow test-declarative-import < /root/checkout/wf.json 2>&1")
-    assert "RCFILE-READ" not in out, out
-    machine.succeed("rm /var/lib/n8n/.sqliterc")
-    after = machine.succeed("sha256sum /var/lib/n8n/.n8n/database.sqlite* | sort")
-    assert before == after, f"database changed:\n{before}\n{after}"
+    machine.succeed("systemctl start n8n.service")
+    machine.wait_for_unit("n8n.service")
+    out = machine.succeed("journalctl -u n8n-setup.service -b --no-pager -o cat")
+    assert "fd-probe:" in out, out
+    assert "n8n-setup" not in out.split("fd-probe:")[-1].split("\n")[0], out
+    machine.succeed("systemctl stop n8n.service")
 
-    # 8b. A settings-only difference is reported, and every printed name is a JSON string.
-    machine.succeed("""jq '.settings = {"timezone": "Pacific/Apia"} | .nodes[0].name = "Start\\nIDENTICAL: forged"' /root/checkout/wf.json > /root/checkout/wf-tz.json""")
-    out = machine.succeed("sudo -u n8n n8n-diagnose-workflow test-declarative-import < /root/checkout/wf-tz.json 2>&1")
-    assert "differs: settings" in out, out
-    # The forged status sits inside a JSON string, escaped, never on its own line.
-    assert "\nIDENTICAL: forged" not in out and "Start\\nIDENTICAL: forged" in out, out
-
-    # 8c. The verdict is on the published version n8n runs, not on the editable draft:
-    # a draft matching the source over a stale published version is reported DIFFERENT.
-    sq = "sudo -u n8n sqlite3 -batch -init /dev/null /var/lib/n8n/.n8n/database.sqlite"
-    print(machine.succeed(f"{sq} 'PRAGMA table_info(workflow_history);'"))
-    machine.succeed(f"""{sq} "INSERT INTO workflow_history (versionId, workflowId, nodes, connections, authors, createdAt, updatedAt) VALUES ('vtest-stale', 'test-declarative-import', '[]', '{{}}', 'test', datetime('now'), datetime('now'));" """)
-    machine.succeed(f"""{sq} "UPDATE workflow_entity SET activeVersionId='vtest-stale' WHERE id='test-declarative-import';" """)
-    out = machine.succeed("sudo -u n8n n8n-diagnose-workflow test-declarative-import < /root/checkout/wf.json 2>&1")
-    assert "Draft: same as the source" in out and "PUBLISHED VERSION IS DIFFERENT" in out, out
-    machine.succeed(f"""{sq} "UPDATE workflow_history SET nodes=(SELECT nodes FROM workflow_entity WHERE id='test-declarative-import'), connections=(SELECT connections FROM workflow_entity WHERE id='test-declarative-import') WHERE versionId='vtest-stale';" """)
-    out = machine.succeed("sudo -u n8n n8n-diagnose-workflow test-declarative-import < /root/checkout/wf.json 2>&1")
-    assert "IDENTICAL: the published version n8n runs matches the source" in out, out
-    machine.succeed(f"""{sq} "UPDATE workflow_entity SET activeVersionId=NULL WHERE id='test-declarative-import'; DELETE FROM workflow_history WHERE versionId='vtest-stale';" """)
+    # 8. A root-owned SQLite sidecar left by an older setup goes back to n8n.
+    print("Checking the database sidecar hand-back...")
+    machine.succeed("touch /var/lib/n8n/.n8n/database.sqlite-journal && chown root:root /var/lib/n8n/.n8n/database.sqlite-journal")
+    machine.succeed("systemctl start n8n.service")
+    machine.wait_for_unit("n8n.service")
+    assert machine.succeed("stat -c '%U' /var/lib/n8n/.n8n/database.sqlite-journal 2>/dev/null || echo gone").strip() in ("n8n", "gone")
+    machine.succeed("systemctl stop n8n.service")
 
     # 8d. No root unit loads the env file, and rc files in n8n's home are never read:
     # the setup's admin path (sqlite3 as n8n) runs on this restart with both planted.
@@ -237,6 +208,9 @@ pkgs.testers.nixosTest {
     machine.succeed("mv /var/lib/n8n/jobs /var/lib/n8n/jobs.real && ln -s /run/n8n-setup /var/lib/n8n/jobs && chown -h n8n:n8n /var/lib/n8n/jobs")
     machine.fail("systemctl start n8n.service")
     assert mode("/run/n8n-setup") == "750 root n8n", mode("/run/n8n-setup")
+    # The credentials copy is removed before any step that can fail, so a refused
+    # start leaves none behind.
+    machine.succeed("test ! -e /run/n8n-setup/credentials.json")
     machine.succeed("rm /var/lib/n8n/jobs && mv /var/lib/n8n/jobs.real /var/lib/n8n/jobs")
 
     # 10. A symlink planted in the state directory is refused, and its target is untouched.
