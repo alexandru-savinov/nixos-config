@@ -120,6 +120,17 @@ let
     ${concatMapStrings mkSecretEnvSnippet secretFileOptions}
 
     # The admin user is set by n8n-admin.service, after n8n has created its database.
+    # A missing or empty password file still stops n8n here, before it starts.
+    ${optionalString (cfg.adminPasswordFile != null) ''
+      if [[ ! -f ${escapeShellArg (toString cfg.adminPasswordFile)} ]]; then
+        echo "ERROR: Admin password file not found: ${toString cfg.adminPasswordFile}" >&2
+        exit 1
+      fi
+      if [[ -z "$(cat ${escapeShellArg (toString cfg.adminPasswordFile)})" ]]; then
+        echo "ERROR: Admin password file is empty: ${toString cfg.adminPasswordFile}" >&2
+        exit 1
+      fi
+    ''}
 
     # Credentials file (if provided)
     ${optionalString (cfg.credentialsFile != null) ''
@@ -622,7 +633,10 @@ in
     # Root only reads the password file; every database command runs as n8n.
     systemd.services.n8n-admin = mkIf (cfg.adminPasswordFile != null) {
       description = "n8n admin user from adminPasswordFile";
-      after = [ "n8n.service" ];
+      # Runs only after a successful setup and a running n8n: a refused start never
+      # reaches the database.
+      requires = [ "n8n-setup.service" "n8n.service" ];
+      after = [ "n8n-setup.service" "n8n.service" ];
       partOf = [ "n8n.service" ];
       wantedBy = [ "n8n.service" ];
       environment.HOME = "/root";
@@ -698,7 +712,7 @@ in
       # n8n CLI and sqlite3 commands use runuser to execute as the n8n user,
       # preventing database ownership conflicts (see issue #127).
       # No EnvironmentFile: this unit runs as root. The n8n CLI it runs (as n8n) needs only
-      # the encryption key, read from the root-owned env file and exported (never in argv).
+      # the encryption key, read from encryptionKeyFile and exported (never in argv).
       serviceConfig = {
         Type = "oneshot";
         # Security hardening compatible with root + systemctl restart
