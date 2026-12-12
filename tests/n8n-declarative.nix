@@ -116,7 +116,9 @@ pkgs.testers.nixosTest {
     print("Checking the admin user on a fresh install...")
     machine.wait_until_succeeds("test \"$(systemctl show -p Result --value n8n-admin.service)\" = success && test \"$(systemctl show -p ActiveState --value n8n-admin.service)\" = inactive", timeout=240)
     machine.wait_until_succeeds("test \"$(sudo -u n8n sqlite3 -batch -init /dev/null /var/lib/n8n/.n8n/database.sqlite \"SELECT COUNT(*) FROM user WHERE email='admin@localhost.com';\")\" = 1", timeout=60)
-    machine.fail("systemctl cat n8n-community-packages.service")
+    # Disabled units are masked: never loaded, never started.
+    st = machine.succeed("systemctl show -p LoadState -p ExecMainStartTimestampMonotonic --value n8n-community-packages.service").split()
+    assert st[0] == "masked" and st[1] == "0", st
 
     # 1. Verify credentials file env var is set
     print("Checking credentials env var...")
