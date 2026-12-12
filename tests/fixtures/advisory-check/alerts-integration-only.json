@@ -1,0 +1,28 @@
+[
+  {
+    "id": "integration_without_ha.markdown",
+    "title": "Integration notice with no homeassistant key",
+    "created": "2025-03-01T00:00:00+00:00",
+    "alert_url": "https://alerts.home-assistant.io/alerts/integration_without_ha/",
+    "integrations": [
+      {
+        "package": "example_pkg",
+        "min": "0.1.0"
+      }
+    ]
+  },
+  {
+    "id": "integration_null_ha.markdown",
+    "title": "Integration notice with null homeassistant key",
+    "created": "2025-03-02T00:00:00+00:00",
+    "alert_url": "https://alerts.home-assistant.io/alerts/integration_null_ha/",
+    "homeassistant": null
+  },
+  {
+    "id": "integration_empty_ha.markdown",
+    "title": "Integration notice with empty homeassistant range",
+    "created": "2025-03-03T00:00:00+00:00",
+    "alert_url": "https://alerts.home-assistant.io/alerts/integration_empty_ha/",
+    "homeassistant": {}
+  }
+]

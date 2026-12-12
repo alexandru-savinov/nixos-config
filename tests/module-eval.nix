@@ -453,6 +453,42 @@ let
       ];
     };
 
+    # Daily advisory check: hardened unit, daily persistent timer, and the running HA
+    # version and declared components wired in from config.
+    advisory-check =
+      let
+        inherit (nixpkgs) lib;
+        mk = extra: evalConfig {
+          modules = [
+            ../modules/services/advisory-check.nix
+            { networking.hostName = "advisory-test"; services.advisory-check.enable = true; }
+            extra
+          ];
+        };
+        withHa = mk { services.home-assistant = { enable = true; extraComponents = [ "roborock" ]; config = { }; }; };
+        noHa = mk { };
+        svc = withHa.systemd.services.advisory-check;
+        sc = svc.serviceConfig;
+        tc = withHa.systemd.timers.advisory-check.timerConfig;
+        exec = toString sc.ExecStart;
+        checks = {
+          evalsWithHa = forceEval withHa;
+          evalsWithoutHa = forceEval noHa;
+          hardened = sc.Type == "oneshot" && sc.DynamicUser == true && sc.StateDirectory == "advisory-check"
+            && sc.ProtectSystem == "strict" && sc.ProtectHome == true && sc.PrivateTmp == true
+            && sc.NoNewPrivileges == true && sc.RestrictAddressFamilies == "AF_INET AF_INET6"
+            && (sc ? TimeoutStartSec) && !(sc ? EnvironmentFile) && !(sc ? User);
+          timer = builtins.elem "timers.target" withHa.systemd.timers.advisory-check.wantedBy
+            && tc.Persistent == true && (tc ? OnCalendar) && (tc ? RandomizedDelaySec);
+          haVersionWired = lib.hasInfix "--ha-version ${withHa.services.home-assistant.package.version}" exec;
+          componentsWired = lib.hasInfix "roborock" exec;
+          noHaNoVersion = !(lib.hasInfix "--ha-version" (toString noHa.systemd.services.advisory-check.serviceConfig.ExecStart));
+        };
+        failed = builtins.attrNames (lib.filterAttrs (_: v: !v) checks);
+      in
+      if failed == [ ] then true
+      else builtins.throw "FAIL: advisory-check — failed checks: ${builtins.toJSON failed}";
+
     n8n-disabled = shouldEval "n8n: disabled" {
       modules = [
         ../modules/services/n8n.nix
