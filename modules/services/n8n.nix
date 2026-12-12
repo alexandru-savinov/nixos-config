@@ -724,7 +724,7 @@ in
         # The CLI needs the same encryption key as the service. It comes from the key file
         # itself (root-owned, outside anything n8n can write), trimmed exactly as the
         # setup trims it for the service, and is exported for runuser to pass on.
-        N8N_ENCRYPTION_KEY=$(tr -d '\r\n' < ${escapeShellArg (toString cfg.encryptionKeyFile)} | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+        N8N_ENCRYPTION_KEY=$(cat ${escapeShellArg (toString cfg.encryptionKeyFile)})
         export N8N_ENCRYPTION_KEY
 
         wait_for_n8n() {

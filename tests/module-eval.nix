@@ -475,7 +475,7 @@ let
           ];
         };
         sc = cfg.systemd.services.n8n.serviceConfig;
-        # The root setup script ExecStartPre runs; ExecStartPre itself holds "+<path>".
+        # The root setup script (n8n-setup.service ExecStart), exposed as setupScript.
         setup = cfg.services.n8n-tailscale.setupScript or null;
         pre = if setup == null then "" else setup.text or "";
         preWired = setup != null && builtins.elem (toString setup) (map toString (lib.toList (cfg.systemd.services.n8n-setup.serviceConfig.ExecStart or [ ])));
@@ -510,7 +510,8 @@ let
           coldBoot = lib.hasInfix "install -d -m 0700 -o n8n -g n8n /var/lib/n8n" pre;
           # A missing admin claims n8n's owner placeholder; nothing is inserted.
           adminClaimsPlaceholder = lib.hasInfix "roleSlug='global:owner'" adminScript && !(lib.hasInfix "INSERT INTO user" adminScript);
-          # Workflow sync takes the key from the key file, trimmed like the service's.
+          # Workflow sync takes the key from the key file, trimmed like the service's. The
+          # VM test (untrimmed key fixture, sync must import) is the runtime check.
           syncKeyFromFile = lib.hasInfix "/run/secrets/n8n-encryption-key" syncScript
             && !(lib.hasInfix "/run/n8n-setup/env" syncScript)
             && lib.hasInfix "read_secret()" pre;
@@ -529,6 +530,11 @@ let
           # The admin user is set after n8n starts (n8n-admin.service), as n8n.
           adminSqliteAsN8n = sqliteAdmin != [ ] && builtins.all (l: lib.hasInfix "as_n8n" l) sqliteAdmin
             && !(lib.hasInfix "sqlite3" pre);
+          # The admin unit needs a successful setup and a running n8n.
+          adminRequiresSetup = builtins.all (u: builtins.elem u (cfg.systemd.services.n8n-admin.requires or [ ]) && builtins.elem u (cfg.systemd.services.n8n-admin.after or [ ]))
+            [ "n8n-setup.service" "n8n.service" ];
+          # A missing or empty admin password file stops the setup, so n8n does not start.
+          setupChecksAdminPassword = lib.hasInfix "Admin password file not found" pre && lib.hasInfix "Admin password file is empty" pre;
           adminUnit = (cfg.systemd.services.n8n-admin.serviceConfig.User or null) == "root"
             && builtins.elem "n8n.service" (cfg.systemd.services.n8n-admin.after or [ ])
             && builtins.elem "n8n.service" (cfg.systemd.services.n8n-admin.wantedBy or [ ]);
