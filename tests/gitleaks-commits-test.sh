@@ -652,6 +652,57 @@ scan "$script" "$r" main feature
 rc=$?
 if [ "$rc" -eq 2 ] && grep -q "unsafe conflicted file name" "$work/out"; then ok "z/an unsafe conflicted file name stops the scan"; else bad "z/unsafe conflicted name (exit $rc)"; fi
 
+echo "== (r-mirror) a value kept by the first parent through a conflict is caught"
+# (r) with the parents swapped: the value is in the base, main removes it and
+# edits the next line, the feature branch edits that line too, then merges main
+# (feature first) and keeps its own side, value included. The value is
+# unchanged against the first parent, so only the second parent shows it.
+emit openrouter
+r=$(newrepo) || exit 1
+printf '%s\nline2\n' "$LINE" >"$r/tok.conf"
+git -C "$r" add -A && git -C "$r" commit -q -m "msg-sentinel base"
+git -C "$r" checkout -q -b feature
+printf '%s\nline2 feature\n' "$LINE" >"$r/tok.conf"
+git -C "$r" add -A && git -C "$r" commit -q -m feature-side
+git -C "$r" checkout -q main
+printf 'line2 main\n' >"$r/tok.conf"
+git -C "$r" add -A && git -C "$r" commit -q -m remove
+git -C "$r" checkout -q feature
+if git -C "$r" merge -q --no-ff --no-commit main >/dev/null 2>&1; then
+    bad "r-mirror/fixture merged cleanly"
+else
+    printf '%s\nline2 feature\n' "$LINE" >"$r/tok.conf"
+    git -C "$r" add -A && git -C "$r" commit -q -m "msg-sentinel update"
+    scan "$script" "$r" main feature
+    expect_caught "r-mirror/value kept by the first parent through a conflict" "$RULE" "$VALUE" $?
+fi
+
+# clean re-add repo: the value is in clean.conf on the base, main removes it, the
+# feature branch never touches the file, and the update merge from main (clean)
+# is edited to put the value back. Only the remerge view shows that: the value
+# is unchanged against the first parent and the file has no conflict.
+make_clean_readd_repo() {
+    local d=$1
+    printf '%s\n' "$LINE" >"$d/clean.conf"
+    git -C "$d" add -A && git -C "$d" commit -q -m "msg-sentinel base"
+    git -C "$d" checkout -q -b feature
+    printf 'f\n' >"$d/feature.txt"
+    git -C "$d" add -A && git -C "$d" commit -q -m feature
+    git -C "$d" checkout -q main
+    git -C "$d" rm -q clean.conf && git -C "$d" commit -q -m remove
+    git -C "$d" checkout -q feature
+    git -C "$d" merge -q --no-ff --no-commit main >/dev/null 2>&1 || { echo "error: the clean re-add fixture conflicted" >&2; return 1; }
+    printf '%s\n' "$LINE" >"$d/clean.conf"
+    git -C "$d" add -A && git -C "$d" commit -q -m "msg-sentinel update"
+}
+echo "== (q2) a value put back into a clean file by an update merge is caught"
+emit openrouter
+r=$(newrepo) || exit 1
+if make_clean_readd_repo "$r"; then
+    scan "$script" "$r" main feature
+    expect_caught "q2/value put back into a clean file by an update merge" "$RULE" "$VALUE" $?
+else bad "q2/fixture"; fi
+
 echo "== (o) a merge with more than two parents fails closed"
 r=$(newrepo) || exit 1
 b=$(git -C "$r" rev-parse HEAD)
@@ -1074,6 +1125,18 @@ else
     scan "$mut3" "$r" main feature
     rc=$?
     if [ "$rc" -eq 1 ]; then ok "g: no-pathspec mutant re-reports main's value; test detects it"; else bad "g: no-pathspec mutant exited $rc"; fi
+fi
+
+mut4=$work/mutant-noremerge.sh
+sed 's|--diff-merges=remerge --no-renames "\$base..\$head"|--no-renames "$base..$head"|' "$script" >"$mut4"
+emit openrouter
+r=$(newrepo) || exit 1
+if cmp -s "$script" "$mut4"; then bad "q2: no-remerge mutant did not apply"
+elif ! make_clean_readd_repo "$r"; then bad "q2: mutant fixture"
+else
+    scan "$mut4" "$r" main feature
+    rc=$?
+    if [ "$rc" -eq 0 ]; then ok "q2: no-remerge mutant misses the clean re-add (real miss); test detects it"; else bad "q2: no-remerge mutant exited $rc"; fi
 fi
 
 mut2=$work/mutant-nomerge.sh
