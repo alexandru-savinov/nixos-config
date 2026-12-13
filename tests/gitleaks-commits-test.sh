@@ -445,6 +445,85 @@ rx_match '(' x >/dev/null 2>&1; [ "$?" -eq 2 ] && ok "p2/a matcher error is not 
 real=$(b_prefix_violations "$config")
 if [ -z "$real" ]; then ok "p2/no path allowlist in .gitleaks.toml matches b/X without X"; else bad "p2/path allowlist widened by b/ or matcher error: $real"; fi
 
+# shape repo: a feature branch with a value in an older commit (older.conf),
+# then main is merged in with a conflict of shape $2, resolved by keeping the
+# feature side, and the same merge adds zlater.conf with $3. Header-only remerge
+# entries (no ---/+++ pair) must not hide later files or older commits.
+make_shape_repo() {
+    local d=$1 shape=$2 value=$3
+    case $shape in
+    modify-delete) printf 'base\n' >"$d/gone.conf" ;;
+    rename-delete) printf 'base\nmore\nlines\n' >"$d/r.conf" ;;
+    file-dir) : ;;
+    esac
+    git -C "$d" add -A && git -C "$d" commit -q --allow-empty -m shape-base
+    git -C "$d" checkout -q -b feature
+    printf '%s\n' "$value" >"$d/older.conf"
+    git -C "$d" add -A && git -C "$d" commit -q -m "msg-sentinel older"
+    case $shape in
+    modify-delete) printf 'feature edit\n' >"$d/gone.conf" ;;
+    rename-delete) git -C "$d" mv r.conf r2.conf ;;
+    file-dir) printf 'file\n' >"$d/fd" ;;
+    esac
+    git -C "$d" add -A && git -C "$d" commit -q -m feature-side
+    git -C "$d" checkout -q main
+    case $shape in
+    modify-delete) git -C "$d" rm -q gone.conf ;;
+    rename-delete) git -C "$d" rm -q r.conf ;;
+    file-dir) mkdir "$d/fd" && printf 'dir\n' >"$d/fd/x" && git -C "$d" add -A ;;
+    esac
+    git -C "$d" commit -q -m main-side
+    git -C "$d" checkout -q feature
+    if git -C "$d" merge -q --no-ff --no-commit main >/dev/null 2>&1; then
+        echo "error: the $shape fixture merged cleanly" >&2
+        return 1
+    fi
+    git -C "$d" add -A
+    printf '%s\n' "$value" >"$d/zlater.conf"
+    git -C "$d" add -A
+    git -C "$d" commit -q -m "msg-sentinel resolve"
+    git -C "$d" rev-list --min-parents=2 main..feature | grep -q . || { echo "error: no merge in $shape" >&2; return 1; }
+}
+
+echo "== (h) header-only conflict entries do not hide later files or older commits"
+for shape in modify-delete rename-delete file-dir; do
+    emit openrouter
+    r=$(newrepo) || exit 1
+    if make_shape_repo "$r" "$shape" "$LINE"; then
+        scan "$script" "$r" main feature
+        rc=$?
+        expect_caught "h/$shape: caught" "$RULE" "$VALUE" "$rc"
+        for f in zlater.conf older.conf; do
+            if grep -Fq "file=$(file_id "$f") " "$work/out"; then ok "h/$shape: $f scanned"; else bad "h/$shape: $f not scanned"; fi
+        done
+    else bad "h/$shape fixture"; fi
+done
+
+# restore repo (review P1): the value is in the base, main removes it, a feature
+# branch from before the removal edits an adjacent line, and a merge with main as
+# the FIRST parent resolves the conflict by keeping the value. The value comes back
+# to main through that merge and must be reported.
+echo "== (r) a value restored by a conflict resolution is caught"
+emit openrouter
+r=$(newrepo) || exit 1
+printf '%s\nline2\n' "$LINE" >"$r/tok.conf"
+git -C "$r" add -A && git -C "$r" commit -q -m "msg-sentinel base"
+git -C "$r" checkout -q -b old
+printf '%s\nline2 old side\n' "$LINE" >"$r/tok.conf"
+git -C "$r" add -A && git -C "$r" commit -q -m old-side
+git -C "$r" checkout -q main
+printf 'line2 main side\n' >"$r/tok.conf"
+git -C "$r" add -A && git -C "$r" commit -q -m remove
+git -C "$r" checkout -q -b restore
+if git -C "$r" merge -q --no-ff --no-commit old >/dev/null 2>&1; then
+    bad "r/fixture merged cleanly"
+else
+    printf '%s\nline2 main side\n' "$LINE" >"$r/tok.conf"
+    git -C "$r" add -A && git -C "$r" commit -q -m "msg-sentinel restore"
+    scan "$script" "$r" main restore
+    expect_caught "r/value restored by a conflict resolution" "$RULE" "$VALUE" $?
+fi
+
 echo "== (o) a merge with more than two parents fails closed"
 r=$(newrepo) || exit 1
 b=$(git -C "$r" rev-parse HEAD)
