@@ -407,6 +407,9 @@
           # n8n secret reader: trims like EnvironmentFile, fails closed on no value.
           n8n-read-secret = import ./tests/n8n-read-secret.nix { inherit pkgs; };
 
+          # n8n database tightening: a vanishing sidecar is not an error; an open file is.
+          n8n-tighten-db = import ./tests/n8n-tighten-db.nix { inherit pkgs; };
+
           # deploy/install/bootstrap: argument checks run before any nix call.
           deploy-scripts-args = import ./tests/deploy-scripts-args.nix { inherit pkgs; };
 
