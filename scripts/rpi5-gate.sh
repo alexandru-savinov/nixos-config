@@ -55,7 +55,7 @@ for v in $("$GATE_ENV" | sed 's/=.*//'); do
 done
 [ "$HOME" = "$GATE_HOME" ] && [ "$PATH" = "$GATE_PATH" ] || die "HOME or PATH is not the fixed one" # GUARD env-values
 
-for t in git nix nix-store nix-env sudo flock sha256sum sort grep sed awk cmp cp diff readlink mkdir mktemp jq split wc cat tail find; do
+for t in git nix nix-store nix-env systemd-run sudo flock sha256sum sort grep sed awk cmp cp diff readlink mkdir mktemp jq split wc cat tail find; do
   command -v "$t" > /dev/null || die "$t not found on the fixed PATH" # GUARD tools
 done
 
@@ -249,6 +249,9 @@ diff -u --label boot.json-running --label boot.json-gated "$TMP/boot-running.jso
 # Condition 2 (stricter than the ruling: the whole file, os_prefix included).
 CFG_RUN=$(gen_config "$CUR")
 diff --label config.txt-live --label config.txt-running-generated "$FIRMWARE/config.txt" "$CFG_RUN" >> "$TMP/boot-diff" || [ $? -eq 1 ] || die "cannot compare config.txt"
+# What the gated loader will write: a new loader installer shows its config.txt change here.
+CFG_TOP=$(gen_config "$TOP")
+diff -u --label config.txt-running-generated --label config.txt-gated-generated "$CFG_RUN" "$CFG_TOP" >> "$TMP/boot-diff" || [ $? -eq 1 ] || die "cannot compare the generated config.txt files"
 # Condition 3: the live os_prefix directory's system-link names the running system.
 OSP=$(osp "$FIRMWARE/config.txt")
 NEXT=$(cat "$FIRMWARE/$OSP/system-link")
@@ -277,7 +280,13 @@ echo "If activation fails, the owner restores generation $N for the next boot wi
 echo "  sudo nix-env -p $PROFILE --switch-generation $N && sudo $PROFILE-$N-link/bin/switch-to-configuration boot"
 
 sudo nix-env -p "$PROFILE" --set "$TOP" < /dev/null
-sudo "$TOP/bin/switch-to-configuration" switch < /dev/null
+# Activate in a transient unit, as nixos-rebuild does, so a dropped session cannot stop it
+# half-way. Only NIXOS_INSTALL_BOOTLOADER=0 is passed (nixos-rebuild switch passes it too);
+# the switch-to-configuration wrapper sets LOCALE_ARCHIVE itself.
+rc=0
+sudo systemd-run -E NIXOS_INSTALL_BOOTLOADER=0 --collect --no-ask-password --pipe --quiet --wait --service-type=exec \
+  --unit=rpi5-gate-switch-to-configuration "$TOP/bin/switch-to-configuration" switch < /dev/null || rc=$?
+[ "$rc" -eq 0 ] || die "the activation unit failed ($rc); read /run/current-system before using the recovery line above" # GUARD activate-exit
 
 # After activation.
 x=$(readlink -e "$CURRENT")
@@ -287,6 +296,8 @@ x=$(cat "$FIRMWARE/$OSP2/system-link")
 [ "$x" = "$TOP" ] || die "the next boot ($OSP2) is $x, not $TOP" # GUARD post-next-boot
 if [ -z "$ACCEPTED" ]; then
   cmp "$TMP/config.txt.before" "$FIRMWARE/config.txt" || die "config.txt changed although no boot change was accepted" # GUARD post-config
+else
+  cmp "$CFG_TOP" "$FIRMWARE/config.txt" || die "config.txt is not the gated system's generated one ($CFG_TOP)" # GUARD post-config-gated
 fi
 [ "$(git rev-parse HEAD)" = "$REV" ] || die "HEAD moved during the switch" # GUARD post-head
 echo "switched to $TOP at $REV"

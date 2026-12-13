@@ -108,11 +108,11 @@ scripts/rpi5-gate.sh switch rpi5-full <token>
   5. It builds only those derivations, with no remote builders.
   6. It confirms an empty plan.
   7. It compares the boot surface (below).
-  8. It prints the recovery line, activates exactly the gated toplevel (`nix-env --set`, then its `switch-to-configuration switch`), and checks the result.
+  8. It prints the recovery line, activates exactly the gated toplevel (`nix-env --set`, then its `switch-to-configuration switch` in the transient unit `rpi5-gate-switch-to-configuration`, started with `systemd-run` as `nixos-rebuild` does, so a dropped session does not stop it half-way), and checks the result.
 - **How to read the result.** Every failure exits non-zero, and every failure before activation happens before any `sudo`. Only the last line, `switched to …`, means success.
 - **What it evaluates.** It evaluates only `git+file://<checkout>?ref=HEAD&rev=<HEAD>` of a clean checkout. The `ref=HEAD` avoids a "could not read HEAD ref" warning that the detached checkout otherwise prints. It takes no ref argument.
 - **Its environment.** It starts again under `env -i` with a fixed `PATH` and `HOME`. The interpreter is `bash -p`, so no `BASH_ENV` and no exported functions reach it.
-- **Its test.** `tests/rpi5-gate-test.sh` (the `rpi5-gate` flake check) injects a failure at every step and checks that the activation is never reached.
+- **Its test.** `tests/rpi5-gate-test.sh` (the `rpi5-gate` flake check) injects a failure at every guard and checks that the activation is never reached. Its `nix` stub accepts only the exact arguments the script passes (the pinned `rev=` installable and every option), and a successful switch must call `sudo` with exactly the two expected argument vectors.
 
 **Boot surface.**
 
@@ -129,11 +129,11 @@ scripts/rpi5-gate.sh switch rpi5-full <token>
 - the generated `config.txt` is the store file `boot.loader.raspberry-pi.configTxtPackage`, which `install-firmware.sh` copies to `/boot/firmware/config.txt` verbatim on every switch;
 - `os_prefix=nixos/default/` is the same for every generation.
 
-Removing that line would add nothing, and the whole-file compare also catches an edited `os_prefix`. The script finds the running system's generated file from its `switch-to-configuration` (the INSTALL_BOOTLOADER script, then `install-firmware.sh`, then `config.txt`, one match at each step). After activation it checks the whole file unchanged, unless a boot change was accepted. The loader installer is compared as the whole `export INSTALL_BOOTLOADER='…'` line of the wrapper, never as a substring, and an `os_prefix` that is empty, absolute or contains `..` stops the run.
+Removing that line would add nothing, and the whole-file compare also catches an edited `os_prefix`. The script finds the running system's generated file from its `switch-to-configuration` (the INSTALL_BOOTLOADER script, then `install-firmware.sh`, then `config.txt`, one match at each step). After activation it checks the whole file unchanged. The boot diff also shows the running and the gated systems' generated `config.txt` against each other, so a new loader installer shows what it will write; under an accepted boot change, the live `config.txt` after activation must equal the gated system's generated one. The loader installer is compared as the whole `export INSTALL_BOOTLOADER='…'` line of the wrapper, never as a substring, and an `os_prefix` that is empty, absolute or contains `..` stops the run.
 
 Verified on the Pi on 2026-12-13 (read-only): /run/current-system/bin/switch-to-configuration has exactly one `export INSTALL_BOOTLOADER='…'` line in this format.
 
-**If activation fails.** Before it activates, the script prints the one recovery line with `N` filled in. Only the owner runs it:
+**If activation fails.** Before it activates, the script prints the one recovery line with `N` filled in. If the activation unit fails, the script stops; read `/run/current-system` (and `journalctl -u rpi5-gate-switch-to-configuration`) first. Only the owner runs it:
 
 ```bash
 sudo nix-env -p /nix/var/nix/profiles/system --switch-generation N && sudo /nix/var/nix/profiles/system-N-link/bin/switch-to-configuration boot
