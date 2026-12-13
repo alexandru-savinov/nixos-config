@@ -82,7 +82,7 @@ pkgs.testers.nixosTest {
     environment.systemPackages = [ pkgs.sqlite pkgs.jq pkgs.python3 ];
 
     # A stand-in for n8n's port while its REST routes are not up yet: healthz answers 200,
-    # every other path 404 (the first-boot case).
+    # every other path 404 (the first-boot case). Port 5699: 5679 is n8n's task broker.
     environment.etc."n8n-route-stub.py".text = ''
       import http.server
 
@@ -102,7 +102,7 @@ pkgs.testers.nixosTest {
               self.answer()
 
 
-      http.server.HTTPServer(("127.0.0.1", 5679), H).serve_forever()
+      http.server.HTTPServer(("127.0.0.1", 5699), H).serve_forever()
     '';
 
     networking.firewall.allowedTCPPorts = [ 5678 ];
@@ -505,11 +505,11 @@ pkgs.testers.nixosTest {
           stop_n8n()
           machine.succeed(f"rm -f {DB} {DB}-wal {DB}-shm {DB}-journal")
           machine.succeed("systemd-run --unit=n8n-route-stub /run/current-system/sw/bin/python3 /etc/n8n-route-stub.py")
-          machine.wait_for_open_port(5679)
-          machine.succeed(f"{ipt} -t nat -I OUTPUT -p tcp -d 127.0.0.1 --dport 5678 -j REDIRECT --to-ports 5679")
+          machine.wait_for_open_port(5699)
+          machine.succeed(f"{ipt} -t nat -I OUTPUT -p tcp -d 127.0.0.1 --dport 5678 -j REDIRECT --to-ports 5699")
           try:
               machine.succeed("systemctl reset-failed n8n-setup.service n8n.service n8n-admin.service")
-              machine.succeed(f"systemd-run --unit=n8n-route-restore --on-active=75 {ipt} -t nat -D OUTPUT -p tcp -d 127.0.0.1 --dport 5678 -j REDIRECT --to-ports 5679")
+              machine.succeed(f"systemd-run --unit=n8n-route-restore --on-active=75 {ipt} -t nat -D OUTPUT -p tcp -d 127.0.0.1 --dport 5678 -j REDIRECT --to-ports 5699")
               machine.succeed("systemctl start n8n.service")
               pid = prop("n8n.service", "MainPID")
               machine.wait_until_succeeds("test \"$(systemctl show -p ActiveState --value n8n-admin.service)\" = activating", timeout=60)
@@ -524,7 +524,7 @@ pkgs.testers.nixosTest {
               assert int(machine.succeed("journalctl -o cat --no-pager -u n8n-route-stub.service | grep -c 'POST /rest/owner/setup.* 404'").strip()) >= 1
               assert login_eventually("/etc/n8n-admin-password"), "no login after the slow first start"
           finally:
-              machine.execute(f"{ipt} -t nat -D OUTPUT -p tcp -d 127.0.0.1 --dport 5678 -j REDIRECT --to-ports 5679")
+              machine.execute(f"{ipt} -t nat -D OUTPUT -p tcp -d 127.0.0.1 --dport 5678 -j REDIRECT --to-ports 5699")
               machine.execute("systemctl stop n8n-route-restore.timer n8n-route-stub.service")
       check("slow first start keeps n8n", slow_first_start)
 
