@@ -493,12 +493,26 @@ let
           };
         };
         advisoryAssertFails = c: builtins.filter (a: !a.assertion && lib.hasInfix "advisory-check" a.message) c.assertions;
-        componentsOf = c:
+        # ExecStart words with shell (') or systemd (") quoting removed; no argument
+        # in these configs contains a space.
+        argsOf = c:
+          map (w: lib.removePrefix "'" (lib.removeSuffix "'" (lib.removePrefix "\"" (lib.removeSuffix "\"" w))))
+            (lib.splitString " " (toString c.systemd.services.advisory-check.serviceConfig.ExecStart));
+        argAfter = flag: c:
           let
-            ws = lib.splitString " " (toString c.systemd.services.advisory-check.serviceConfig.ExecStart);
-            i = lib.lists.findFirstIndex (w: w == "--components") null ws;
+            ws = argsOf c;
+            i = lib.lists.findFirstIndex (w: w == flag) null ws;
           in
-          if i == null then [ ] else lib.splitString "," (lib.removePrefix "'" (lib.removeSuffix "'" (builtins.elemAt ws (i + 1))));
+          if i == null then null else builtins.elemAt ws (i + 1);
+        componentsOf = c: let v = argAfter "--components" c; in if v == null then [ ] else lib.splitString "," v;
+        # Integrations HA loads at bootstrap whatever the config, and the transitive
+        # manifest dependencies of declared ones.
+        withDeps = mk { services.home-assistant = { enable = true; extraComponents = [ "tplink" "zha" ]; config = { }; }; };
+        # systemd expands % and $ in ExecStart; the URL must reach the script verbatim.
+        withOddUrl = mk {
+          services.advisory-check.feedUrl = "https://alerts.home-assistant.io/a%20b$c";
+          services.home-assistant = { enable = true; config = { }; };
+        };
         svc = withHa.systemd.services.advisory-check;
         sc = svc.serviceConfig;
         tc = withHa.systemd.timers.advisory-check.timerConfig;
@@ -521,7 +535,7 @@ let
           stateDirReadable = (sc.StateDirectoryMode or null) == "0755";
           timer = builtins.elem "timers.target" withHa.systemd.timers.advisory-check.wantedBy
             && tc.Persistent == true && (tc ? OnCalendar) && (tc ? RandomizedDelaySec);
-          haVersionWired = lib.hasInfix "--ha-version ${withHa.services.home-assistant.package.version}" exec;
+          haVersionWired = argAfter "--ha-version" withHa == withHa.services.home-assistant.package.version;
           componentsWired = lib.hasInfix "roborock" exec;
           noHaNoVersion = !(lib.hasInfix "--ha-version" (toString noHa.systemd.services.advisory-check.serviceConfig.ExecStart));
           # An alert for mobile_app (a default_config integration) applies when
@@ -531,6 +545,32 @@ let
           # A HA bump breaks eval until the default_config list is re-derived.
           haVersionPinned = builtins.any (a: lib.hasInfix "2025.11.3" a.message) (advisoryAssertFails bumped)
             && advisoryAssertFails withHa == [ ] && advisoryAssertFails withDefault == [ ];
+          # An alert for backup (loaded at bootstrap, not via default_config) applies.
+          bootstrapIncluded = builtins.all (c: builtins.elem c (componentsOf withHa))
+            [
+              "homeassistant"
+              "persistent_notification"
+              "backup"
+              "automation"
+              "script"
+              "scene"
+              "logger"
+              "system_health"
+              "application_credentials"
+              "hardware"
+              "input_boolean"
+              "input_text"
+              "timer"
+            ];
+          extraComponentDepsExpanded = builtins.all (c: builtins.elem c (componentsOf withDeps))
+            [ "tplink" "zha" "network" "ffmpeg" "stream" "http" "file_upload" "homeassistant_hardware" ];
+          systemdEscaped = lib.hasInfix "%%20" (toString withOddUrl.systemd.services.advisory-check.serviceConfig.ExecStart)
+            && lib.hasInfix "$$c" (toString withOddUrl.systemd.services.advisory-check.serviceConfig.ExecStart);
+          # A finding (exit 1) is reported via status.json and the stamps, not a failed unit.
+          findingNotFailure = toString (sc.SuccessExitStatus or "") == "1";
+          memoryBounded = (sc.MemoryMax or null) == "256M";
+          restartsOnFailure = (sc.Restart or null) == "on-failure" && (sc ? RestartSec)
+            && (svc.startLimitBurst or null) != null && (svc.startLimitIntervalSec or null) != null;
           customComponentsDeclared = builtins.elem "adaptive_lighting" (componentsOf withCustom);
           emptyVersionAsserts = builtins.any (a: !a.assertion && lib.hasInfix "advisory-check" a.message) noVersion.assertions;
           extraHardening = (sc.SystemCallFilter or null) == [ "@system-service" "~@privileged" "~@resources" ]

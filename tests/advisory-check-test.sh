@@ -119,14 +119,14 @@ rc="$(run_case "$d7" --ha-version "2025.10.0" --input-file "${d7}/not-array.json
 assert_eq "2" "$rc" "non-array JSON exit code"
 assert_eq "false" "$(jq -r '.fetch_ok' "${d7}/status.json")" "non-array JSON fetch_ok"
 
-# 8. Empty array -> exit 0, fetch_ok=true, findings=[].
+# 8. Empty array -> an error (a real feed always holds alerts): exit 2, fetch_ok=false,
+#    no stamps.
 d8="$(mktemp -d)"
-rc="$(run_case "$d8" --ha-version "2025.10.0" --input-file "${FIXTURES}/alerts-empty.json")"
-assert_eq "0" "$rc" "empty array exit code"
-assert_eq "true" "$(jq -r '.fetch_ok' "${d8}/status.json")" "empty array fetch_ok"
-assert_eq "0" "$(jq '.findings | length' "${d8}/status.json")" "empty array finding count"
-[[ -f "${d8}/advisory-ok" ]] || fail "empty array should touch advisory-ok"
-[[ -f "${d8}/advisory-clean" ]] || fail "empty array should touch advisory-clean"
+rc="$(run_case "$d8" --ha-version "2025.10.0" --input-file "${FIXTURES}/alerts-empty.json" 2> /dev/null)"
+assert_eq "2" "$rc" "empty array exit code"
+assert_eq "false" "$(jq -r '.fetch_ok' "${d8}/status.json")" "empty array fetch_ok"
+[[ ! -e "${d8}/advisory-ok" ]] || fail "empty array must not touch advisory-ok"
+[[ ! -e "${d8}/advisory-clean" ]] || fail "empty array must not touch advisory-clean"
 
 # 9. No HA version (HA disabled on host) -> exit 0, ha_version=null.
 d9="$(mktemp -d)"
@@ -191,7 +191,9 @@ assert_eq "0 " "$(lb 2023.12.0)" "below every lower bound"
 # 14. Feed schema changes fail closed (exit 2, fetch_ok=false, no fresh stamps), never
 #     "rangeless" or "no match". Each feed is one alert; running 2025.10.0.
 fails_closed() {
-  local label="$1" feed="$2" d rc
+  # Optional third argument: a substring the error message must contain, so the
+  # case fails for its own reason and not an earlier one.
+  local label="$1" feed="$2" want="${3:-}" d rc
   d="$(mktemp -d)"
   printf '%s\n' "$feed" > "${d}/feed.json"
   rc="$(run_case "$d" --ha-version "2025.10.0" --components "zha" --input-file "${d}/feed.json" 2> "${d}/stderr")"
@@ -199,16 +201,22 @@ fails_closed() {
   assert_eq "false" "$(jq -r '.fetch_ok' "${d}/status.json")" "${label} fetch_ok"
   [[ ! -e "${d}/advisory-ok" ]] || fail "${label} must not touch advisory-ok"
   [[ ! -e "${d}/advisory-clean" ]] || fail "${label} must not touch advisory-clean"
+  if [[ -n "$want" ]]; then
+    grep -qF -- "$want" "${d}/stderr" || fail "${label} message: want '${want}', got: $(cat "${d}/stderr")"
+  fi
 }
-core='"integrations":[{"package":"homeassistant"}]'
+# Every inline alert carries valid id/title/alert_url so it fails only for the
+# shape under test.
+base='"title":"t","alert_url":"https://alerts.home-assistant.io/alerts/a/"'
+core="${base}"',"integrations":[{"package":"homeassistant"}]'
 fails_closed "string range" '[{"id":"a",'"$core"',"homeassistant":"<2026.1.0"}]'
 fails_closed "array range" '[{"id":"a",'"$core"',"homeassistant":["2025.1.0","2026.1.0"]}]'
 fails_closed "numeric bound" '[{"id":"a",'"$core"',"homeassistant":{"package":"homeassistant","min":2025.1}}]'
 fails_closed "object bound" '[{"id":"a",'"$core"',"homeassistant":{"package":"homeassistant","max":{"v":"2026.1.0"}}}]'
 fails_closed "empty-string bound" '[{"id":"a",'"$core"',"homeassistant":{"package":"homeassistant","min":"","max":""}}]'
 # An integration entry without a non-empty string package (field renamed).
-fails_closed "renamed package field" '[{"id":"a","integrations":[{"domain":"zha"}],"homeassistant":{"package":"homeassistant","min":"2024.1.0"}}]'
-fails_closed "non-array integrations" '[{"id":"a","integrations":"zha","homeassistant":{"package":"homeassistant","min":"2024.1.0"}}]'
+fails_closed "renamed package field" '[{"id":"a",'"$base"',"integrations":[{"domain":"zha"}],"homeassistant":{"package":"homeassistant","min":"2024.1.0"}}]'
+fails_closed "non-array integrations" '[{"id":"a",'"$base"',"integrations":"zha","homeassistant":{"package":"homeassistant","min":"2024.1.0"}}]'
 # Every bound is parsed before the comparison: below min, the unparseable upper bound
 # still fails; an unparseable secondary key fails even when the primary one parses.
 fails_closed "unparseable upper below min" '[{"id":"a",'"$core"',"homeassistant":{"package":"homeassistant","min":"2026.1.0","resolved_in_version":"2026.6.0-beta"}}]'
@@ -219,6 +227,22 @@ fails_closed "unparseable secondary upper" '[{"id":"a",'"$core"',"homeassistant"
 fails_closed "unknown bound key" '[{"id":"a",'"$core"',"homeassistant":{"package":"homeassistant","fixed_in":"2026.1.0"}}]'
 fails_closed "inverted range" '[{"id":"a",'"$core"',"homeassistant":{"package":"homeassistant","min":"2026.1.0","resolved_in_version":"2025.1.0"}}]'
 fails_closed "empty range" '[{"id":"a",'"$core"',"homeassistant":{"package":"homeassistant","min":"2026.1.0","max":"2026.1.0"}}]'
+# Top-level keys are allowlisted: a renamed "homeassistant" must not read as unranged.
+ranged='"homeassistant":{"package":"homeassistant","min":"2024.1.0"}'
+fails_closed "renamed homeassistant key" '[{"id":"a",'"$core"',"home_assistant":{"package":"homeassistant","min":"2024.1.0"}}]' "unknown alert key"
+fails_closed "unknown top-level key" '[{"id":"a",'"$core"','"$ranged"',"severity":"high"}]' "unknown alert key"
+# A feed with alerts but none carrying a range is a schema change, not "all clear".
+fails_closed "no alert ranged" '[{"id":"a",'"$core"'},{"id":"b",'"$core"',"homeassistant":null}]' "no alert carries a homeassistant range"
+# A feed must hold at least one alert.
+fails_closed "empty array" '[]' "no alerts"
+# id, title and alert_url are strings of bounded length; alert_url is on the alerts site.
+long="$(printf 'x%.0s' $(seq 1 513))"
+fails_closed "numeric id" '[{"id":7,'"$core"','"$ranged"'}]' "id"
+fails_closed "missing title" '[{"id":"a","alert_url":"https://alerts.home-assistant.io/alerts/a/","integrations":[{"package":"homeassistant"}],'"$ranged"'}]' "title"
+fails_closed "long title" '[{"id":"a","title":"'"$long"'","alert_url":"https://alerts.home-assistant.io/alerts/a/","integrations":[{"package":"homeassistant"}],'"$ranged"'}]' "title"
+fails_closed "javascript url" '[{"id":"a","title":"t","alert_url":"javascript:alert(1)","integrations":[{"package":"homeassistant"}],'"$ranged"'}]' "alert_url"
+fails_closed "foreign url" '[{"id":"a","title":"t","alert_url":"https://alerts.home-assistant.io.example.net/a/","integrations":[{"package":"homeassistant"}],'"$ranged"'}]' "alert_url"
+fails_closed "http url" '[{"id":"a","title":"t","alert_url":"http://alerts.home-assistant.io/alerts/a/","integrations":[{"package":"homeassistant"}],'"$ranged"'}]' "alert_url"
 # A blank feed (a newline only) and a 0-byte feed.
 fails_closed "blank feed" ''
 d14="$(mktemp -d)"
@@ -239,7 +263,7 @@ rc="$(run_case "$d15b" --ha-version "2025.10.0" --input-file "${FIXTURES}/alerts
 order() {
   local d rc
   d="$(mktemp -d)"
-  printf '%s\n' "[{\"id\":\"o\",\"integrations\":[{\"package\":\"homeassistant\"}],\"homeassistant\":{\"package\":\"homeassistant\",\"min\":\"$2\",\"resolved_in_version\":\"$3\"}}]" > "${d}/feed.json"
+  printf '%s\n' "[{\"id\":\"o\",\"title\":\"t\",\"alert_url\":\"https://alerts.home-assistant.io/alerts/o/\",\"integrations\":[{\"package\":\"homeassistant\"}],\"homeassistant\":{\"package\":\"homeassistant\",\"min\":\"$2\",\"resolved_in_version\":\"$3\"}}]" > "${d}/feed.json"
   rc="$(run_case "$d" --ha-version "$1" --input-file "${d}/feed.json")"
   printf '%s' "$rc"
 }
@@ -252,5 +276,28 @@ assert_eq "1" "$(order 2026.3.0rc2 2026.3.0rc1 2026.3.0)" "rc below release"
 assert_eq "1" "$(order 2026.1.0b2 2026.1.0b2 2026.1.0b10)" "b2 at min"
 assert_eq "1" "$(order 2026.1.0b9 2026.1.0b2 2026.1.0b10)" "b9 below b10"
 assert_eq "0" "$(order 2026.1.0b10 2026.1.0b2 2026.1.0b10)" "b10 at fix"
+
+# 17. The fetch bounds its size and retries: a stub curl on PATH records its
+#     arguments and serves a fixture.
+d17="$(mktemp -d)"
+mkdir "${d17}/bin"
+cat > "${d17}/bin/curl" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$@" > "${STUB_ARGS}"
+out=""
+while [[ $# -gt 0 ]]; do
+  if [[ "$1" == "--output" ]]; then out="$2"; shift 2; else shift; fi
+done
+cp "${STUB_FEED}" "$out"
+STUB
+chmod +x "${d17}/bin/curl"
+rc=0
+PATH="${d17}/bin:${PATH}" STUB_ARGS="${d17}/args" STUB_FEED="${FIXTURES}/alerts-valid.json" \
+  bash "$SCRIPT" --state-dir "$d17" --host "test-host" --ha-version "2025.11.0" --feed-url "https://alerts.home-assistant.io/alerts.json" || rc=$?
+assert_eq "0" "$rc" "stub fetch exit code"
+args="$(tr '\n' ' ' < "${d17}/args")"
+for want in "--max-filesize 5M" "--retry 3" "--retry-connrefused" "--proto =https" "--fail"; do
+  [[ " ${args}" == *" ${want} "* ]] || fail "curl arguments lack '${want}': ${args}"
+done
 
 printf 'PASS: all advisory-check tests passed\n'
