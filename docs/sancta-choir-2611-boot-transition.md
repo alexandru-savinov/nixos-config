@@ -11,7 +11,7 @@ Requirements:
 
 ## Keep 25.11 as the default and boot 26.11 once
 
-GRUB on sancta-choir supports a one-shot entry: `grub.cfg` uses `load_env` and `next_entry`, and `grub-reboot` is installed. NixOS writes entry 0 ("NixOS") as the system profile's current generation, so the profile stays on 25.11 while 26.11 gets its own entry. Every command below stops on failure; any abort here leaves 25.11 untouched.
+GRUB on sancta-choir supports a one-shot entry: `grub.cfg` uses `load_env` and `next_entry`, and `grub-reboot` is installed. NixOS writes entry 0 ("NixOS") as the system profile's current generation, so the profile stays on 25.11 while 26.11 gets its own entry. Every command below stops on failure. The block can be re-run: it reuses a generation that already points at 26.11, and an exit at any point puts the system profile back on the running 25.11, so the next menu rewrite still makes 25.11 entry 0.
 
 ```bash
 set -euo pipefail
@@ -20,17 +20,27 @@ nixos-rebuild build --flake .#sancta-choir --max-jobs 1 --cores 1
 NEW=$(readlink -f result)
 CUR=$(readlink -f /run/current-system)                 # the running 25.11
 CURLINK=$(readlink /nix/var/nix/profiles/system)       # system-<N>-link
-nix-env -p /nix/var/nix/profiles/system --set "$NEW"   # prints nothing
-# The new generation is the single system-*-link that resolves to $NEW.
-links=()
-for l in /nix/var/nix/profiles/system-*-link; do
-  [ "$(readlink -f "$l")" = "$NEW" ] && links+=("$l")
-done
-[ "${#links[@]}" -eq 1 ] || { echo "abort: ${#links[@]} links resolve to NEW"; exit 1; }
-NEWGEN=$(basename "${links[0]}" -link); NEWGEN=${NEWGEN#system-}
+CURGEN=${CURLINK//[!0-9]/}
+[ "$(readlink -f /nix/var/nix/profiles/system)" = "$CUR" ] || { echo "abort: profile is not the running 25.11"; exit 1; }
+# From here on, any exit puts the profile back on the running 25.11.
+trap 'nix-env -p /nix/var/nix/profiles/system --switch-generation "$CURGEN"' EXIT
+newlinks() {
+  for l in /nix/var/nix/profiles/system-*-link; do
+    if [ "$(readlink -f "$l")" = "$NEW" ]; then echo "$l"; fi
+  done | sort -V
+}
+# Reuse a generation that already resolves to $NEW (a re-run); otherwise create one.
+mapfile -t links < <(newlinks)
+if [ "${#links[@]}" -eq 0 ]; then
+  nix-env -p /nix/var/nix/profiles/system --set "$NEW"   # prints nothing
+  mapfile -t links < <(newlinks)
+fi
+[ "${#links[@]}" -ge 1 ] || { echo "abort: no generation resolves to NEW"; exit 1; }
+NEWGEN=$(basename "${links[-1]}" -link); NEWGEN=${NEWGEN#system-}   # the highest
 # Point the profile back at the running 25.11 and rewrite the menu from it.
-nix-env -p /nix/var/nix/profiles/system --switch-generation "${CURLINK//[!0-9]/}"
+nix-env -p /nix/var/nix/profiles/system --switch-generation "$CURGEN"
 [ "$(readlink -f /nix/var/nix/profiles/system)" = "$CUR" ] || { echo "abort: profile is not 25.11"; exit 1; }
+trap - EXIT
 /nix/var/nix/profiles/system/bin/switch-to-configuration boot   # entry 0 = 25.11
 # Take the 26.11 entry's title verbatim from grub.cfg (exactly one match).
 mapfile -t titles < <(sed -n "s/^ *menuentry \"\(NixOS - Configuration $NEWGEN (.*)\)\" .*/\1/p" /boot/grub/grub.cfg)
