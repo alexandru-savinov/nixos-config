@@ -250,6 +250,9 @@ fi
 G=$(readlink "$PROFILE")
 [[ $G =~ ^(.*/)?system-([0-9]+)-link$ ]] || die "cannot read the system generation from $PROFILE ($G)" # GUARD generation
 N=${BASH_REMATCH[2]}
+# The recovery line must name the running system: a profile left on another generation
+# (an earlier failed activation, a manual boot or test) would make it a no-op.
+[ "$(readlink -e "$PROFILE")" = "$CUR" ] || die "the system profile ($G) is not the running system; restore it before switching" # GUARD profile-current
 cp "$FIRMWARE/config.txt" "$TMP/config.txt.before"
 tree || die "the checkout is no longer clean" # GUARD clean-end
 [ "$(git rev-parse HEAD)" = "$REV" ] || die "HEAD moved" # GUARD head-end
