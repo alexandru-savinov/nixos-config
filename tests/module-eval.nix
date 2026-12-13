@@ -460,8 +460,20 @@ let
         choir = self.nixosConfigurations.sancta-choir.config;
         stampPath = choir.services.sancta-soc-page.stampPath;
         sc = choir.systemd.services.sancta-soc-page.serviceConfig;
+        # First deploy: no stamp exists until the page has run once, and the
+        # timer's first OnCalendar can be a day away. The trigger starts one
+        # real run (never a seeded stamp) only while the stamp is absent.
+        first = choir.systemd.services.sancta-soc-page-first-run or { };
         contract = builtins.fromTOML (builtins.readFile ../hosts/sancta-choir/vigil-contracts/soc-page.toml);
         checks = {
+          firstRunWanted = builtins.elem "multi-user.target" (first.wantedBy or [ ]);
+          firstRunCondition = (first.unitConfig.ConditionPathExists or null) == "!${stampPath}";
+          firstRunStartsPage = (first.serviceConfig.Type or null) == "oneshot"
+            && builtins.match "/nix/store/[^ ]+/bin/systemctl start --no-block sancta-soc-page[.]service"
+            (toString (first.serviceConfig.ExecStart or "")) != null;
+          # The page itself stays timer-only: wanted by multi-user.target it
+          # would rerun on every switch and boot, not once.
+          pageTimerOnly = !(builtins.elem "multi-user.target" (choir.systemd.services.sancta-soc-page.wantedBy or [ ]));
           stampPathOption = stampPath == "/var/lib/sancta-soc-page/last-success";
           stateDir = (sc.StateDirectory or null) == "sancta-soc-page" && (sc.StateDirectoryMode or null) == "0755";
           execStopPost = builtins.any (e: nixpkgs.lib.hasSuffix "sancta-soc-page-stamp.sh" (toString e)) (nixpkgs.lib.toList (sc.ExecStopPost or [ ]));
