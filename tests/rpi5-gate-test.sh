@@ -303,6 +303,7 @@ scen boot-booted; T=$(token); ln -sfn "$TOP" "$C/booted"; run switch rpi5-full "
 scen boot-loader; T=$(token); cp "$LOADER_SH" "$S/$(h 9)-nixos-generations-builder.sh"; printf '#!/bin/sh\n# INSTALL_BOOTLOADER=%s/%s-nixos-generations-builder.sh -g 4\n' "$S" "$(h 9)" > "$CUR/bin/switch-to-configuration"; run switch rpi5-full "$T"; expect_stop "boot: a new loader installer" "only the owner"
 scen unreadable; T=$(token); chmod 000 "$CUR/kernel-params"; run switch rpi5-full "$T"; chmod 644 "$CUR/kernel-params"; expect_stop "an unreadable file stops" "cannot compare kernel-params"
 scen generation; T=$(token); ln -sfn not-a-generation "$C/profiles/system"; run switch rpi5-full "$T"; expect_stop "generation" "cannot read the system generation"
+scen profile-current; T=$(token); mkdir -p "$S/$(h 9)-other-system"; ln -sfn "$S/$(h 9)-other-system" "$C/profiles/system-383-link"; ln -sfn system-383-link "$C/profiles/system"; run switch rpi5-full "$T"; expect_stop "profile-current: the profile is not the running system" "not the running system"
 scen clean-end; T=$(token); echo "dirty_from=3" > "$C/scenario"; run switch rpi5-full "$T"; expect_stop "clean-end" "no longer clean"
 scen head-end; T=$(token); echo "rev_moves_from=4" > "$C/scenario"; run switch rpi5-full "$T"; expect_stop "head-end" "HEAD moved"
 
