@@ -281,8 +281,9 @@ assert_eq "0" "$(order 2026.1.0b10 2026.1.0b2 2026.1.0b10)" "b10 at fix"
 #     arguments and serves a fixture.
 d17="$(mktemp -d)"
 mkdir "${d17}/bin"
-cat > "${d17}/bin/curl" <<'STUB'
-#!/usr/bin/env bash
+# The shebang names the running bash: the Nix build sandbox has no /usr/bin/env.
+printf '#!%s\n' "$BASH" > "${d17}/bin/curl"
+cat >> "${d17}/bin/curl" <<'STUB'
 printf '%s\n' "$@" > "${STUB_ARGS}"
 out=""
 while [[ $# -gt 0 ]]; do
