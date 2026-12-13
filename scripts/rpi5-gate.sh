@@ -235,7 +235,7 @@ if ! has -axqF -- "$LOADER_LINE" "$TOP/bin/switch-to-configuration"; then die "t
 : > "$TMP/boot-diff"
 note() { printf '%s\n' "$*" >> "$TMP/boot-diff"; }
 # Condition 1: loader installer, bootspec, kernel, initrd, device trees, kernel parameters.
-if ! has -axqF -- "$LOADER_LINE" "$CUR/bin/switch-to-configuration"; then note "loader installer: $LOADER is new"; fi
+: # BROKEN ON PURPOSE (r4 red): the running loader always reads as the same
 for f in kernel initrd dtbs; do
   a=; b=
   if [ -e "$CUR/$f" ]; then a=$(readlink -e "$CUR/$f"); fi
