@@ -423,9 +423,12 @@ pkgs.testers.nixosTest {
       # install path, which updates the password) but neither fails it nor stops n8n.
       # BEGIN IMMEDIATE blocks writers only, so the step's reads pass and its UPDATE
       # meets the lock.
+      # Absolute paths: a systemd-run unit has no NixOS PATH (a bare sleep is not found
+      # and the lock would end at once). The holder must still be active at the start.
       def admin_waits_for_lock():
-          machine.succeed(f"systemd-run --unit=n8n-lock-holder -p User=n8n sh -c \"(echo 'BEGIN IMMEDIATE;'; sleep 8; echo 'COMMIT;') | /run/current-system/sw/bin/sqlite3 -batch -init /dev/null {DB}\"")
+          machine.succeed(f"systemd-run --unit=n8n-lock-holder -p User=n8n sh -c \"(echo 'BEGIN IMMEDIATE;'; /run/current-system/sw/bin/sleep 8; echo 'COMMIT;') | /run/current-system/sw/bin/sqlite3 -batch -init /dev/null {DB}\"")
           machine.sleep(2)
+          machine.succeed("systemctl is-active --quiet n8n-lock-holder.service")
           machine.succeed("systemctl reset-failed n8n-admin.service; systemctl start n8n-admin.service")
           assert prop("n8n-admin.service", "Result") == "success", prop("n8n-admin.service", "Result")
           machine.sleep(3)
