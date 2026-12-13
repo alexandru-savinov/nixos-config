@@ -498,6 +498,39 @@ let
       if failed == [ ] then true
       else builtins.throw "FAIL: advisory-check — failed checks: ${builtins.toJSON failed}";
 
+    # A failed or stopped SOC page rebuild reaches vigil: the unit's ExecStopPost writes a
+    # stamp outside /var/lib/sancta, and the soc-page contract ages it.
+    sancta-soc-page-stamp-contract =
+      let
+        choir = self.nixosConfigurations.sancta-choir.config;
+        stampPath = choir.services.sancta-soc-page.stampPath;
+        sc = choir.systemd.services.sancta-soc-page.serviceConfig;
+        # First deploy: no stamp exists until the page has run once, and the
+        # timer's first OnCalendar can be a day away. The trigger starts one
+        # real run (never a seeded stamp) only while the stamp is absent.
+        first = choir.systemd.services.sancta-soc-page-first-run or { };
+        contract = builtins.fromTOML (builtins.readFile ../hosts/sancta-choir/vigil-contracts/soc-page.toml);
+        checks = {
+          firstRunWanted = builtins.elem "multi-user.target" (first.wantedBy or [ ]);
+          firstRunCondition = (first.unitConfig.ConditionPathExists or null) == "!${stampPath}";
+          firstRunStartsPage = (first.serviceConfig.Type or null) == "oneshot"
+            && builtins.match "/nix/store/[^ ]+/bin/systemctl start --no-block sancta-soc-page[.]service"
+            (toString (first.serviceConfig.ExecStart or "")) != null;
+          # The page itself stays timer-only: wanted by multi-user.target it
+          # would rerun on every switch and boot, not once.
+          pageTimerOnly = !(builtins.elem "multi-user.target" (choir.systemd.services.sancta-soc-page.wantedBy or [ ]));
+          stampPathOption = stampPath == "/var/lib/sancta-soc-page/last-success";
+          stateDir = (sc.StateDirectory or null) == "sancta-soc-page" && (sc.StateDirectoryMode or null) == "0755";
+          execStopPost = builtins.any (e: nixpkgs.lib.hasSuffix "sancta-soc-page-stamp.sh" (toString e)) (nixpkgs.lib.toList (sc.ExecStopPost or [ ]));
+          stampEnv = builtins.elem "SANCTA_SOC_STAMP=${stampPath}" (sc.Environment or [ ]);
+          contractAge = contract.contract.verifica == "age" && contract.contract.prag == "26h";
+          contractTinta = contract.contract.tinta == stampPath;
+        };
+        failed = builtins.attrNames (nixpkgs.lib.filterAttrs (_: v: !v) checks);
+      in
+      if failed == [ ] then true
+      else builtins.throw "FAIL: sancta-soc-page stamp contract — failed checks: ${builtins.toJSON failed}";
+
     # The state directory is private to the service user (Mythos G 12-08 item 5,
     # SOC 12-11 item 3). Shape only: tests/n8n-declarative.nix checks the modes
     # on a fresh VM, with community packages on (the .n8n/nodes handoff).
@@ -584,7 +617,7 @@ let
             && curls != [ ] && builtins.all (l: lib.hasInfix "--max-time" l) curls;
           # Upgrade-path modes: .n8n and the database files are tightened on every start, as n8n.
           upgradeModes = lib.hasInfix "as_n8n chmod 0700 /var/lib/n8n/.n8n\n" pre
-            && lib.hasInfix "-name 'database.sqlite*' -type f -exec chmod 0600 {} +" pre;
+            && lib.hasInfix "as_n8n ${builtins.unsafeDiscardStringContext "${cfg.services.n8n-tailscale.tightenDbScript}"} /var/lib/n8n/.n8n" pre;
           # Sync refuses an empty key before exporting it.
           syncKeyGuard = lib.hasInfix "if [[ -z \"$N8N_ENCRYPTION_KEY\" ]]; then" syncScript
             && lib.hasInfix "export N8N_ENCRYPTION_KEY" syncScript;
@@ -2975,7 +3008,7 @@ let
             !off.sancta.studio.n8n.enable
             && !off.services.n8n-tailscale.enable
             && !off.services.n8n.enable
-            && off.services.vigil.expectedContracts == 16
+            && off.services.vigil.expectedContracts == 17
             && !(builtins.elem "n8n" (builtins.fromJSON off.systemd.services.vigil.environment.VIGIL_PUBLIC_NAMES));
           wallsPresentWhileOff = holds off modelWall && holds off bindWall;
 
@@ -2992,7 +3025,7 @@ let
             && n8nCfg.communityPackages == [ ]
             && n8nCfg.allowBuiltinModules == [ ]
             && n8nCfg.blockEnvAccessInCode
-            && onCfg.services.vigil.expectedContracts == 17
+            && onCfg.services.vigil.expectedContracts == 18
             && builtins.elem "n8n" (builtins.fromJSON onCfg.systemd.services.vigil.environment.VIGIL_PUBLIC_NAMES)
             && holds onCfg modelWall && holds onCfg bindWall && holds onCfg keyGate;
 
