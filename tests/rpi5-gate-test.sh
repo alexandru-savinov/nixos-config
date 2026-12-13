@@ -126,6 +126,16 @@ EOF
 #!$REAL/bash
 . "$C/scenario"
 env > "$C/nix.env"
+# The exact argument vector of each call the script makes; anything else exits 2.
+F="git+file://$C/checkout?ref=HEAD&rev=\${rev:-$REV}#nixosConfigurations.rpi5-full.config.system.build"
+TTL="[--no-update-lock-file][--option][narinfo-cache-positive-ttl][0][--option][narinfo-cache-negative-ttl][0][--option][allow-import-from-derivation][false]"
+EV="[eval][--raw][--no-update-lock-file][--option][allow-import-from-derivation][false]"
+a=\$(printf '[%s]' "\$@")
+case "\$a" in
+  "[config][show][fallback]" | "[build][--dry-run]\$TTL[\$F.toplevel]" | "\$EV[\$F.toplevel.drvPath]" | "\$EV[\$F.installBootLoader]") ;;
+  "[build][--out-link][\$3][--print-out-paths]\$TTL[--option][builders][][\$F.toplevel]") ;;
+  *) echo "unexpected nix argv: \$a" >&2; exit 2 ;;
+esac
 case "\$1 \$2" in
   "config show") echo "\${fallback:-false}" ;;
   "build --dry-run")
