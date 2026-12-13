@@ -755,9 +755,11 @@ in
               | curl -s --max-time 10 -w '\n%{http_code}' -X POST -H "Content-Type: application/json" -d @- http://127.0.0.1:${toString cfg.port}/rest/owner/setup || true)
             CODE=''${OUT##*$'\n'}
             RESPONSE=''${OUT%$'\n'*}
-            # 200: done. 400: refused (password policy, or an owner already set up); a
-            # retry would not change it. Anything else: routes not up yet.
-            if [[ "$CODE" == 200 || "$CODE" == 400 ]]; then break; fi
+            # 200 with the new user's id: done. 400: refused (password policy, or an owner
+            # already set up); a retry would not change it. Anything else, including a 200
+            # without an id while n8n is still migrating: routes not up yet, retry.
+            if [[ "$CODE" == 200 ]] && printf '%s' "$RESPONSE" | jq -e '.data.id' >/dev/null 2>&1; then break; fi
+            if [[ "$CODE" == 400 ]]; then break; fi
             sleep 2
           done
           if ! printf '%s' "$RESPONSE" | jq -e '.data.id' >/dev/null 2>&1; then
