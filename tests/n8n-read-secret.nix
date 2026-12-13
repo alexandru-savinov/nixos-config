@@ -13,11 +13,11 @@ pkgs.runCommand "n8n-read-secret-tests"
   ok() { echo "ok:   $1"; }
   bad() { echo "FAIL: $1"; fail=1; }
   expect_value() { # name file expected
-    if out=$(${reader} "$2" 2>/dev/null) && [ "$out" = "$3" ]; then ok "$1"; else bad "$1 (got rc=$? out=[$out])"; fi
+    if got=$(${reader} "$2" 2>/dev/null) && [ "$got" = "$3" ]; then ok "$1"; else bad "$1 (got rc=$? out=[$got])"; fi
   }
   expect_failure() { # name file
-    if out=$(${reader} "$2" 2>/dev/null); then bad "$1 (exit 0, out=[$out])"
-    elif [ -n "$out" ]; then bad "$1 (printed output on failure)"
+    if got=$(${reader} "$2" 2>/dev/null); then bad "$1 (exit 0, out=[$got])"
+    elif [ -n "$got" ]; then bad "$1 (printed output on failure)"
     else ok "$1"; fi
   }
   printf '  abc123 \t\r\n' > padded
@@ -32,5 +32,5 @@ pkgs.runCommand "n8n-read-secret-tests"
   expect_failure "empty file fails" empty
   expect_failure "blank-only file fails" blank
   [ "$fail" = 0 ] || exit 1
-  touch $out
+  touch "$out"
 ''
