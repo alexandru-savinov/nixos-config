@@ -44,7 +44,7 @@ jobs:
               uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
               with:
                   # Cache key based on flake.lock - changes when dependencies update
-                  primary-key: nix-v7-${{ runner.os }}-check-${{ hashFiles('flake.lock') }}
+                  primary-key: nix-v7-${{ runner.os }}-check-${{ hashFiles('flake.lock') }}-miss-probe
                   # On a primary-key miss (any flake.lock change), restore only the
                   # newest cache for this job. Restoring every cache under the shared
                   # prefix ran serially (~1.4 GB, ~3 min each) and could exceed the timeout.
@@ -160,7 +160,7 @@ jobs:
             - name: Cache Nix Store
               uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
               with:
-                  primary-key: nix-v7-${{ runner.os }}-build-x86-${{ hashFiles('flake.lock') }}
+                  primary-key: nix-v7-${{ runner.os }}-build-x86-${{ hashFiles('flake.lock') }}-miss-probe
                   # On a primary-key miss (any flake.lock change), restore only the
                   # newest cache for this job. Restoring every cache under the shared
                   # prefix ran serially (~1.4 GB, ~3 min each) and could exceed the timeout.
@@ -231,7 +231,7 @@ jobs:
             - name: Cache Nix Store
               uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
               with:
-                  primary-key: nix-v7-${{ runner.os }}-scripts-${{ matrix.script }}-${{ hashFiles('flake.lock') }}
+                  primary-key: nix-v7-${{ runner.os }}-scripts-${{ matrix.script }}-${{ hashFiles('flake.lock') }}-miss-probe
                   # On a primary-key miss (any flake.lock change), restore only the
                   # newest cache for this job. Restoring every cache under the shared
                   # prefix ran serially (~1.4 GB, ~3 min each) and could exceed the timeout.
@@ -268,7 +268,7 @@ jobs:
             - name: Cache Nix Store
               uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
               with:
-                  primary-key: nix-v7-${{ runner.os }}-aarch64-${{ hashFiles('flake.lock') }}
+                  primary-key: nix-v7-${{ runner.os }}-aarch64-${{ hashFiles('flake.lock') }}-miss-probe
                   # On a primary-key miss (any flake.lock change), restore only the
                   # newest cache for this job. Restoring every cache under the shared
                   # prefix ran serially (~1.4 GB, ~3 min each) and could exceed the timeout.
