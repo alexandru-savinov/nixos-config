@@ -63,6 +63,7 @@ fi
 
 tmp_feed=""
 tmp_status=""
+# shellcheck disable=SC2329 # invoked by the EXIT trap below
 cleanup() {
   if [[ -n "$tmp_feed" ]]; then rm -f -- "$tmp_feed"; fi
   if [[ -n "$tmp_status" ]]; then rm -f -- "$tmp_status"; fi
@@ -121,8 +122,16 @@ else
 fi
 
 IFS= read -r -d '' jq_filter <<'EOF' || true
+# A version this parser does not understand (no regex match, or a pre-release
+# label other than dev/a/b/rc, e.g. "2024.6.x") is an error, never "no match": the
+# error reaches the jq failure path below (fetch_ok=false, exit 2), so an odd
+# bound in the feed or an odd running version can never be reported as clean.
 def parse_ver:
-  capture("^(?<maj>[0-9]+)(?:\\.(?<min>[0-9]+))?(?:\\.(?<pat>[0-9]+))?(?:\\.(?<rev>[0-9]+))?(?:\\.?(?<pre>[a-zA-Z]+)(?<prenum>[0-9]*))?$")
+  . as $v
+  | (if type == "string" then
+       capture("^(?<maj>[0-9]+)(?:\\.(?<min>[0-9]+))?(?:\\.(?<pat>[0-9]+))?(?:\\.(?<rev>[0-9]+))?(?:\\.?(?<pre>[a-zA-Z]+)(?<prenum>[0-9]*))?$")
+     else empty end)
+    // error("unparseable version: \($v | tostring)")
   | [
       (.maj | tonumber),
       ((.min // "0") | tonumber),
@@ -133,7 +142,7 @@ def parse_ver:
        elif .pre == "a" then 1
        elif .pre == "b" then 2
        elif .pre == "rc" then 3
-       else 3 end),
+       else error("unparseable version: \($v | tostring)") end),
       (if (.prenum // "") == "" then 0 else (.prenum | tonumber) end)
     ];
 
@@ -186,8 +195,10 @@ else
 end
 EOF
 
-if ! findings_json="$(jq -s --arg ha_version "$ha_version" --arg components_csv "$components" "$jq_filter" "$feed_file")"; then
-  printf 'advisory-check: failed to parse alerts JSON\n' >&2
+# Empty output (no array at all) is a failure too, never an implicit "no findings".
+if ! findings_json="$(jq -s --arg ha_version "$ha_version" --arg components_csv "$components" "$jq_filter" "$feed_file")" \
+  || [[ -z "$findings_json" ]]; then
+  printf 'advisory-check: failed to evaluate alerts (malformed feed or unparseable version)\n' >&2
   write_status false "[]"
   exit 2
 fi

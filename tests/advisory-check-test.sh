@@ -120,4 +120,31 @@ d12="$(mktemp -d)"
 rc="$(run_case "$d12" --ha-version "2026.12.2" --components "" --input-file "${FIXTURES}/alerts-integration-range.json")"
 assert_eq "0" "$rc" "patched core exit code"
 
+# 11. A feed bound the parser does not understand fails the check (fail closed):
+#     exit 2, fetch_ok=false, no fresh stamps, a message naming the value.
+d13="$(mktemp -d)"
+rc="$(run_case "$d13" --ha-version "2025.10.0" --input-file "${FIXTURES}/alerts-unparseable-bound.json" 2> "${d13}/stderr")"
+assert_eq "2" "$rc" "unparseable bound exit code"
+assert_eq "false" "$(jq -r '.fetch_ok' "${d13}/status.json")" "unparseable bound fetch_ok"
+[[ ! -e "${d13}/advisory-ok" ]] || fail "unparseable bound must not touch advisory-ok"
+[[ ! -e "${d13}/advisory-clean" ]] || fail "unparseable bound must not touch advisory-clean"
+grep -q 'unparseable version: 2026.6.0-beta' "${d13}/stderr" || fail "unparseable bound message: $(cat "${d13}/stderr")"
+
+# 11b. An unknown pre-release label ("2026.6.x") is not guessed at; it fails the same way.
+d15="$(mktemp -d)"
+rc="$(run_case "$d15" --ha-version "2025.10.0" --input-file "${FIXTURES}/alerts-unknown-prerelease.json" 2> "${d15}/stderr")"
+assert_eq "2" "$rc" "unknown pre-release exit code"
+assert_eq "false" "$(jq -r '.fetch_ok' "${d15}/status.json")" "unknown pre-release fetch_ok"
+[[ ! -e "${d15}/advisory-ok" ]] || fail "unknown pre-release must not touch advisory-ok"
+grep -q 'unparseable version: 2026.6.x' "${d15}/stderr" || fail "unknown pre-release message: $(cat "${d15}/stderr")"
+
+# 12. An unparseable running version fails the check the same way.
+d14="$(mktemp -d)"
+rc="$(run_case "$d14" --ha-version "v2025.10" --input-file "${FIXTURES}/alerts-valid.json" 2> "${d14}/stderr")"
+assert_eq "2" "$rc" "unparseable ha-version exit code"
+[[ -f "${d14}/status.json" ]] || fail "unparseable ha-version must write status.json"
+assert_eq "false" "$(jq -r '.fetch_ok' "${d14}/status.json")" "unparseable ha-version fetch_ok"
+[[ ! -e "${d14}/advisory-ok" ]] || fail "unparseable ha-version must not touch advisory-ok"
+grep -q 'unparseable version: v2025.10' "${d14}/stderr" || fail "unparseable ha-version message: $(cat "${d14}/stderr")"
+
 printf 'PASS: all advisory-check tests passed\n'
