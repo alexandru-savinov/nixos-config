@@ -474,10 +474,19 @@ let
         checks = {
           evalsWithHa = forceEval withHa;
           evalsWithoutHa = forceEval noHa;
-          hardened = sc.Type == "oneshot" && sc.DynamicUser == true && sc.StateDirectory == "advisory-check"
+          hardened = sc.Type == "oneshot" && sc.StateDirectory == "advisory-check"
             && sc.ProtectSystem == "strict" && sc.ProtectHome == true && sc.PrivateTmp == true
             && sc.NoNewPrivileges == true && sc.RestrictAddressFamilies == "AF_INET AF_INET6"
-            && (sc ? TimeoutStartSec) && !(sc ? EnvironmentFile) && !(sc ? User);
+            && (sc ? TimeoutStartSec) && !(sc ? EnvironmentFile);
+          # The stamps and status.json are read by vigil (a non-root user), so the state
+          # must not sit under /var/lib/private: a static system user, no DynamicUser,
+          # and a world-readable state directory (public alert data only).
+          staticUser = !(sc.DynamicUser or false) && (sc.User or null) == "advisory-check"
+            && (sc.Group or null) == "advisory-check"
+            && (withHa.users.users ? advisory-check) && withHa.users.users.advisory-check.isSystemUser
+            && withHa.users.users.advisory-check.group == "advisory-check"
+            && (withHa.users.groups ? advisory-check);
+          stateDirReadable = (sc.StateDirectoryMode or null) == "0755";
           timer = builtins.elem "timers.target" withHa.systemd.timers.advisory-check.wantedBy
             && tc.Persistent == true && (tc ? OnCalendar) && (tc ? RandomizedDelaySec);
           haVersionWired = lib.hasInfix "--ha-version ${withHa.services.home-assistant.package.version}" exec;
