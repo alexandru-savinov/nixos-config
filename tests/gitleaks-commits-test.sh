@@ -329,6 +329,95 @@ emit openrouter
 scan "$script" "$r" main feature
 expect_caught "v/value planted in the update merge" "$RULE" "$VALUE" $?
 
+# conflict repo: feature and main both change the same line of shared.conf, and
+# main is merged into feature with a conflict. $2: what the resolution writes to
+# shared.conf. $3 (optional): a line committed earlier on feature in older.conf.
+make_conflict_repo() {
+    printf 'base\n' >"$1/shared.conf"
+    git -C "$1" add -A && git -C "$1" commit -q -m shared
+    git -C "$1" checkout -q -b feature
+    if [ -n "${3:-}" ]; then
+        printf '%s\n' "$3" >"$1/older.conf"
+        git -C "$1" add -A && git -C "$1" commit -q -m "msg-sentinel older"
+    fi
+    printf 'feature side\n' >"$1/shared.conf"
+    git -C "$1" add -A && git -C "$1" commit -q -m feature
+    git -C "$1" checkout -q main
+    printf 'main side\n' >"$1/shared.conf"
+    git -C "$1" add -A && git -C "$1" commit -q -m mainline
+    git -C "$1" checkout -q feature
+    if git -C "$1" merge -q --no-ff --no-commit main >/dev/null 2>&1; then
+        echo "error: the conflict fixture merged cleanly" >&2
+        return 1
+    fi
+    printf '%s\n' "$2" >"$1/shared.conf"
+    git -C "$1" add -A
+    git -C "$1" commit -q -m "msg-sentinel resolve"
+}
+
+echo "== (c) a value planted in a conflict resolution is caught"
+emit openrouter
+r=$(newrepo) || exit 1
+if make_conflict_repo "$r" "$LINE"; then
+    scan "$script" "$r" main feature
+    rc=$?
+    expect_caught "c/value planted in a conflict resolution" "$RULE" "$VALUE" "$rc"
+    # Gitleaks' fallback attribution: in the remerge view a conflicted file's
+    # diff header carries an extra "remerge CONFLICT (...)" line, the header
+    # parse stops there and the file is named from "diff --git", as "b/<path>".
+    # Detection is unaffected, but an exception for a conflicted file must be
+    # keyed on the b/-prefixed name to take effect (otherwise it fails closed).
+    # Pinned on purpose: a Gitleaks upgrade that fixes the header parse fails
+    # this line visibly instead of changing exception matching silently.
+    if grep -Fq "file=$(file_id b/shared.conf) " "$work/out"; then ok "c/finding names b/shared.conf (fallback attribution)"; else bad "c/finding does not name b/shared.conf"; fi
+else bad "c/conflict fixture"; fi
+
+echo "== (c2) the scan continues past a conflicted merge"
+emit openrouter
+r=$(newrepo) || exit 1
+if make_conflict_repo "$r" "resolved text" "$LINE"; then
+    scan "$script" "$r" main feature
+    rc=$?
+    expect_caught "c2/value in an older commit after a conflicted merge" "$RULE" "$VALUE" "$rc"
+    if grep -Fq "file=$(file_id older.conf) " "$work/out"; then ok "c2/finding names older.conf"; else bad "c2/finding does not name older.conf"; fi
+else bad "c2/conflict fixture"; fi
+
+# Path allowlists and the b/ prefix: a conflicted remerge names a file
+# "b/<path>" (see (c)), so a path regex that matches "b/X" but not "X" would
+# allowlist a root path X there. For every paths/path regex in CONFIG and a
+# sample of paths, match("b/"+X) must imply match(X). PCRE approximates Go RE2
+# for these patterns. Prints one line per violation.
+b_prefix_violations() {
+    local cfg=$1 re x
+    local samples=(vendor/x.go README docs/a.md app.conf tests/fixtures/f.json a.bb x.inc
+        main.tf infra/a.hcl ci.yml .github/workflows/check.yml nuget.config cert.p12 sub/cert.pfx
+        index.php go.sum package-lock.json node_modules/m/i.js shared.conf)
+    awk '/^[[:space:]]*paths[[:space:]]*=[[:space:]]*\[/{f=1} f{print} f && /\]/{f=0} /^[[:space:]]*path[[:space:]]*=/{print}' "$cfg" |
+        grep -oP "'''.*?'''" | sed "s/^'''//; s/'''\$//" | while IFS= read -r re; do
+            for x in "${samples[@]}"; do
+                if printf '%s\n' "b/$x" | grep -qP -- "$re" && ! printf '%s\n' "$x" | grep -qP -- "$re"; then
+                    echo "violation: $re matches b/$x but not $x"
+                fi
+            done
+        done
+}
+
+echo "== (p2) path allowlists cannot be widened by the b/ prefix"
+cp "$config" "$work/planted.toml"
+cat >>"$work/planted.toml" <<'TOML'
+
+[[rules]]
+id = "planted"
+regex = '''planted-never-matches'''
+[[rules.allowlists]]
+paths = [
+    '''^b/vendor/''',
+]
+TOML
+if [ -n "$(b_prefix_violations "$work/planted.toml")" ]; then ok "p2/a planted ^b/vendor/ allowlist is flagged"; else bad "p2/a planted ^b/vendor/ allowlist was not flagged"; fi
+real=$(b_prefix_violations "$config")
+if [ -z "$real" ]; then ok "p2/no path allowlist in .gitleaks.toml matches b/X without X"; else bad "p2/path allowlist widened by b/: $real"; fi
+
 echo "== (o) a merge with more than two parents fails closed"
 r=$(newrepo) || exit 1
 b=$(git -C "$r" rev-parse HEAD)
