@@ -404,6 +404,9 @@
           # Commit-range secret scanner: catches a value added then removed in one range.
           gitleaks-commits = import ./tests/gitleaks-commits.nix { inherit pkgs; };
 
+          # n8n secret reader: trims like EnvironmentFile, fails closed on no value.
+          n8n-read-secret = import ./tests/n8n-read-secret.nix { inherit pkgs; };
+
           # deploy/install/bootstrap: argument checks run before any nix call.
           deploy-scripts-args = import ./tests/deploy-scripts-args.nix { inherit pkgs; };
           # Daily advisory check: version-range and component logic against fixture feeds.
