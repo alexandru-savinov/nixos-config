@@ -421,8 +421,10 @@ pkgs.testers.nixosTest {
 
       # A short write lock held by another writer delays the admin step (the existing-
       # install path, which updates the password) but neither fails it nor stops n8n.
+      # BEGIN IMMEDIATE blocks writers only, so the step's reads pass and its UPDATE
+      # meets the lock.
       def admin_waits_for_lock():
-          machine.succeed(f"systemd-run --unit=n8n-lock-holder -p User=n8n sh -c \"(echo 'BEGIN EXCLUSIVE;'; sleep 8; echo 'COMMIT;') | /run/current-system/sw/bin/sqlite3 -batch -init /dev/null {DB}\"")
+          machine.succeed(f"systemd-run --unit=n8n-lock-holder -p User=n8n sh -c \"(echo 'BEGIN IMMEDIATE;'; sleep 8; echo 'COMMIT;') | /run/current-system/sw/bin/sqlite3 -batch -init /dev/null {DB}\"")
           machine.sleep(2)
           machine.succeed("systemctl reset-failed n8n-admin.service; systemctl start n8n-admin.service")
           assert prop("n8n-admin.service", "Result") == "success", prop("n8n-admin.service", "Result")
