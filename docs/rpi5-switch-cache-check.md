@@ -129,7 +129,7 @@ scripts/rpi5-gate.sh switch rpi5-full <token>
 - the generated `config.txt` is the store file `boot.loader.raspberry-pi.configTxtPackage`, which `install-firmware.sh` copies to `/boot/firmware/config.txt` verbatim on every switch;
 - `os_prefix=nixos/default/` is the same for every generation.
 
-Removing that line would add nothing, and the whole-file compare also catches an edited `os_prefix`. The script finds the running system's generated file from its `switch-to-configuration` (the INSTALL_BOOTLOADER script, then `install-firmware.sh`, then `config.txt`, one match at each step). After activation it checks the whole file unchanged, unless a boot change was accepted. The loader installer is compared as the whole `export INSTALL_BOOTLOADER='…'` line of the wrapper, never as a substring, and an `os_prefix` that is empty, absolute or contains `..` stops the run.
+Removing that line would add nothing, and the whole-file compare also catches an edited `os_prefix`. The script finds the running system's generated file from its `switch-to-configuration` (the INSTALL_BOOTLOADER script, then `install-firmware.sh`, then `config.txt`, one match at each step). After activation it checks the whole file unchanged, unless a boot change was accepted. The loader installer is compared as the whole `export INSTALL_BOOTLOADER='…'` line of the wrapper, never as a substring (verified on the Pi 2026-12-13: the wrapper line format matches, one such line in `/run/current-system/bin/switch-to-configuration`), and an `os_prefix` that is empty, absolute or contains `..` stops the run.
 
 **If activation fails.** Before it activates, the script prints the one recovery line with `N` filled in. Only the owner runs it:
 
