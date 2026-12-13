@@ -99,7 +99,7 @@ scripts/rpi5-gate.sh plan rpi5-full
 scripts/rpi5-gate.sh switch rpi5-full <token>
 ```
 
-- **What `plan` prints.** The dry run, in full, and a token: the sha256 of the revision, the target and the sorted "will be built" list.
+- **What `plan` prints.** The dry run, in full, and a token: the sha256 of the revision, the target and the sorted "will be built" list. Every line of that list must be a plain `.drv` line, and their number must equal the "will be built" header, or it stops.
 - **What `switch` does, in one process under one lock:**
   1. It plans again and refuses a different token.
   2. It fetches only the plan's "will be fetched" paths. `nix-store --realise` on a plain output path only substitutes it, so a path the cache no longer holds fails here, before anything is built.
@@ -129,7 +129,7 @@ scripts/rpi5-gate.sh switch rpi5-full <token>
 - the generated `config.txt` is the store file `boot.loader.raspberry-pi.configTxtPackage`, which `install-firmware.sh` copies to `/boot/firmware/config.txt` verbatim on every switch;
 - `os_prefix=nixos/default/` is the same for every generation.
 
-Removing that line would add nothing, and the whole-file compare also catches an edited `os_prefix`. The script finds the running system's generated file from its `switch-to-configuration` (the INSTALL_BOOTLOADER script, then `install-firmware.sh`, then `config.txt`, one match at each step). After activation it checks the whole file unchanged, unless a boot change was accepted.
+Removing that line would add nothing, and the whole-file compare also catches an edited `os_prefix`. The script finds the running system's generated file from its `switch-to-configuration` (the INSTALL_BOOTLOADER script, then `install-firmware.sh`, then `config.txt`, one match at each step). After activation it checks the whole file unchanged, unless a boot change was accepted. The loader installer is compared as the whole `export INSTALL_BOOTLOADER='…'` line of the wrapper, never as a substring, and an `os_prefix` that is empty, absolute or contains `..` stops the run.
 
 **If activation fails.** Before it activates, the script prints the one recovery line with `N` filled in. Only the owner runs it:
 

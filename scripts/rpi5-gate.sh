@@ -55,7 +55,7 @@ for v in $("$GATE_ENV" | sed 's/=.*//'); do
 done
 [ "$HOME" = "$GATE_HOME" ] && [ "$PATH" = "$GATE_PATH" ] || die "HOME or PATH is not the fixed one" # GUARD env-values
 
-for t in git nix nix-store sudo flock sha256sum sort grep sed awk cmp cp diff readlink mkdir mktemp jq split wc cat tail find; do
+for t in git nix nix-store nix-env sudo flock sha256sum sort grep sed awk cmp cp diff readlink mkdir mktemp jq split wc cat tail find; do
   command -v "$t" > /dev/null || die "$t not found on the fixed PATH" # GUARD tools
 done
 
@@ -105,10 +105,17 @@ dry() {
   [ "$rc" -eq 0 ] || die "the $1 dry run exited $rc" # GUARD dry-exit
   check "$TMP/$1.txt" "$1"
 }
-# $1 name: the sorted "will be built" list of a dry run.
+# $1 name: the sorted "will be built" list of a dry run. Every line of that section
+# must be a plain .drv line, so the list holds exactly as many as the header says.
 built_list() {
-  has -E "^ +$STORE/[^ ]+\.drv$" "$TMP/$1.txt" > "$TMP/d-$1" || :
+  local want got
+  awk '/will be built/ {f = 1; next} f && /^ / {print; next} {f = 0}' "$TMP/$1.txt" > "$TMP/s-$1"
+  has -E "^ +$STORE/[^ ]+\.drv$" "$TMP/s-$1" > "$TMP/d-$1" || :
   sed 's/^ *//' "$TMP/d-$1" | sort > "$TMP/built-$1"
+  if has -q '^this derivation will be built' "$TMP/$1.txt"; then want=1
+  else want=$(sed -n 's/^these \([0-9][0-9]*\) derivations will be built.*/\1/p' "$TMP/$1.txt"); want=${want:-0}; fi
+  got=$(wc -l < "$TMP/built-$1")
+  [ "$got" -eq "$want" ] || die "the $1 dry run lists $got derivations to build, its header says $want" # GUARD build-count
 }
 token() { { printf '%s\n%s\n' "$REV" "$TARGET"; cat "$TMP/built-$1"; } | sha256sum | sed 's/ .*//'; }
 
@@ -186,6 +193,7 @@ check "$TMP/build.txt" build
 if has -vxF -f "$TMP/built-plan" "$TMP/built"; then die "built a derivation that is not in the plan"; fi # GUARD build-list
 TOP=$(readlink -e "$TMP/roots/toplevel")
 [ "$TOP" = "$(tail -n 1 "$TMP/build.txt")" ] || die "the out-link is not the built toplevel" # GUARD top
+ok_path "$TOP" || die "the gated toplevel is not a plain store path: $TOP" # GUARD top-path
 
 dry confirm
 if has -qE 'will be (built|fetched)' "$TMP/confirm.txt"; then die "the confirming dry run is not empty"; fi # GUARD confirm-empty
@@ -207,18 +215,24 @@ gen_config() {
   one "$STORE/$H32-config\.txt" "$f" "config.txt"
 }
 osp() {
-  local n
+  local n v
   n=$(has -c '^os_prefix=' "$1") || :
   [ "$n" = 1 ] || die "$1 has ${n:-no} os_prefix lines" # GUARD os-prefix-count
-  sed -n 's/^os_prefix=//p' "$1"
+  v=$(sed -n 's/^os_prefix=//p' "$1")
+  case $v in "" | /* | .. | ../* | */.. | */../*) die "$1 has a bad os_prefix: '$v'" ;; esac # GUARD os-prefix-value
+  printf '%s\n' "$v"
 }
 LOADER=$(ev installBootLoader loader)
 [ -n "$LOADER" ] || die "no boot loader installer"
-if ! has -aqF -- "$LOADER" "$TOP/bin/switch-to-configuration"; then die "the gated system does not run its own loader"; fi # GUARD loader-gated
+# The whole line makeWrapper --set writes into switch-to-configuration, matched exactly
+# (a substring would miss a dropped trailing flag or a shortened last argument).
+case $LOADER in *"'"* | *$'\n'*) die "cannot match the boot loader installer exactly: $LOADER" ;; esac # GUARD loader-line
+LOADER_LINE="export INSTALL_BOOTLOADER='$LOADER'"
+if ! has -axqF -- "$LOADER_LINE" "$TOP/bin/switch-to-configuration"; then die "the gated system does not run its own loader"; fi # GUARD loader-gated
 : > "$TMP/boot-diff"
 note() { printf '%s\n' "$*" >> "$TMP/boot-diff"; }
 # Condition 1: loader installer, bootspec, kernel, initrd, device trees, kernel parameters.
-if ! has -aqF -- "$LOADER" "$CUR/bin/switch-to-configuration"; then note "loader installer: $LOADER is new"; fi
+if ! has -axqF -- "$LOADER_LINE" "$CUR/bin/switch-to-configuration"; then note "loader installer: $LOADER is new"; fi
 for f in kernel initrd dtbs; do
   a=; b=
   if [ -e "$CUR/$f" ]; then a=$(readlink -e "$CUR/$f"); fi
