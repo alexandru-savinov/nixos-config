@@ -13,7 +13,10 @@ let
   # Integrations default_config loads: the transitive closure of the
   # "dependencies" in homeassistant/components/*/manifest.json, starting from
   # default_config, read from the Home Assistant 2025.11.3 source (the version
-  # pinned for rpi5-full when this list was written). Re-derive it when HA moves.
+  # pinned for rpi5-full when this list was written). An assertion below breaks
+  # eval when the HA version moves, until this list is re-derived and the pin
+  # (defaultConfigHaVersion) updated with it.
+  defaultConfigHaVersion = "2025.11.3";
   defaultConfigComponents = [
     "api"
     "assist_pipeline"
@@ -123,6 +126,10 @@ in
       {
         assertion = !haEnabled || haVersion != "";
         message = "services.advisory-check: Home Assistant is enabled but its package has no version; the advisory check would treat it as disabled.";
+      }
+      {
+        assertion = !haEnabled || haVersion == "" || haVersion == defaultConfigHaVersion;
+        message = "services.advisory-check: Home Assistant is ${haVersion}, but the default_config integration list in modules/services/advisory-check.nix was derived from ${defaultConfigHaVersion}. Re-derive the list from the new source and update defaultConfigHaVersion.";
       }
     ];
 

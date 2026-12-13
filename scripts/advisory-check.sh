@@ -158,10 +158,15 @@ def non_empty_str:
 # this host.
 
 # The alert's version range, with every bound parsed up front (no comparison
-# can skip one): .homeassistant must be absent/null or an object; every key in
-# it other than "package" is a bound and must be null or a parseable version.
+# can skip one): .homeassistant must be absent/null or an object whose keys are
+# only "package" and the four known bounds; each bound must be null or a
+# parseable version. An unknown key (a renamed bound such as "fixed_in") and an
+# inverted or empty range (lower >= upper) are errors, never "unranged".
 # Lower = the lowest of min / affected_from_version, upper = the highest of
-# resolved_in_version / max, so a disagreement between keys widens the range.
+# resolved_in_version / max. Widening the interval when the keys disagree is
+# deliberate: it can only add false positives (a finding for a version in the
+# gap), never miss an affected version, which is the safe direction for an
+# alerting tool.
 def range_of:
   (.id // "?" | tostring) as $id
   | .homeassistant as $ha
@@ -170,10 +175,18 @@ def range_of:
     elif ($ha | type) != "object" then
       error("alert \($id): homeassistant range is not an object")
     else
-      [ $ha | to_entries[] | select(.key != "package" and .value != null)
-        | { key, v: (.value | parse_ver) } ] as $b
-      | { lower: ($b | map(select(.key == "min" or .key == "affected_from_version") | .v) | min),
-          upper: ($b | map(select(.key == "resolved_in_version" or .key == "max") | .v) | max) }
+      ($ha | keys - ["package", "min", "affected_from_version", "resolved_in_version", "max"]) as $unknown
+      | if $unknown != [] then
+          error("alert \($id): unknown homeassistant range key(s): \($unknown | join(", "))")
+        else
+          [ $ha | to_entries[] | select(.key != "package" and .value != null)
+            | { key, v: (.value | parse_ver) } ] as $b
+          | { lower: ($b | map(select(.key == "min" or .key == "affected_from_version") | .v) | min),
+              upper: ($b | map(select(.key == "resolved_in_version" or .key == "max") | .v) | max) }
+          | if .lower != null and .upper != null and .lower >= .upper then
+              error("alert \($id): inverted or empty homeassistant range")
+            else . end
+        end
     end;
 
 # The alert's integration names: .integrations must be absent/null or an array
