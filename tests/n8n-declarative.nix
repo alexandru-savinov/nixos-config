@@ -81,19 +81,28 @@ pkgs.testers.nixosTest {
     # sqlite3 for verifying workflow import
     environment.systemPackages = [ pkgs.sqlite pkgs.jq pkgs.python3 ];
 
-    # A stand-in for n8n's port while its REST routes are not up yet: healthz answers 200,
-    # every other path 404 (the first-boot case). Port 5699: 5679 is n8n's task broker.
+    # A stand-in for n8n's port while its REST routes are not up yet: healthz answers 200.
+    # Mode 404: every other path 404 (the first-boot case). Mode 200: every other path 200
+    # with no user in the body (n8n mid-migration). Port 5699: 5679 is n8n's task broker.
     environment.etc."n8n-route-stub.py".text = ''
       import http.server
+      import sys
+
+      MODE = sys.argv[1]
 
 
       class H(http.server.BaseHTTPRequestHandler):
           def answer(self):
-              ok = self.path.startswith("/healthz")
-              self.send_response(200 if ok else 404)
+              if self.path.startswith("/healthz"):
+                  code, body = 200, b'{"status":"ok"}'
+              elif MODE == "200":
+                  code, body = 200, b'{"data":{}}'
+              else:
+                  code, body = 404, b'{"message":"not found"}'
+              self.send_response(code)
               self.send_header("Content-Type", "application/json")
               self.end_headers()
-              self.wfile.write(b'{"status":"ok"}' if ok else b'{"message":"not found"}')
+              self.wfile.write(body)
 
           do_GET = answer
 
@@ -496,37 +505,43 @@ pkgs.testers.nixosTest {
               start_n8n()
       check("fresh install trims the admin password", fresh_install_trimmed)
 
-      # A slow first start: on a fresh database, healthz answers while owner setup still
-      # answers 404 for about 75 s (a stub behind a loopback redirect, removed after 75 s).
-      # The first admin run must wait it out: it succeeds, n8n keeps its process, nothing
-      # is stopped, and the admin logs in.
-      def slow_first_start():
+      # A first start whose REST routes are not ready: on a fresh database, healthz answers
+      # while owner setup answers from a stub (behind a loopback redirect) until `hold`
+      # seconds after the stub's first owner-setup request. The first admin run must
+      # wait it out: it succeeds, n8n keeps its process, nothing is stopped, and the
+      # admin logs in. The stub's log proves it answered owner setup with `mode`.
+      def stubbed_first_start(mode, hold):
           ipt = "/run/current-system/sw/bin/iptables"
+          redirect = "-t nat OUTPUT -p tcp -d 127.0.0.1 --dport 5678 -j REDIRECT --to-ports 5699"
+          stub = f"n8n-route-stub-{mode}"
           stop_n8n()
           machine.succeed(f"rm -f {DB} {DB}-wal {DB}-shm {DB}-journal")
-          machine.succeed("systemd-run --unit=n8n-route-stub /run/current-system/sw/bin/python3 /etc/n8n-route-stub.py")
+          machine.succeed(f"systemd-run --unit={stub} /run/current-system/sw/bin/python3 /etc/n8n-route-stub.py {mode}")
           machine.wait_for_open_port(5699)
-          machine.succeed(f"{ipt} -t nat -I OUTPUT -p tcp -d 127.0.0.1 --dport 5678 -j REDIRECT --to-ports 5699")
+          machine.succeed(f"{ipt} {redirect.replace('OUTPUT', '-I OUTPUT')}")
           try:
               machine.succeed("systemctl reset-failed n8n-setup.service n8n.service n8n-admin.service")
-              machine.succeed(f"systemd-run --unit=n8n-route-restore --on-active=75 {ipt} -t nat -D OUTPUT -p tcp -d 127.0.0.1 --dport 5678 -j REDIRECT --to-ports 5699")
               machine.succeed("systemctl start n8n.service")
               pid = prop("n8n.service", "MainPID")
               machine.wait_until_succeeds("test \"$(systemctl show -p ActiveState --value n8n-admin.service)\" = activating", timeout=60)
               inv = prop("n8n-admin.service", "InvocationID")
+              machine.wait_until_succeeds(f"journalctl -o cat --no-pager -u {stub}.service | grep -q 'POST /rest/owner/setup'", timeout=280)
+              machine.succeed(f"systemd-run --unit={stub}-restore --on-active={hold} {ipt} {redirect.replace('OUTPUT', '-D OUTPUT')}")
               machine.wait_until_succeeds("test \"$(systemctl show -p ActiveState --value n8n-admin.service)\" != activating", timeout=300)
               log = machine.succeed(f"journalctl -o cat --no-pager _SYSTEMD_INVOCATION_ID={inv}")
               assert prop("n8n-admin.service", "Result") == "success", (prop("n8n-admin.service", "Result"), log)
               assert "stopping n8n" not in log, log
               assert "Set up the n8n owner" in log, log
               assert prop("n8n.service", "MainPID") == pid, (pid, prop("n8n.service", "MainPID"))
-              # The stub really answered owner setup with 404 during the run.
-              assert int(machine.succeed("journalctl -o cat --no-pager -u n8n-route-stub.service | grep -c 'POST /rest/owner/setup.* 404'").strip()) >= 1
-              assert login_eventually("/etc/n8n-admin-password"), "no login after the slow first start"
+              assert int(machine.succeed(f"journalctl -o cat --no-pager -u {stub}.service | grep -c 'POST /rest/owner/setup.* {mode} '").strip()) >= 1
+              assert login_eventually("/etc/n8n-admin-password"), "no login after the stubbed first start"
           finally:
-              machine.execute(f"{ipt} -t nat -D OUTPUT -p tcp -d 127.0.0.1 --dport 5678 -j REDIRECT --to-ports 5699")
-              machine.execute("systemctl stop n8n-route-restore.timer n8n-route-stub.service")
-      check("slow first start keeps n8n", slow_first_start)
+              machine.execute(f"{ipt} {redirect.replace('OUTPUT', '-D OUTPUT')}")
+              machine.execute(f"systemctl stop {stub}-restore.timer {stub}.service; systemctl reset-failed {stub}.service {stub}-restore.service")
+      # Routes 404 for 70 s after the first owner-setup request (the old 60 s retry gave up).
+      check("slow first start keeps n8n", lambda: stubbed_first_start("404", 70))
+      # Owner setup answers 200 with no user for 10 s (n8n mid-migration): not done, retried.
+      check("owner setup 200 without a user is retried", lambda: stubbed_first_start("200", 10))
 
       # The tree is back to normal: n8n and its admin start cleanly.
       check("clean restart after the refusals", start_n8n)
