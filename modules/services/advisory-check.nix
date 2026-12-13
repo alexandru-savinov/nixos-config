@@ -61,6 +61,13 @@ in
   };
 
   config = lib.mkIf cfg.enable {
+    users.users.advisory-check = {
+      isSystemUser = true;
+      group = "advisory-check";
+      description = "Daily security advisory check";
+    };
+    users.groups.advisory-check = { };
+
     systemd.services.advisory-check = {
       description = "Check installed services against published security advisories";
       after = [ "network-online.target" ];
@@ -76,8 +83,13 @@ in
         ExecStart = lib.escapeShellArgs execArgs;
         TimeoutStartSec = "60s";
 
-        DynamicUser = true;
+        # A static user, not DynamicUser: DynamicUser puts StateDirectory under
+        # /var/lib/private (0700 root), where vigil (non-root) cannot read the
+        # stamps or status.json. The content is public alert data and status.
+        User = "advisory-check";
+        Group = "advisory-check";
         StateDirectory = "advisory-check";
+        StateDirectoryMode = "0755";
         UMask = "0022";
 
         ProtectSystem = "strict";
