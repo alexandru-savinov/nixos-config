@@ -44,6 +44,8 @@ let
   # setupScript for the tests.
   # The shared secret reader (setup and workflow sync); see n8n-read-secret.nix.
   readSecret = import ./n8n-read-secret.nix { inherit pkgs; };
+  # Tightens database.sqlite and its sidecars; see n8n-tighten-db.nix.
+  tightenDb = import ./n8n-tighten-db.nix { inherit pkgs; };
 
   # n8n-admin's ExecStopPost: a failed admin step stops n8n. A oneshot stopped by
   # systemd mid-run (n8n restarted or stopped while it runs) ends with Result=signal and
@@ -120,7 +122,7 @@ let
     # created from now on). Regular files only: a link is never followed.
     if [[ -d /var/lib/n8n/.n8n && ! -L /var/lib/n8n/.n8n ]]; then
       as_n8n chmod 0700 /var/lib/n8n/.n8n
-      as_n8n ${pkgs.findutils}/bin/find -P /var/lib/n8n/.n8n -xdev -mindepth 1 -maxdepth 1 -name 'database.sqlite*' -type f -exec chmod 0600 {} +
+      as_n8n ${tightenDb} /var/lib/n8n/.n8n
     fi
 
     # Port configuration
@@ -278,6 +280,14 @@ in
       readOnly = true;
       internal = true;
       description = "The secret reader shared by the setup and workflow sync (read by tests).";
+    };
+
+    tightenDbScript = mkOption {
+      type = types.package;
+      default = tightenDb;
+      readOnly = true;
+      internal = true;
+      description = "The setup's database-file tightening step (read by tests).";
     };
 
     setupScript = mkOption {
