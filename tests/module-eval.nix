@@ -516,6 +516,21 @@ let
           adminFailureStopsN8n = lib.hasInfix "systemctl stop --no-block n8n.service"
             (cfg.services.n8n-tailscale.adminFailedScript.text or "")
           && (cfg.systemd.services.n8n-admin.serviceConfig.ExecStopPost or "") == "${cfg.services.n8n-tailscale.adminFailedScript}";
+          # A stop requested by systemd mid-run (Result=signal, status TERM) is not a failure;
+          # any other result still stops n8n.
+          adminStopCleanOnTerm = let t = cfg.services.n8n-tailscale.adminFailedScript.text or ""; in
+            lib.hasInfix "[[ \"$SERVICE_RESULT\" == signal && \"\${EXIT_STATUS:-}\" == TERM ]]; then exit 0; fi" t
+            && lib.hasInfix "[[ \"$SERVICE_RESULT\" == success ]]; then exit 0; fi" t;
+          # Every admin sqlite3 call waits out a short write lock.
+          adminSqliteTimeout = sqliteAdmin != [ ] && builtins.all (l: lib.hasInfix "-cmd '.timeout 15000'" l) sqliteAdmin;
+          # The admin password is trimmed once, by the shared reader; owner setup and the
+          # hash both use that value.
+          adminPasswordTrimmedOnce =
+            let reader = builtins.unsafeDiscardStringContext "${cfg.services.n8n-tailscale.readSecretScript}"; in
+            lib.hasInfix "ADMIN_PASSWORD=$(${reader} " adminScript
+            && !(lib.hasInfix ".strip()" adminScript)
+            && lib.hasInfix "printf '%s' \"$ADMIN_PASSWORD\" | jq" adminScript
+            && lib.hasInfix "ADMIN_HASH=$(printf '%s' \"$ADMIN_PASSWORD\" |" adminScript;
           # Upgrade-path modes: .n8n and the database files are tightened on every start, as n8n.
           upgradeModes = lib.hasInfix "as_n8n chmod 0700 /var/lib/n8n/.n8n\n" pre
             && lib.hasInfix "-name 'database.sqlite*' -type f -exec chmod 0600 {} +" pre;

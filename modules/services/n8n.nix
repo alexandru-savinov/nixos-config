@@ -45,12 +45,15 @@ let
   # The shared secret reader (setup and workflow sync); see n8n-read-secret.nix.
   readSecret = import ./n8n-read-secret.nix { inherit pkgs; };
 
-  # n8n-admin's ExecStopPost: a failed admin step stops n8n.
+  # n8n-admin's ExecStopPost: a failed admin step stops n8n. A oneshot stopped by
+  # systemd mid-run (n8n restarted or stopped while it runs) ends with Result=signal and
+  # status TERM: that is not a failure, and stopping n8n then would cancel its restart.
+  # Every other result (exit-code, timeout, oom-kill, any other signal) stops n8n.
   adminFailedScript = pkgs.writeShellScript "n8n-admin-failed" ''
-    if [[ "$SERVICE_RESULT" != success ]]; then
-      echo "n8n-admin failed ($SERVICE_RESULT); stopping n8n" >&2
-      ${pkgs.systemd}/bin/systemctl stop --no-block n8n.service
-    fi
+    if [[ "$SERVICE_RESULT" == success ]]; then exit 0; fi
+    if [[ "$SERVICE_RESULT" == signal && "''${EXIT_STATUS:-}" == TERM ]]; then exit 0; fi
+    echo "n8n-admin failed ($SERVICE_RESULT ''${EXIT_STATUS:-}); stopping n8n" >&2
+    ${pkgs.systemd}/bin/systemctl stop --no-block n8n.service
   '';
 
   setupEnvScript = pkgs.writeShellScript "n8n-setup-env" ''
@@ -681,27 +684,30 @@ in
         # Covers the wait for n8n's database (up to 180 s).
         TimeoutStartSec = "300";
         # A failed admin step stops n8n: it never keeps serving with an unset or stale
-        # admin password. A stop requested by systemd ends with Result=success.
+        # admin password. A stop requested by systemd mid-run (Result=signal, status
+        # TERM) is not a failure; see adminFailedScript.
         ExecStopPost = "${adminFailedScript}";
       };
       script = ''
         set -euo pipefail
         as_n8n() { ${pkgs.util-linux}/bin/runuser -u n8n -- "$@"; }
-        sq() { as_n8n ${pkgs.sqlite}/bin/sqlite3 -batch -init /dev/null "$DB_PATH" "$@"; }
+        # Waits up to 15 s for a write lock held by n8n instead of failing at once.
+        sq() { as_n8n ${pkgs.sqlite}/bin/sqlite3 -batch -init /dev/null -cmd '.timeout 15000' "$DB_PATH" "$@"; }
 
         if [[ ! -f "${toString cfg.adminPasswordFile}" ]]; then
           echo "ERROR: Admin password file not found: ${toString cfg.adminPasswordFile}" >&2
           exit 1
         fi
-        ADMIN_PASSWORD=$(cat "${toString cfg.adminPasswordFile}")
-        if [[ -z "$ADMIN_PASSWORD" ]]; then
+        # The password is the file's value trimmed once (the shared reader, which fails on
+        # an empty or blank file); owner setup and the hash both use this value.
+        if ! ADMIN_PASSWORD=$(${readSecret} "${toString cfg.adminPasswordFile}"); then
           echo "ERROR: Admin password file is empty: ${toString cfg.adminPasswordFile}" >&2
           exit 1
         fi
-        ADMIN_HASH=$(${pkgs.python3.withPackages (ps: [ ps.bcrypt ])}/bin/python3 -c "
+        ADMIN_HASH=$(printf '%s' "$ADMIN_PASSWORD" | ${pkgs.python3.withPackages (ps: [ ps.bcrypt ])}/bin/python3 -c "
         import bcrypt, sys
-        print(bcrypt.hashpw(sys.stdin.read().strip().encode(), bcrypt.gensalt(10)).decode())
-        " <<< "$ADMIN_PASSWORD")
+        print(bcrypt.hashpw(sys.stdin.buffer.read(), bcrypt.gensalt(10)).decode())
+        ")
 
         # Wait for n8n to create its database and its owner row (placeholder or admin).
         DB_PATH="/var/lib/n8n/.n8n/database.sqlite"
