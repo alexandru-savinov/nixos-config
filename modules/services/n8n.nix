@@ -42,11 +42,15 @@ let
   # systemd loads for n8n into a root-owned directory and prepares the state directory
   # without root ever writing through a path n8n controls. Exposed read-only as
   # setupScript for the tests.
-  # A secret's value as systemd's EnvironmentFile parser sees it: one line, surrounding
-  # blanks removed. The setup (for the service's env) and workflow sync (for the CLI)
-  # both read secrets only through this, so the two always get the same key.
-  readSecret = pkgs.writeShellScript "n8n-read-secret" ''
-    ${pkgs.coreutils}/bin/tr -d '\r\n' < "$1" | ${pkgs.gnused}/bin/sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'
+  # The shared secret reader (setup and workflow sync); see n8n-read-secret.nix.
+  readSecret = import ./n8n-read-secret.nix { inherit pkgs; };
+
+  # n8n-admin's ExecStopPost: a failed admin step stops n8n.
+  adminFailedScript = pkgs.writeShellScript "n8n-admin-failed" ''
+    if [[ "$SERVICE_RESULT" != success ]]; then
+      echo "n8n-admin failed ($SERVICE_RESULT); stopping n8n" >&2
+      ${pkgs.systemd}/bin/systemctl stop --no-block n8n.service
+    fi
   '';
 
   setupEnvScript = pkgs.writeShellScript "n8n-setup-env" ''
@@ -107,6 +111,13 @@ let
     # n8n's persisted config is private; n8n itself tightens it.
     if [[ -e /var/lib/n8n/.n8n/config ]]; then
       as_n8n chmod 0600 /var/lib/n8n/.n8n/config
+    fi
+    # Upgrade-path modes: what an older generation left group- or world-accessible is
+    # tightened on every start, as n8n (StateDirectoryMode and UMask cover only what is
+    # created from now on). Regular files only: a link is never followed.
+    if [[ -d /var/lib/n8n/.n8n && ! -L /var/lib/n8n/.n8n ]]; then
+      as_n8n chmod 0700 /var/lib/n8n/.n8n
+      as_n8n ${pkgs.findutils}/bin/find -P /var/lib/n8n/.n8n -xdev -mindepth 1 -maxdepth 1 -name 'database.sqlite*' -type f -exec chmod 0600 {} +
     fi
 
     # Port configuration
@@ -250,6 +261,14 @@ let
 in
 {
   options.services.n8n-tailscale = {
+    adminFailedScript = mkOption {
+      type = types.package;
+      default = adminFailedScript;
+      readOnly = true;
+      internal = true;
+      description = "n8n-admin's ExecStopPost (read by tests).";
+    };
+
     readSecretScript = mkOption {
       type = types.package;
       default = readSecret;
@@ -654,11 +673,16 @@ in
       partOf = [ "n8n.service" ];
       wantedBy = [ "n8n.service" ];
       environment.HOME = "/root";
-      path = [ pkgs.coreutils pkgs.util-linux ];
+      path = [ pkgs.coreutils pkgs.util-linux pkgs.curl pkgs.jq ];
       serviceConfig = {
         Type = "oneshot";
         User = "root";
         UMask = "0077";
+        # Covers the wait for n8n's database (up to 180 s).
+        TimeoutStartSec = "300";
+        # A failed admin step stops n8n: it never keeps serving with an unset or stale
+        # admin password. A stop requested by systemd ends with Result=success.
+        ExecStopPost = "${adminFailedScript}";
       };
       script = ''
         set -euo pipefail
@@ -701,13 +725,27 @@ in
           exit 1
         fi
         if [[ "$ADMIN_EXISTS" == "0" ]]; then
-          # A fresh install: claim n8n's owner placeholder (roleSlug global:owner, no email).
-          CLAIMED=$(sq "UPDATE user SET email='admin@localhost.com', firstName='Admin', lastName='User', password='$ADMIN_HASH', updatedAt=datetime('now') WHERE id = (SELECT id FROM user WHERE roleSlug='global:owner' AND email IS NULL LIMIT 1); SELECT changes();")
-          if [[ "$CLAIMED" != "1" ]]; then
-            echo "ERROR: could not claim the owner placeholder" >&2
+          # A fresh install: complete n8n's own owner setup, which also records that the
+          # owner is set up (in its database and in memory), so the setup endpoint closes.
+          # The password goes in on stdin, never in argv.
+          # REST routes register shortly after healthz: retry a bounded number of times.
+          until curl -sf http://127.0.0.1:${toString cfg.port}/healthz >/dev/null; do sleep 2; done
+          RESPONSE=""
+          for _ in $(seq 1 30); do
+            OUT=$(printf '%s' "$ADMIN_PASSWORD" | jq -Rs '{email: "admin@localhost.com", firstName: "Admin", lastName: "User", password: .}' \
+              | curl -s -w '\n%{http_code}' -X POST -H "Content-Type: application/json" -d @- http://127.0.0.1:${toString cfg.port}/rest/owner/setup || true)
+            CODE=''${OUT##*$'\n'}
+            RESPONSE=''${OUT%$'\n'*}
+            # 200: done. 400: refused (password policy, or an owner already set up); a
+            # retry would not change it. Anything else: routes not up yet.
+            if [[ "$CODE" == 200 || "$CODE" == 400 ]]; then break; fi
+            sleep 2
+          done
+          if ! printf '%s' "$RESPONSE" | jq -e '.data.id' >/dev/null 2>&1; then
+            echo "ERROR: n8n owner setup failed: $(printf '%s' "$RESPONSE" | jq -r '.message // "no message"' 2>/dev/null | head -c 200)" >&2
             exit 1
           fi
-          echo "Set the admin user on the owner placeholder: admin@localhost.com"
+          echo "Set up the n8n owner: admin@localhost.com"
         else
           sq "UPDATE user SET password='$ADMIN_HASH', updatedAt=datetime('now') WHERE email='admin@localhost.com';"
           echo "Updated the admin user password"
@@ -742,6 +780,9 @@ in
       # Note: n8n creates .n8n subdirectory inside N8N_USER_FOLDER
       environment = {
         N8N_USER_FOLDER = "/var/lib/n8n";
+        # The service gets these from its env file, which this unit does not load.
+        N8N_DIAGNOSTICS_ENABLED = "false";
+        N8N_VERSION_NOTIFICATIONS_ENABLED = "false";
       };
 
       path = [ pkgs.curl pkgs.jq pkgs.sqlite pkgs.n8n pkgs.systemd pkgs.util-linux ];
@@ -753,6 +794,10 @@ in
         # itself (root-owned, outside anything n8n can write), trimmed exactly as the
         # setup trims it for the service, and is exported for runuser to pass on.
         N8N_ENCRYPTION_KEY=$(${readSecret} ${escapeShellArg (toString cfg.encryptionKeyFile)})
+        if [[ -z "$N8N_ENCRYPTION_KEY" ]]; then
+          echo "ERROR: empty encryption key; refusing to run the n8n CLI" >&2
+          exit 1
+        fi
         export N8N_ENCRYPTION_KEY
 
         wait_for_n8n() {

@@ -26,12 +26,14 @@ pkgs.testers.nixosTest {
 
     # Mock secrets (plaintext for testing)
     # The key file as an editor may leave it: surrounding blanks and a CR/LF ending.
-    # The service and workflow sync must both see the trimmed key; if sync read it
-    # untrimmed, its n8n CLI would refuse the instance's key and the import would fail.
+    # The service and workflow sync read it through one shared reader, which must
+    # return the bare key (the pinned n8n CLI itself accepts an untrimmed key, so the
+    # import alone cannot show a difference).
     environment.etc."n8n-encryption-key".text = "  0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef \t\r\n";
     # Admin password: a real file (not a store link) so the test can empty and remove it.
     environment.etc."n8n-admin-password" = {
-      text = "test-admin-password-12345";
+      # n8n's owner setup requires a digit and an uppercase letter.
+      text = "Test-Admin-Password-12345";
       mode = "0400";
     };
 
@@ -92,6 +94,8 @@ pkgs.testers.nixosTest {
       syncUnit = nodes.machine.systemd.services.n8n-workflow-sync;
     in
     ''
+      import json
+
       KEY = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
       DB = "/var/lib/n8n/.n8n/database.sqlite"
       SQ = f"sudo -u n8n sqlite3 -batch -init /dev/null {DB}"
@@ -187,6 +191,69 @@ pkgs.testers.nixosTest {
           out = machine.succeed(f"{reader} /etc/n8n-encryption-key")
           assert out == KEY, repr(out)
       check("shared reader trims the key", reader_trims)
+      # The reader fails, printing nothing, when its input cannot be read or is empty.
+      def reader_fails_closed():
+          reader = "${n8nCfg.readSecretScript}"
+          rc, out = machine.execute(f"{reader} /nonexistent-key-file 2>/dev/null")
+          assert rc != 0 and out == "", (rc, out)
+          rc, out = machine.execute(f"printf ' \\r\\n' > /tmp/blank-key && {reader} /tmp/blank-key 2>/dev/null")
+          assert rc != 0 and out == "", (rc, out)
+      check("reader fails on a missing or blank file", reader_fails_closed)
+
+      # Sync's CLI has the service's privacy settings in its own unit environment.
+      def sync_privacy():
+          env = prop("n8n-workflow-sync.service", "Environment")
+          assert "N8N_DIAGNOSTICS_ENABLED=false" in env and "N8N_VERSION_NOTIFICATIONS_ENABLED=false" in env, env
+      check("sync privacy settings", sync_privacy)
+
+      # The admin can log in with the fixture password (as the community-packages unit does).
+      def login(pwfile):
+          # The password goes in on stdin (jq builds the JSON); returns the user id or "".
+          out = machine.succeed(f"jq -Rs --arg e admin@localhost.com '{{emailOrLdapLoginId: $e, password: .}}' < {pwfile} | curl -s -X POST -H 'Content-Type: application/json' -d @- http://127.0.0.1:5678/rest/login")
+          try:
+              return str((json.loads(out).get("data") or {}).get("id") or "")
+          except ValueError:
+              return ""
+      def login_eventually(pwfile, tries=30):
+          # REST routes come up shortly after healthz.
+          for _ in range(tries):
+              uid = login(pwfile)
+              if uid:
+                  return uid
+              machine.sleep(2)
+          return ""
+      def admin_login():
+          assert login_eventually("/etc/n8n-admin-password"), "no user id from login"
+      check("admin login returns the user id", admin_login)
+
+      # Owner setup is closed: an unauthenticated request is refused, and the admin is unchanged.
+      def owner_setup_refused():
+          code = machine.succeed("""curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{"email":"other@example.com","firstName":"O","lastName":"T","password":"Other-Password-99"}' http://127.0.0.1:5678/rest/owner/setup""").strip()
+          assert code != "200", code
+          assert machine.succeed(f"{SQ} \"SELECT COUNT(*) FROM user WHERE email='other@example.com';\"").strip() == "0"
+          assert login("/etc/n8n-admin-password"), "admin login failed after the owner-setup request"
+      check("owner setup refused after sync restart", owner_setup_refused)
+
+      # A new password in the file takes effect on the next start. That start is the
+      # existing-install path: it updates the password and never calls owner setup, and
+      # owner setup stays closed afterwards.
+      def rotation():
+          stop_n8n()
+          machine.succeed("cp -p /etc/n8n-admin-password /etc/n8n-admin-password.orig && printf 'Rotated-Password-678' > /etc/n8n-admin-password")
+          try:
+              start_n8n()
+              inv = prop("n8n-admin.service", "InvocationID")
+              log = machine.succeed(f"journalctl -o cat --no-pager _SYSTEMD_INVOCATION_ID={inv}")
+              assert "Updated the admin user password" in log and "Set up the n8n owner" not in log, log
+              assert login_eventually("/etc/n8n-admin-password"), "the new password does not log in"
+              assert not login("/etc/n8n-admin-password.orig"), "the old password still logs in"
+              owner_setup_refused()
+          finally:
+              machine.succeed("mv /etc/n8n-admin-password.orig /etc/n8n-admin-password")
+              stop_n8n()
+              start_n8n()
+          assert login_eventually("/etc/n8n-admin-password"), "the restored password does not log in"
+      check("password rotation on the existing-install path", rotation)
 
       # 1-2. Credentials
       check("credentials env var", lambda: machine.succeed(f"grep -z 'CREDENTIALS_OVERWRITE_DATA_FILE=/run/n8n-setup/credentials.json' /proc/{pid}/environ"))
@@ -262,6 +329,19 @@ pkgs.testers.nixosTest {
           assert machine.succeed("stat -c '%a %U' /var/lib/n8n/.n8n/config").strip() == "600 n8n"
       check("upgrade from root-owned state", upgrade)
 
+      # Upgrade-path modes: state an older generation left group- or world-readable is
+      # private after the next start, and an unprivileged user cannot read it.
+      def upgrade_modes():
+          stop_n8n()
+          machine.succeed(f"chmod 0755 /var/lib/n8n /var/lib/n8n/.n8n && chmod 0644 /var/lib/n8n/.n8n/config {DB}")
+          start_n8n()
+          for p, m in [("/var/lib/n8n", "700"), ("/var/lib/n8n/.n8n", "700"), ("/var/lib/n8n/.n8n/config", "600"), (DB, "600")]:
+              got = machine.succeed(f"stat -c '%a' {p}").strip()
+              assert got == m, (p, got)
+          machine.fail("sudo -u nobody test -r /var/lib/n8n/.n8n/config")
+          machine.fail(f"sudo -u nobody test -r {DB}")
+      check("upgrade-path modes", upgrade_modes)
+
       # 9a. A missing or empty admin password file stops n8n before it starts.
       def admin_pw_missing():
           stop_n8n()
@@ -305,6 +385,21 @@ pkgs.testers.nixosTest {
           finally:
               machine.succeed("rm /var/lib/n8n/.n8n && mv /var/lib/n8n/.n8n.real /var/lib/n8n/.n8n")
       check("planted symlink refused", planted_link)
+
+      # A failed admin step stops n8n: forced here with a runtime drop-in.
+      def admin_failure_stops_n8n():
+          stop_n8n()
+          machine.succeed("mkdir -p /run/systemd/system/n8n-admin.service.d && printf '[Service]\\nExecStartPre=/run/current-system/sw/bin/false\\n' > /run/systemd/system/n8n-admin.service.d/fail.conf && systemctl daemon-reload")
+          try:
+              machine.succeed("systemctl reset-failed n8n-setup.service n8n.service n8n-admin.service")
+              machine.execute("systemctl start n8n.service")
+              machine.wait_until_succeeds("test \"$(systemctl show -p Result --value n8n-admin.service)\" = exit-code", timeout=60)
+              machine.wait_until_succeeds("! systemctl is-active --quiet n8n.service", timeout=60)
+              machine.sleep(5)
+              machine.fail("systemctl is-active --quiet n8n.service")
+          finally:
+              machine.succeed("rm -r /run/systemd/system/n8n-admin.service.d && systemctl daemon-reload")
+      check("failed admin step stops n8n", admin_failure_stops_n8n)
 
       # The tree is back to normal: n8n and its admin start cleanly.
       check("clean restart after the refusals", start_n8n)

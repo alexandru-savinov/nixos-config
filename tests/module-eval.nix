@@ -509,7 +509,25 @@ let
           # A fresh install: root creates only /var/lib/n8n, owned by n8n.
           coldBoot = lib.hasInfix "install -d -m 0700 -o n8n -g n8n /var/lib/n8n" pre;
           # A missing admin claims n8n's owner placeholder; nothing is inserted.
-          adminClaimsPlaceholder = lib.hasInfix "roleSlug='global:owner'" adminScript && !(lib.hasInfix "INSERT INTO user" adminScript);
+          # A fresh install completes n8n's own owner setup (which marks the owner set up);
+          # nothing is inserted.
+          adminClaimsPlaceholder = lib.hasInfix "/rest/owner/setup" adminScript && !(lib.hasInfix "INSERT INTO user" adminScript);
+          # A failed admin step stops n8n.
+          adminFailureStopsN8n = lib.hasInfix "systemctl stop --no-block n8n.service"
+            (cfg.services.n8n-tailscale.adminFailedScript.text or "")
+          && (cfg.systemd.services.n8n-admin.serviceConfig.ExecStopPost or "") == "${cfg.services.n8n-tailscale.adminFailedScript}";
+          # Upgrade-path modes: .n8n and the database files are tightened on every start, as n8n.
+          upgradeModes = lib.hasInfix "as_n8n chmod 0700 /var/lib/n8n/.n8n\n" pre
+            && lib.hasInfix "-name 'database.sqlite*' -type f -exec chmod 0600 {} +" pre;
+          # Sync refuses an empty key before exporting it.
+          syncKeyGuard = lib.hasInfix "if [[ -z \"$N8N_ENCRYPTION_KEY\" ]]; then" syncScript
+            && lib.hasInfix "export N8N_ENCRYPTION_KEY" syncScript;
+          # The reader fails on an unreadable input and on an empty value.
+          readerFailsClosed = let t = cfg.services.n8n-tailscale.readSecretScript.text or ""; in
+            lib.hasInfix "set -euo pipefail" t && lib.hasInfix "if [[ -z \"$value\" ]]; then" t;
+          # Sync's CLI keeps the service's privacy settings (it loads no env file).
+          syncPrivacyEnv = let e = cfg.systemd.services.n8n-workflow-sync.environment or { }; in
+            (e.N8N_DIAGNOSTICS_ENABLED or null) == "false" && (e.N8N_VERSION_NOTIFICATIONS_ENABLED or null) == "false";
           # Workflow sync takes the key from the key file, trimmed like the service's. The
           # VM test (untrimmed key fixture, sync must import) is the runtime check.
           syncKeyFromFile =
