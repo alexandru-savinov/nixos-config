@@ -302,6 +302,23 @@ in
       };
     };
 
+    # First deploy: vigil's soc-page contract stats stampPath, which only the
+    # page's own ExecStopPost writes, and the timer's first OnCalendar can be a
+    # day away (Persistent= catches up only after a recorded run). Until then
+    # the contract reads NECITIT. This starts one real run while the stamp is
+    # absent; its ExecStopPost writes the true outcome (now, or epoch + 1s on
+    # failure). Never a seeded stamp. --no-block: the run neither holds up
+    # the switch nor counts against it. Once the stamp exists this is skipped.
+    systemd.services.sancta-soc-page-first-run = {
+      description = "Start the first SOC page rebuild while its stamp is absent";
+      wantedBy = [ "multi-user.target" ];
+      unitConfig.ConditionPathExists = "!${cfg.stampPath}";
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = "${config.systemd.package}/bin/systemctl start --no-block sancta-soc-page.service";
+      };
+    };
+
     systemd.timers.sancta-soc-page = {
       description = "Daily rebuild of the private SOC gallery page";
       wantedBy = [ "timers.target" ];

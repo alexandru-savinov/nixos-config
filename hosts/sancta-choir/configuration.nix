@@ -567,9 +567,11 @@
     # doctrine-guard.toml and soc-page.toml are plain file `age` checks on the
     # stamps that sancta-doctrine-guard's and sancta-soc-page's own ExecStopPost
     # write (their stampPath options): mtime = now after a clean run, epoch + 1s
-    # after any other outcome, so a failed run reads picat on the next tick and
-    # a unit that stops running reads picat after 26h. vigil only stats a file;
-    # cmdAllow stays empty.
+    # after any other outcome, so a failed run reads picat on the next tick
+    # (incident after picat_dupa = 2 ticks) and a unit that stops running reads
+    # picat after 26h. A missing stamp reads NECITIT (a nota, not an incident);
+    # sancta-soc-page-first-run starts one real run on first deploy so the
+    # soc-page stamp exists. vigil only stats a file; cmdAllow stays empty.
     # The SOC contracts read the evaluator and independent watchdog stamps.
     # +1 for vigil-contracts-n8n/n8n.toml, which ./n8n.nix adds to
     # contractsDirs only while the studio n8n exists.
