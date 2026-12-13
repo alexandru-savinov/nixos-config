@@ -292,6 +292,59 @@ make_merge_repo "$r"
 scan "$script" "$r" "$b" HEAD
 expect_caught "m/merge-only" "$RULE" "$VALUE" $?
 
+# update repo: the value lands on main; a feature branch is then updated from
+# main by a merge. The PR range is main..feature, so the value itself is outside
+# it and only the merge commit is scanned. $2: extra content added in the merge.
+make_update_repo() {
+    git -C "$1" checkout -q -b feature
+    printf 'f\n' >"$1/feature.txt"
+    git -C "$1" add -A && git -C "$1" commit -q -m feature
+    git -C "$1" checkout -q main
+    printf '%s\n' "$LINE" >"$1/main.conf"
+    git -C "$1" add -A && git -C "$1" commit -q -m "msg-sentinel main"
+    git -C "$1" checkout -q feature
+    git -C "$1" merge -q --no-ff --no-commit main >/dev/null 2>&1
+    if [ -n "${2:-}" ]; then
+        printf '%s\n' "$2" >"$1/planted.conf"
+        git -C "$1" add -A
+    fi
+    git -C "$1" commit -q -m update
+}
+
+echo "== (u) a clean update merge from main is not a new value"
+emit openrouter
+r=$(newrepo) || exit 1
+make_update_repo "$r"
+scan "$script" "$r" main feature
+rc=$?
+if [ "$rc" -eq 0 ] && ! grep -q "finding:" "$work/out"; then ok "u/clean update merge scans green"; else bad "u/clean update merge (exit $rc)"; fi
+
+echo "== (v) a value planted in an update merge is caught"
+emit openrouter
+r=$(newrepo) || exit 1
+planted=$LINE
+emit telegram
+make_update_repo "$r" "$planted"
+emit openrouter
+scan "$script" "$r" main feature
+expect_caught "v/value planted in the update merge" "$RULE" "$VALUE" $?
+
+echo "== (o) a merge with more than two parents fails closed"
+r=$(newrepo) || exit 1
+b=$(git -C "$r" rev-parse HEAD)
+for x in one two; do
+    git -C "$r" checkout -q -b "$x" "$b"
+    printf '%s\n' "$x" >"$r/$x.txt"
+    git -C "$r" add -A && git -C "$r" commit -q -m "$x"
+done
+git -C "$r" checkout -q main
+printf 'm\n' >"$r/m.txt"
+git -C "$r" add -A && git -C "$r" commit -q -m mainline
+git -C "$r" merge -q --no-ff one two -m octopus >/dev/null 2>&1
+scan "$script" "$r" "$b" HEAD
+rc=$?
+if [ "$rc" -eq 1 ] && grep -q "more than two parents" "$work/out"; then ok "o/octopus merge fails closed"; else bad "o/octopus merge (exit $rc)"; fi
+
 echo "== (b) clean range"
 r=$(newrepo) || exit 1
 b=$(git -C "$r" rev-parse HEAD)
@@ -689,7 +742,7 @@ elif all_exit "$mut" 0; then ok "e: tree-only mutant exits 0 on a removed canary
 else bad "e: tree-only mutant did not exit 0 everywhere"; fi
 
 mut2=$work/mutant-nomerge.sh
-sed 's| --diff-merges=first-parent||' "$script" >"$mut2"
+sed 's| --diff-merges=remerge||' "$script" >"$mut2"
 if cmp -s "$script" "$mut2"; then bad "e: no-merge mutant did not apply"
 elif ! merge_exit "$script" 1; then bad "e: real script misses merge case"
 elif merge_exit "$mut2" 0; then ok "e: no-merge mutant exits 0 on a merge-only value (real miss); test detects it"

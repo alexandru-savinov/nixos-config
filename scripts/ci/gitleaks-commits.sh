@@ -80,6 +80,13 @@ if [ "$count" -eq 0 ]; then
     exit 2
 fi
 echo "commits to scan: $count"
+# Merges are scanned against the automatic remerge of their parents (below),
+# which is defined for two parents only: refuse a merge with more.
+octopus=$(git rev-list --min-parents=3 "$base..$head")
+if [ -n "$octopus" ]; then
+    echo "error: the range has a merge with more than two parents; it cannot be scanned" >&2
+    exit 1
+fi
 
 rotation_doc=SECRETS-ROTATION.md
 summary=${GITHUB_STEP_SUMMARY:-/dev/null}
@@ -213,9 +220,11 @@ if [ "$bad" -ne 0 ]; then
 fi
 
 # --- scan ------------------------------------------------------------------
-# Force text patches without diff drivers. Compare merges to their first
-# parent and represent renames as deletions and additions at the new path.
-log_args=(--text --no-textconv --no-ext-diff --diff-merges=first-parent --no-renames "$base..$head")
+# Force text patches without diff drivers. Compare each merge to an automatic
+# remerge of its parents: a clean merge (such as updating a branch from main)
+# shows nothing, while anything added in a conflict resolution or by editing
+# the merge shows. Represent renames as deletions and additions at the new path.
+log_args=(--text --no-textconv --no-ext-diff --diff-merges=remerge --no-renames "$base..$head")
 log_opts="${log_args[*]}"
 
 # Write the private exception key and safe finding metadata. Telegram's
