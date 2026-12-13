@@ -3,20 +3,78 @@
 let
   cfg = config.services.advisory-check;
   haEnabled = config.services.home-assistant.enable or false;
+  # With HA enabled an empty version is an assertion failure (below), never
+  # "HA disabled": the script treats a missing --ha-version as "nothing to check".
   haVersion =
     if haEnabled then
       (config.services.home-assistant.package.version or "")
     else
       "";
-  # The HA integrations this host declares: extraComponents plus the top-level keys of
-  # the declarative config. An integration alert counts only for these; UI-only
+  # Integrations default_config loads: the transitive closure of the
+  # "dependencies" in homeassistant/components/*/manifest.json, starting from
+  # default_config, read from the Home Assistant 2025.11.3 source (the version
+  # pinned for rpi5-full when this list was written). Re-derive it when HA moves.
+  defaultConfigComponents = [
+    "api"
+    "assist_pipeline"
+    "auth"
+    "bluetooth"
+    "camera"
+    "cloud"
+    "config"
+    "conversation"
+    "device_automation"
+    "dhcp"
+    "diagnostics"
+    "energy"
+    "ffmpeg"
+    "file"
+    "file_upload"
+    "frontend"
+    "go2rtc"
+    "history"
+    "homeassistant_alerts"
+    "http"
+    "image_upload"
+    "intent"
+    "logbook"
+    "lovelace"
+    "media_source"
+    "mobile_app"
+    "my"
+    "network"
+    "onboarding"
+    "person"
+    "recorder"
+    "repairs"
+    "search"
+    "ssdp"
+    "stream"
+    "stt"
+    "sun"
+    "system_log"
+    "tag"
+    "tts"
+    "usage_prediction"
+    "usb"
+    "wake_word"
+    "webhook"
+    "websocket_api"
+    "zeroconf"
+    "zone"
+  ];
+  # The HA integrations this host declares: extraComponents, the top-level keys of
+  # the declarative config, custom components (by domain), and what default_config
+  # loads when it is declared. An integration alert counts only for these; UI-only
   # integrations are not known at build time (a documented v1 limit).
+  haDeclared =
+    (config.services.home-assistant.extraComponents or [ ])
+    ++ lib.optionals (options.services.home-assistant.config.isDefined && config.services.home-assistant.config != null)
+      (builtins.attrNames (lib.filterAttrs (_: v: v != null) config.services.home-assistant.config))
+    ++ map (c: c.domain) (config.services.home-assistant.customComponents or [ ]);
   haComponents =
     if haEnabled then
-      lib.unique
-        ((config.services.home-assistant.extraComponents or [ ])
-          ++ lib.optionals (options.services.home-assistant.config.isDefined && config.services.home-assistant.config != null)
-          (builtins.attrNames (lib.filterAttrs (_: v: v != null) config.services.home-assistant.config)))
+      lib.unique (haDeclared ++ lib.optionals (builtins.elem "default_config" haDeclared) defaultConfigComponents)
     else
       [ ];
   execArgs =
@@ -61,6 +119,13 @@ in
   };
 
   config = lib.mkIf cfg.enable {
+    assertions = [
+      {
+        assertion = !haEnabled || haVersion != "";
+        message = "services.advisory-check: Home Assistant is enabled but its package has no version; the advisory check would treat it as disabled.";
+      }
+    ];
+
     users.users.advisory-check = {
       isSystemUser = true;
       group = "advisory-check";
@@ -108,6 +173,12 @@ in
         RestrictSUIDSGID = true;
         LockPersonality = true;
         SystemCallArchitectures = "native";
+        SystemCallFilter = [ "@system-service" "~@privileged" "~@resources" ];
+        MemoryDenyWriteExecute = true;
+        ProtectKernelLogs = true;
+        ProtectClock = true;
+        ProtectHostname = true;
+        ProtectProc = "invisible";
       };
     };
 

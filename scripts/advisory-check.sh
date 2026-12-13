@@ -152,37 +152,55 @@ def parse_ver:
 def non_empty_str:
   (type == "string") and (length > 0);
 
-# Deliberate: an alert with no version range (homeassistant absent, null, or
-# with neither a lower nor an upper bound) is listed under "unranged" in
-# status.json, never counted as applying: it is not a finding and changes
-# neither the exit code nor the stamps. It cannot be matched against the
-# running version, and a finding that no upgrade can clear would keep the
-# check red with nothing to act on. An unparseable bound still fails the run
-# (parse_ver). Pinned by tests 5, 5b and 5c in tests/advisory-check-test.sh
-# (fixture alerts-integration-only.json).
-def has_range:
-  (.homeassistant | type) == "object"
-  and any(.homeassistant | .min, .affected_from_version, .resolved_in_version, .max; non_empty_str);
+# The feed's schema is validated, never guessed at: any shape this script does not
+# understand is an error, which takes the failure path below (fetch_ok=false,
+# exit 2, no fresh stamps). Every alert is checked, whether or not it concerns
+# this host.
 
-def ha_range_applies($running):
-  if (.homeassistant | type) != "object" then
-    false
-  else
-    .homeassistant as $ha
-    # Lower bound: min, else affected_from_version (the live feed sends both, equal).
-    | (($ha.min | if non_empty_str then . else null end)
-       // ($ha.affected_from_version | if non_empty_str then . else null end)) as $min
-    | ($ha.resolved_in_version | if non_empty_str then . else null end) as $resolved
-    | ($ha.max | if non_empty_str then . else null end) as $max
-    | ($resolved // $max) as $upper
-    | if ($min == null and $upper == null) then
-        false
-      else
-        (($min == null) or ($running >= ($min | parse_ver)))
-        and
-        (($upper == null) or ($running < ($upper | parse_ver)))
-      end
-  end;
+# The alert's version range, with every bound parsed up front (no comparison
+# can skip one): .homeassistant must be absent/null or an object; every key in
+# it other than "package" is a bound and must be null or a parseable version.
+# Lower = the lowest of min / affected_from_version, upper = the highest of
+# resolved_in_version / max, so a disagreement between keys widens the range.
+def range_of:
+  (.id // "?" | tostring) as $id
+  | .homeassistant as $ha
+  | if $ha == null then
+      { lower: null, upper: null }
+    elif ($ha | type) != "object" then
+      error("alert \($id): homeassistant range is not an object")
+    else
+      [ $ha | to_entries[] | select(.key != "package" and .value != null)
+        | { key, v: (.value | parse_ver) } ] as $b
+      | { lower: ($b | map(select(.key == "min" or .key == "affected_from_version") | .v) | min),
+          upper: ($b | map(select(.key == "resolved_in_version" or .key == "max") | .v) | max) }
+    end;
+
+# The alert's integration names: .integrations must be absent/null or an array
+# of objects, each with a non-empty string "package".
+def packages_of:
+  (.id // "?" | tostring) as $id
+  | if .integrations == null then
+      []
+    elif (.integrations | type) != "array" then
+      error("alert \($id): integrations is not an array")
+    else
+      .integrations
+      | map(if type == "object" and (.package | non_empty_str) then .package
+            else error("alert \($id): integration entry without a package name") end)
+    end;
+
+# Deliberate: an alert with no version range (homeassistant absent, null, or
+# an object with no bound) is listed under "unranged" in status.json, never
+# counted as applying: it is not a finding and changes neither the exit code
+# nor the stamps. It cannot be matched against the running version, and a
+# finding that no upgrade can clear would keep the check red with nothing to
+# act on. A malformed range or bound is not "no range": it fails the run.
+# Pinned by tests 5, 5b, 5c and 14 in tests/advisory-check-test.sh.
+def applies($r; $running):
+  ($r.lower != null or $r.upper != null)
+  and ($r.lower == null or $running >= $r.lower)
+  and ($r.upper == null or $running < $r.upper);
 
 if length != 1 or (.[0] | type) != "array" then
   error("expected a top-level JSON array")
@@ -191,16 +209,19 @@ elif any(.[0][]; type != "object") then
 else
   ($ha_version | parse_ver) as $running
   | ($components_csv | split(",") | map(select(length > 0))) as $components
+  # Validate every alert first; any error stops the run here.
+  | [ .[0][] | { alert: ., range: range_of, packages: packages_of } ] as $alerts
   # An alert concerns this host when it names no integration, names core
   # ("homeassistant"), or names an integration this host declares.
   | def for_this_host:
-      ((.integrations // []) | length) == 0
-      or any((.integrations // [])[]; .package == "homeassistant" or (.package as $p | $components | index($p)));
+      (.packages | length) == 0
+      or any(.packages[]; . == "homeassistant" or (. as $p | $components | index($p)));
   {
     findings: [
-      .[0][]
-      | select(ha_range_applies($running))
+      $alerts[]
+      | select(applies(.range; $running))
       | select(for_this_host)
+      | .alert
       | {
           source: "home-assistant",
           id: (.id // null),
@@ -213,15 +234,17 @@ else
         }
     ],
     unranged: [
-      .[0][]
-      | select(has_range | not)
+      $alerts[]
+      | select(.range.lower == null and .range.upper == null)
       | select(for_this_host)
+      | .packages as $pk
+      | .alert
       | {
           source: "home-assistant",
           id: (.id // null),
           title: (.title // null),
           url: (.alert_url // null),
-          integrations: [(.integrations // [])[] | objects | .package | strings]
+          integrations: $pk
         }
     ]
   }
@@ -238,14 +261,16 @@ if ! result_json="$(jq -s --arg ha_version "$ha_version" --arg components_csv "$
   exit 2
 fi
 
-write_status true "$findings_json" "$unranged_json"
-touch "${state_dir}/advisory-ok"
-
 finding_count="$(jq 'length' <<< "$findings_json")"
 if [[ "$finding_count" -gt 0 ]]; then
+  # Remove the clean stamp first: a fresh advisory-ok must never sit beside a
+  # stale advisory-clean while status.json holds findings.
   rm -f -- "${state_dir}/advisory-clean"
+  write_status true "$findings_json" "$unranged_json"
+  touch "${state_dir}/advisory-ok"
   exit 1
 fi
 
-touch "${state_dir}/advisory-clean"
+write_status true "$findings_json" "$unranged_json"
+touch "${state_dir}/advisory-ok" "${state_dir}/advisory-clean"
 exit 0
