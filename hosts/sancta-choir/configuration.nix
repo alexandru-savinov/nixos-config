@@ -133,6 +133,13 @@
   # registry across both layers additionally makes the user-side half depend
   # on an unresolved merge-vs-replace question. tests/module-eval.nix's
   # `noHooksInUserSettings` check fails the build if a hooks key appears here.
+  # home-manager moves a file it would replace aside instead of aborting the
+  # activation. The extension carries this generation's flake revision, so a
+  # later deploy never collides with a backup an earlier one left behind.
+  home-manager.backupFileExtension =
+    let rev = config.system.configurationRevision; in
+    "hm-backup-" + (if rev == null then "norev" else builtins.substring 0 12 rev);
+
   home-manager.users.sancta.programs.claude-code.extraSettings = {
     model = "opus[1m]";
     verbose = true;
