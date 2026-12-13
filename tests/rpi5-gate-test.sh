@@ -313,6 +313,8 @@ scen head-end; T=$(token); echo "rev_moves_from=4" > "$C/scenario"; run switch r
 F6='flatland-ill_006\.png\.drv'
 scen build-count-suffix; sed -i "s|^\(  .*-$F6\)\$|\1 (out)|" "$C/plan.txt" "$C/replan.txt"; T=$(token); run switch rpi5-full "$T"; expect_stop "build-count: a .drv line with a suffix" "its header says 37"
 scen build-count-tab; sed -i "s|^  \(.*-$F6\)\$|\t\1|" "$C/plan.txt" "$C/replan.txt"; T=$(token); run switch rpi5-full "$T"; expect_stop "build-count: a tab-indented .drv line" "its header says 37"
+# A reworded header with the .drv lines intact must not read as an empty build list.
+scen build-count-header; sed -i 's/^these 37 derivations will be built:/these 37 derivations are going to be built:/' "$C/plan.txt" "$C/replan.txt"; T=$(token); run switch rpi5-full "$T"; expect_stop "build-count: a reworded header" "its header says 0"
 scen build-singular
 for f in plan replan; do awk -v d="  $DRV" '/will be built/ {print "this derivation will be built:"; print d; f = 1; next} f && /^  / {next} {f = 0; print}' "$C/$f.txt" > "$C/p1"; mv "$C/p1" "$C/$f.txt"; done
 awk -v d="'$DRV'" '/^building / && index($0, d) == 0 {next} {print}' "$C/build.txt" > "$C/p1"; mv "$C/p1" "$C/build.txt"
