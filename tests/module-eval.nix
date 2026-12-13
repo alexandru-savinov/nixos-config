@@ -531,6 +531,12 @@ let
             && !(lib.hasInfix ".strip()" adminScript)
             && lib.hasInfix "printf '%s' \"$ADMIN_PASSWORD\" | jq" adminScript
             && lib.hasInfix "ADMIN_HASH=$(printf '%s' \"$ADMIN_PASSWORD\" |" adminScript;
+          # One deadline for every wait in the admin step, and a time limit on every request.
+          adminOneDeadline =
+            let curls = builtins.filter (l: lib.hasInfix "curl " l && !(lib.hasPrefix "#" (lib.trim l))) (lib.splitString "\n" adminScript); in
+            lib.hasInfix "deadline=$((SECONDS + 270))" adminScript
+            && !(lib.hasInfix "seq 1 30" adminScript) && !(lib.hasInfix "seq 1 90" adminScript)
+            && curls != [ ] && builtins.all (l: lib.hasInfix "--max-time" l) curls;
           # Upgrade-path modes: .n8n and the database files are tightened on every start, as n8n.
           upgradeModes = lib.hasInfix "as_n8n chmod 0700 /var/lib/n8n/.n8n\n" pre
             && lib.hasInfix "-name 'database.sqlite*' -type f -exec chmod 0600 {} +" pre;

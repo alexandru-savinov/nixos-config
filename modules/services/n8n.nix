@@ -681,7 +681,8 @@ in
         Type = "oneshot";
         User = "root";
         UMask = "0077";
-        # Covers the wait for n8n's database (up to 180 s).
+        # Above the script's own deadline (270 s for every wait), so the script's error
+        # is what ends a slow start, not systemd's timeout.
         TimeoutStartSec = "300";
         # A failed admin step stops n8n: it never keeps serving with an unset or stale
         # admin password. A stop requested by systemd mid-run (Result=signal, status
@@ -709,10 +710,14 @@ in
         print(bcrypt.hashpw(sys.stdin.buffer.read(), bcrypt.gensalt(10)).decode())
         ")
 
+        # One deadline for every wait below (database, healthz, owner setup), inside
+        # TimeoutStartSec. A slow first start is normal on small hosts.
+        deadline=$((SECONDS + 270))
+
         # Wait for n8n to create its database and its owner row (placeholder or admin).
         DB_PATH="/var/lib/n8n/.n8n/database.sqlite"
         ready=no
-        for _ in $(seq 1 90); do
+        while (( SECONDS < deadline )); do
           if [[ -f "$DB_PATH" ]]; then
             n=$(sq "SELECT COUNT(*) FROM user WHERE email='admin@localhost.com' OR (roleSlug='global:owner' AND email IS NULL);" 2>/dev/null || true)
             if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then ready=yes; break; fi
@@ -720,7 +725,7 @@ in
           sleep 2
         done
         if [[ "$ready" != yes ]]; then
-          echo "ERROR: n8n's owner row did not appear within 180 s" >&2
+          echo "ERROR: n8n's owner row did not appear before the deadline (270 s)" >&2
           exit 1
         fi
 
@@ -734,12 +739,20 @@ in
           # A fresh install: complete n8n's own owner setup, which also records that the
           # owner is set up (in its database and in memory), so the setup endpoint closes.
           # The password goes in on stdin, never in argv.
-          # REST routes register shortly after healthz: retry a bounded number of times.
-          until curl -sf http://127.0.0.1:${toString cfg.port}/healthz >/dev/null; do sleep 2; done
+          # REST routes register after healthz, which can take minutes on a first start:
+          # retry until the deadline. Every request has its own time limit.
+          until curl -sf --max-time 10 http://127.0.0.1:${toString cfg.port}/healthz >/dev/null; do
+            if (( SECONDS >= deadline )); then
+              echo "ERROR: n8n healthz did not answer before the deadline (270 s)" >&2
+              exit 1
+            fi
+            sleep 2
+          done
           RESPONSE=""
-          for _ in $(seq 1 30); do
+          CODE=""
+          while (( SECONDS < deadline )); do
             OUT=$(printf '%s' "$ADMIN_PASSWORD" | jq -Rs '{email: "admin@localhost.com", firstName: "Admin", lastName: "User", password: .}' \
-              | curl -s -w '\n%{http_code}' -X POST -H "Content-Type: application/json" -d @- http://127.0.0.1:${toString cfg.port}/rest/owner/setup || true)
+              | curl -s --max-time 10 -w '\n%{http_code}' -X POST -H "Content-Type: application/json" -d @- http://127.0.0.1:${toString cfg.port}/rest/owner/setup || true)
             CODE=''${OUT##*$'\n'}
             RESPONSE=''${OUT%$'\n'*}
             # 200: done. 400: refused (password policy, or an owner already set up); a
@@ -748,7 +761,7 @@ in
             sleep 2
           done
           if ! printf '%s' "$RESPONSE" | jq -e '.data.id' >/dev/null 2>&1; then
-            echo "ERROR: n8n owner setup failed: $(printf '%s' "$RESPONSE" | jq -r '.message // "no message"' 2>/dev/null | head -c 200)" >&2
+            echo "ERROR: n8n owner setup failed (last HTTP code ''${CODE:-none}): $(printf '%s' "$RESPONSE" | jq -r '.message // "no message"' 2>/dev/null | head -c 200)" >&2
             exit 1
           fi
           echo "Set up the n8n owner: admin@localhost.com"

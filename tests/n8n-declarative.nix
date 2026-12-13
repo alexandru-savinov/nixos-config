@@ -79,7 +79,31 @@ pkgs.testers.nixosTest {
     };
 
     # sqlite3 for verifying workflow import
-    environment.systemPackages = [ pkgs.sqlite pkgs.jq ];
+    environment.systemPackages = [ pkgs.sqlite pkgs.jq pkgs.python3 ];
+
+    # A stand-in for n8n's port while its REST routes are not up yet: healthz answers 200,
+    # every other path 404 (the first-boot case).
+    environment.etc."n8n-route-stub.py".text = ''
+      import http.server
+
+
+      class H(http.server.BaseHTTPRequestHandler):
+          def answer(self):
+              ok = self.path.startswith("/healthz")
+              self.send_response(200 if ok else 404)
+              self.send_header("Content-Type", "application/json")
+              self.end_headers()
+              self.wfile.write(b'{"status":"ok"}' if ok else b'{"message":"not found"}')
+
+          do_GET = answer
+
+          def do_POST(self):
+              self.rfile.read(int(self.headers.get("Content-Length") or 0))
+              self.answer()
+
+
+      http.server.HTTPServer(("127.0.0.1", 5679), H).serve_forever()
+    '';
 
     networking.firewall.allowedTCPPorts = [ 5678 ];
 
@@ -472,8 +496,48 @@ pkgs.testers.nixosTest {
               start_n8n()
       check("fresh install trims the admin password", fresh_install_trimmed)
 
+      # A slow first start: on a fresh database, healthz answers while owner setup still
+      # answers 404 for about 75 s (a stub behind a loopback redirect, removed after 75 s).
+      # The first admin run must wait it out: it succeeds, n8n keeps its process, nothing
+      # is stopped, and the admin logs in.
+      def slow_first_start():
+          ipt = "/run/current-system/sw/bin/iptables"
+          stop_n8n()
+          machine.succeed(f"rm -f {DB} {DB}-wal {DB}-shm {DB}-journal")
+          machine.succeed("systemd-run --unit=n8n-route-stub /run/current-system/sw/bin/python3 /etc/n8n-route-stub.py")
+          machine.wait_for_open_port(5679)
+          machine.succeed(f"{ipt} -t nat -I OUTPUT -p tcp -d 127.0.0.1 --dport 5678 -j REDIRECT --to-ports 5679")
+          try:
+              machine.succeed("systemctl reset-failed n8n-setup.service n8n.service n8n-admin.service")
+              machine.succeed(f"systemd-run --unit=n8n-route-restore --on-active=75 {ipt} -t nat -D OUTPUT -p tcp -d 127.0.0.1 --dport 5678 -j REDIRECT --to-ports 5679")
+              machine.succeed("systemctl start n8n.service")
+              pid = prop("n8n.service", "MainPID")
+              machine.wait_until_succeeds("test \"$(systemctl show -p ActiveState --value n8n-admin.service)\" = activating", timeout=60)
+              inv = prop("n8n-admin.service", "InvocationID")
+              machine.wait_until_succeeds("test \"$(systemctl show -p ActiveState --value n8n-admin.service)\" != activating", timeout=300)
+              log = machine.succeed(f"journalctl -o cat --no-pager _SYSTEMD_INVOCATION_ID={inv}")
+              assert prop("n8n-admin.service", "Result") == "success", (prop("n8n-admin.service", "Result"), log)
+              assert "stopping n8n" not in log, log
+              assert "Set up the n8n owner" in log, log
+              assert prop("n8n.service", "MainPID") == pid, (pid, prop("n8n.service", "MainPID"))
+              # The stub really answered owner setup with 404 during the run.
+              assert int(machine.succeed("journalctl -o cat --no-pager -u n8n-route-stub.service | grep -c 'POST /rest/owner/setup.* 404'").strip()) >= 1
+              assert login_eventually("/etc/n8n-admin-password"), "no login after the slow first start"
+          finally:
+              machine.execute(f"{ipt} -t nat -D OUTPUT -p tcp -d 127.0.0.1 --dport 5678 -j REDIRECT --to-ports 5679")
+              machine.execute("systemctl stop n8n-route-restore.timer n8n-route-stub.service")
+      check("slow first start keeps n8n", slow_first_start)
+
       # The tree is back to normal: n8n and its admin start cleanly.
       check("clean restart after the refusals", start_n8n)
+
+      # Tripwire: over the whole run, n8n-admin's failure handler fired exactly once (the
+      # forced failure above). Any other firing (a slow start, a restart, a lock) would
+      # otherwise be hidden by a later restart.
+      def admin_failed_once():
+          n = int(machine.succeed("journalctl -o cat --no-pager | grep -c 'n8n-admin failed' || true").strip())
+          assert n == 1, f"'n8n-admin failed' logged {n} times, expected 1"
+      check("n8n-admin failure handler fired only when forced", admin_failed_once)
 
       assert not failures, f"failed checks: {failures}"
       print("All n8n declarative tests passed!")
