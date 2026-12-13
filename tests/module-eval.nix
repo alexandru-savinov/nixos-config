@@ -572,7 +572,7 @@ let
             && curls != [ ] && builtins.all (l: lib.hasInfix "--max-time" l) curls;
           # Upgrade-path modes: .n8n and the database files are tightened on every start, as n8n.
           upgradeModes = lib.hasInfix "as_n8n chmod 0700 /var/lib/n8n/.n8n\n" pre
-            && lib.hasInfix "-name 'database.sqlite*' -type f -exec chmod 0600 {} +" pre;
+            && lib.hasInfix "as_n8n ${builtins.unsafeDiscardStringContext "${cfg.services.n8n-tailscale.tightenDbScript}"} /var/lib/n8n/.n8n" pre;
           # Sync refuses an empty key before exporting it.
           syncKeyGuard = lib.hasInfix "if [[ -z \"$N8N_ENCRYPTION_KEY\" ]]; then" syncScript
             && lib.hasInfix "export N8N_ENCRYPTION_KEY" syncScript;
