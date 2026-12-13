@@ -256,8 +256,17 @@ assert_eq "2" "$rc" "truly empty feed exit code"
 d15b="$(mktemp -d)"
 mkdir "${d15b}/advisory-clean" # rm -f cannot remove a directory
 rc="$(run_case "$d15b" --ha-version "2025.10.0" --input-file "${FIXTURES}/alerts-valid.json" 2> /dev/null)"
-[[ "$rc" != "0" ]] || fail "failed advisory-clean removal must not exit 0"
+# An internal failure exits 2 (a failed run, retried by the unit), never 1, which
+# the unit treats as success ("findings").
+assert_eq "2" "$rc" "failed advisory-clean removal exit code"
 [[ ! -e "${d15b}/advisory-ok" ]] || fail "advisory-ok touched before advisory-clean was removed"
+
+# 15b. A failure inside write_status (state directory not writable) exits 2 too.
+d15c="$(mktemp -d)"
+chmod 0555 "$d15c"
+rc="$(run_case "$d15c" --ha-version "2025.10.0" --input-file "${FIXTURES}/alerts-valid.json" 2> /dev/null)"
+chmod 0755 "$d15c"
+assert_eq "2" "$rc" "unwritable state directory exit code"
 
 # 16. Pre-release ordering: dev < a < b < rc < release, and numeric within a label.
 order() {

@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
 # Checks installed service versions against published security advisories,
 # writes status.json atomically, and maintains vigil stamp files.
-set -euo pipefail
+set -Eeuo pipefail
+# Exit codes: 0 clean, 1 findings (the unit's SuccessExitStatus), 2 failure.
+# Any unexpected command failure (full disk, unwritable state directory, ...)
+# must read as a failure, never as "findings": map it to 2. -E makes the trap
+# fire inside functions and command substitutions too.
+trap 'exit 2' ERR
 umask 022
 
 ha_version=""
