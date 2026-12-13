@@ -60,9 +60,10 @@ export INSTALL_BOOTLOADER='$LOADER'
 echo switch >> "$C/activate.log"
 . "$C/scenario"
 [ -n "\${act_no_current:-}" ] || ln -sfn "$TOP" "$C/current"
-cp "$CFG" "$C/fw/config.txt"
+cp "\${act_cfg:-$CFG}" "$C/fw/config.txt"
 [ -z "\${act_edit_config:-}" ] || echo "dtoverlay=extra" >> "$C/fw/config.txt"
 if [ -n "\${act_wrong_next:-}" ]; then echo "$CUR" > "$C/fw/nixos/default/system-link"; else echo "$TOP" > "$C/fw/nixos/default/system-link"; fi
+exit "\${act_rc:-0}"
 EOF
   chmod +x "$TOP/bin/switch-to-configuration"
   ln -s "$CUR" "$C/current"
@@ -175,7 +176,19 @@ ln -sfn "\$4" "$C/profiles/system-383-link"; ln -sfn system-383-link "$C/profile
 EOF
   cat > "$B/sudo" << EOF
 #!$REAL/bash
-echo "\$*" >> "$C/sudo.log"
+{ printf '[%s]' "\$@"; echo; } >> "$C/sudo.log"
+exec "\$@"
+EOF
+  # systemd-run: apply each -E NAME=VALUE, skip the other options, run the command.
+  cat > "$B/systemd-run" << EOF
+#!$REAL/bash
+while [ \$# -gt 0 ]; do
+  case \$1 in
+    -E) export "\$2"; shift 2 ;;
+    -*) shift ;;
+    *) break ;;
+  esac
+done
 exec "\$@"
 EOF
   chmod +x "$B"/*
@@ -207,6 +220,10 @@ expect_switch() {
   if [ "$RC" -ne 0 ]; then fail "$1" "exit $RC: $(tail -n 2 "$C/out" | tr '\n' ' ')"; return; fi
   if [ "$(tail -n 1 "$C/out")" != "switched to $TOP at $REV" ]; then fail "$1" "last line: $(tail -n 1 "$C/out")"; return; fi
   if [ "$(cat "$C/activate.log")" != "$(printf 'nix-env\nswitch')" ]; then fail "$1" "activation log: $(cat "$C/activate.log")"; return; fi
+  local want_sudo
+  want_sudo=$(printf '[nix-env][-p][%s][--set][%s]\n' "$C/profiles/system" "$TOP"
+    printf '[systemd-run][-E][NIXOS_INSTALL_BOOTLOADER=0][--collect][--no-ask-password][--pipe][--quiet][--wait][--service-type=exec][--unit=rpi5-gate-switch-to-configuration][%s][switch]' "$TOP/bin/switch-to-configuration")
+  if [ "$(cat "$C/sudo.log")" != "$want_sudo" ]; then fail "$1" "sudo argv: $(cat "$C/sudo.log")"; return; fi
   local r s
   r=$(grep -n -- '--switch-generation 382 && sudo' "$C/out" | cut -d: -f1 | head -n 1)
   s=$(grep -n '^switched to' "$C/out" | cut -d: -f1)
@@ -217,6 +234,22 @@ expect_switch() {
 scen() { setup "$1"; shift; local kv; for kv in "$@"; do printf '%s=%q\n' "${kv%%=*}" "${kv#*=}"; done > "$C/scenario"; }
 # sv <key> <value>: add to this case's scenario after setup (so $S, $CUR, $TOP are this case's).
 sv() { printf '%s=%q\n' "$1" "$2" >> "$C/scenario"; }
+# accept_run <token>: run once to read the boot change hash, then switch accepting it.
+accept_run() {
+  run switch rpi5-full "$1"; local h; h=$(sed -n 's/^boot change hash: //p' "$C/out")
+  rm -f "$C/dry.n" "$C/git.n" "$C/eval.n" "$C/realise.n"
+  run switch rpi5-full "$1" --accept-boot-change "$h"
+}
+# newloader: the gated system runs a new loader installer whose config.txt differs.
+newloader() {
+  CFG2=$S/$(h 11)-config.txt
+  printf '# generated\nkernel=kernel.img\nos_prefix=nixos/default/\ninitramfs initrd followkernel\ndtoverlay=gated\n' > "$CFG2"
+  printf '#!/bin/sh\ncp %s "$target/config.txt"\n' "$CFG2" > "$S/$(h 10)-install-firmware.sh"
+  printf '#!/bin/sh\n%s -c "$default" -d "$fwtarget"\n' "$S/$(h 10)-install-firmware.sh" > "$S/$(h 9)-nixos-generations-builder.sh"
+  NEWL="$S/$(h 9)-nixos-generations-builder.sh -g 4 -f /boot/firmware -c"
+  sed -i "s|^export INSTALL_BOOTLOADER=.*|export INSTALL_BOOTLOADER='$NEWL'|" "$TOP/bin/switch-to-configuration"
+  sv loader "$NEWL"
+}
 
 # The tested copy differs from the shipped script only inside CONSTANTS.
 setup bytes
@@ -334,6 +367,7 @@ scen os-prefix-dotdot; T=$(token); sed -i 's|^os_prefix=.*|os_prefix=../outside/
 scen os-prefix-abs; T=$(token); sed -i 's|^os_prefix=.*|os_prefix=/abs/|' "$CFG" "$C/fw/config.txt"; mkdir -p "$C/fw/abs"; echo "$CUR" > "$C/fw/abs/system-link"; run switch rpi5-full "$T"; expect_stop "os-prefix-value: a leading /" "bad os_prefix"
 
 # --- nix-env is a declared tool; the gated toplevel is a plain store path ---
+scen tools-systemd-run; T=$(token); rm "$C/bin/systemd-run"; run switch rpi5-full "$T"; expect_stop "tools: systemd-run" "systemd-run not found"
 scen tools-nix-env; T=$(token); rm "$C/bin/nix-env"; run switch rpi5-full "$T"; expect_stop "tools: nix-env" "nix-env not found"
 scen top-path; NT=$C/elsewhere/nixos-system-rpi5; mksys "$NT"; cp "$TOP/bin/switch-to-configuration" "$NT/bin/"
 sed -i '$d' "$C/build.txt"; echo "$NT" >> "$C/build.txt"; sv top_link "$NT"
@@ -350,10 +384,30 @@ scen post-current; T=$(token); echo act_no_current=1 > "$C/scenario"; run switch
 scen post-next-boot; T=$(token); echo act_wrong_next=1 > "$C/scenario"; run switch rpi5-full "$T"; expect_post_stop "post-next-boot" "the next boot"
 scen post-config; T=$(token); echo act_edit_config=1 > "$C/scenario"; run switch rpi5-full "$T"; expect_post_stop "post-config" "config.txt changed"
 scen post-head; T=$(token); echo "rev_moves_from=5" > "$C/scenario"; run switch rpi5-full "$T"; expect_post_stop "post-head" "HEAD moved during the switch"
-# post-config is skipped when the owner accepted a boot change.
+# Under an accepted boot change, config.txt must be the gated system's generated one.
 scen post-config-accepted act_edit_config=1; rm "$TOP/kernel"; ln -s "$S/$(h 6)-linux" "$TOP/kernel"; mkdir -p "$S/$(h 6)-linux"
-T=$(token); run switch rpi5-full "$T"; H=$(sed -n 's/^boot change hash: //p' "$C/out"); rm -f "$C/dry.n" "$C/git.n" "$C/eval.n" "$C/realise.n"
-run switch rpi5-full "$T" --accept-boot-change "$H"; expect_switch "post-config: skipped under --accept-boot-change"
+T=$(token); accept_run "$T"; expect_post_stop "post-config-gated: an edit beyond the gated generated config.txt stops" "is not the gated system's generated"
+scen act-exit act_rc=4; T=$(token); run switch rpi5-full "$T"; expect_post_stop "activate-exit: a failed activation unit stops" "the activation unit failed (4)"
+
+# --- a new loader installer (Mythos defect 1) ---
+scen loader-cfg-diff; newloader; T=$(token); run switch rpi5-full "$T"; expect_stop "boot: a new loader prints the generated config.txt diff" "+dtoverlay=gated"
+scen loader-cfg-wrong; newloader; T=$(token); accept_run "$T"; expect_post_stop "post-config-gated: the new loader did not write its config.txt" "is not the gated system's generated"
+scen loader-cfg-right; newloader; sv act_cfg "$CFG2"; T=$(token); accept_run "$T"; expect_switch "post-config-gated: the new loader wrote its config.txt"
+
+# --- the nix stub checks its arguments (Mythos defect 7): each mutant must stop ---
+mutant() {
+  local name=$1 expr=$2 keep=$SHIPPED
+  sed "$expr" "$keep" > "$W/mutant-$name.sh"; chmod +x "$W/mutant-$name.sh"
+  if cmp -s "$keep" "$W/mutant-$name.sh"; then fail "mutant $name" "the mutation did not apply"; return; fi
+  SHIPPED=$W/mutant-$name.sh; scen "mutant-$name"; SHIPPED=$keep
+  T=$(token); run switch rpi5-full "$T"; expect_stop "nix argv: mutant $name stops" "unexpected nix argv"
+}
+mutant no-rev 's|?ref=HEAD&rev=$REV#|?ref=HEAD#|'
+mutant other-installable 's|#nixosConfigurations\.$TARGET\.config|#nixosConfigurations.rpi5.config|'
+mutant no-lock-flag 's|^TTL=(--no-update-lock-file |TTL=(|'
+mutant no-ttl 's| --option narinfo-cache-negative-ttl 0||'
+mutant eval-ifd 's|out=$(nix eval --raw --no-update-lock-file --option allow-import-from-derivation false|out=$(nix eval --raw --no-update-lock-file|'
+mutant no-builders "s| --option builders ''||"
 
 # --- usage ---
 scen usage; run switch rpi5-full; expect_stop "usage: missing token" "usage"
