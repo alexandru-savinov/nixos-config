@@ -386,24 +386,45 @@ else bad "c2/conflict fixture"; fi
 # "b/<path>" (see (c)), so a path regex that matches "b/X" but not "X" would
 # allowlist a root path X there. For every paths/path regex in CONFIG and a
 # sample of paths, match("b/"+X) must imply match(X). PCRE approximates Go RE2
-# for these patterns. Prints one line per violation.
+# for these patterns.
+# path_regexes CFG: every paths/path regex, one per line.
+path_regexes() {
+    awk '/^[[:space:]]*paths[[:space:]]*=[[:space:]]*\[/{f=1} f{print} f && /\]/{f=0} /^[[:space:]]*path[[:space:]]*=/{print}' "$1" |
+        grep -oP "'''.*?'''" | sed "s/^'''//; s/'''\$//"
+}
+# path_regex_count CFG: the same count by another route (sed ranges, quote pairs).
+path_regex_count() {
+    local in_lists single
+    in_lists=$(sed -n '/^[[:space:]]*paths[[:space:]]*=[[:space:]]*\[/,/\]/p' "$1" | grep -o "'''" | wc -l)
+    single=$(grep -cE "^[[:space:]]*path[[:space:]]*=[[:space:]]*'''" "$1" || true)
+    echo $((in_lists / 2 + single))
+}
+# rx_match RE STRING: 0 match, 1 no match; a matcher error (exit > 1) prints an
+# error line, which the callers treat as a failure.
+rx_match() {
+    local rc=0
+    printf '%s\n' "$2" | grep -qP -- "$1" || rc=$?
+    if [ "$rc" -gt 1 ]; then echo "error: grep -P exited $rc on /$1/" >&2; echo "matcher-error: $1"; return 2; fi
+    return "$rc"
+}
+# b_prefix_violations CFG: one line per violation or matcher error; empty means none.
 b_prefix_violations() {
-    local cfg=$1 re x
+    local cfg=$1 re x rb rx
     local samples=(vendor/x.go README docs/a.md app.conf tests/fixtures/f.json a.bb x.inc
         main.tf infra/a.hcl ci.yml .github/workflows/check.yml nuget.config cert.p12 sub/cert.pfx
         index.php go.sum package-lock.json node_modules/m/i.js shared.conf)
-    awk '/^[[:space:]]*paths[[:space:]]*=[[:space:]]*\[/{f=1} f{print} f && /\]/{f=0} /^[[:space:]]*path[[:space:]]*=/{print}' "$cfg" |
-        grep -oP "'''.*?'''" | sed "s/^'''//; s/'''\$//" | while IFS= read -r re; do
-            for x in "${samples[@]}"; do
-                if printf '%s\n' "b/$x" | grep -qP -- "$re" && ! printf '%s\n' "$x" | grep -qP -- "$re"; then
-                    echo "violation: $re matches b/$x but not $x"
-                fi
-            done
+    path_regexes "$cfg" | while IFS= read -r re; do
+        for x in "${samples[@]}"; do
+            rb=0; rx_match "$re" "b/$x" || rb=$?
+            rx=0; rx_match "$re" "$x" || rx=$?
+            if [ "$rb" -eq 0 ] && [ "$rx" -eq 1 ]; then echo "violation: $re matches b/$x but not $x"; fi
         done
+    done
 }
 
 echo "== (p2) path allowlists cannot be widened by the b/ prefix"
-cp "$config" "$work/planted.toml"
+# The Nix check copies the config from the read-only store: write a fresh file.
+cat "$config" >"$work/planted.toml"
 cat >>"$work/planted.toml" <<'TOML'
 
 [[rules]]
@@ -414,9 +435,15 @@ paths = [
     '''^b/vendor/''',
 ]
 TOML
-if [ -n "$(b_prefix_violations "$work/planted.toml")" ]; then ok "p2/a planted ^b/vendor/ allowlist is flagged"; else bad "p2/a planted ^b/vendor/ allowlist was not flagged"; fi
+grep -qF "'''^b/vendor/'''" "$work/planted.toml" && ok "p2/planted copy carries the control" || bad "p2/planted copy carries the control"
+n_real=$(path_regexes "$config" | wc -l)
+n_count=$(path_regex_count "$config")
+if [ "$n_real" -gt 0 ] && [ "$n_real" -eq "$n_count" ]; then ok "p2/every path regex is extracted ($n_real)"; else bad "p2/extracted $n_real path regexes, the file has $n_count"; fi
+if [ "$(path_regexes "$work/planted.toml" | wc -l)" -eq $((n_real + 1)) ]; then ok "p2/the planted regex is extracted"; else bad "p2/the planted regex is not extracted"; fi
+if b_prefix_violations "$work/planted.toml" | grep -q "^violation: \^b/vendor/ "; then ok "p2/a planted ^b/vendor/ allowlist is flagged"; else bad "p2/a planted ^b/vendor/ allowlist was not flagged"; fi
+rx_match '(' x >/dev/null 2>&1; [ "$?" -eq 2 ] && ok "p2/a matcher error is not read as no match" || bad "p2/a matcher error is read as no match"
 real=$(b_prefix_violations "$config")
-if [ -z "$real" ]; then ok "p2/no path allowlist in .gitleaks.toml matches b/X without X"; else bad "p2/path allowlist widened by b/: $real"; fi
+if [ -z "$real" ]; then ok "p2/no path allowlist in .gitleaks.toml matches b/X without X"; else bad "p2/path allowlist widened by b/ or matcher error: $real"; fi
 
 echo "== (o) a merge with more than two parents fails closed"
 r=$(newrepo) || exit 1
