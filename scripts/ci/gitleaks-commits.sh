@@ -232,15 +232,21 @@ log_args=(--text --no-textconv --no-ext-diff --diff-merges=remerge --no-renames 
 # first parent, limited to two kinds of file: those git reports as conflicted,
 # and those where the merge differs from git's automatic merge of its parents
 # (what the resolution changed, including renamed sides such as "fd~<commit>").
-# Other files keep the remerge view only. Both come from
+# The conflicted files are also compared with the second parent, so a value the
+# first parent kept through a conflict (one main had removed) shows too. Other
+# files keep the remerge view only. Both lists come from
 # `git merge-tree --write-tree --name-only -z --no-messages` (Git >= 2.38) on the
 # parents' commit ids: exit 0 clean, exit 1 conflicts, anything else stops the
 # scan. Names must be plain (letters, digits and . _ + @ / ~ -, not starting
 # with -), because they become literal pathspecs in a space-joined option string.
 safe_path_re='^[A-Za-z0-9._+@/~][A-Za-z0-9._+@/~-]*$'
 : >"$tmp/conflicted"
+: >"$tmp/conflicted-both"
 second_merges=()
+# Captured first, so a rev-list failure stops the scan instead of skipping merges.
+merges=$(git rev-list --min-parents=2 "$base..$head")
 while IFS= read -r m; do
+    [ -n "$m" ] || continue
     p1=$(git rev-parse --verify "$m^1^{commit}")
     p2=$(git rev-parse --verify "$m^2^{commit}")
     mt_rc=0
@@ -278,8 +284,9 @@ while IFS= read -r m; do
         fi
         printf '%s\t%s\n' "$m" "$f" >>"$tmp/conflicted"
     done
+    for f in "${conflicted[@]}"; do printf '%s\t%s\n' "$m" "$f" >>"$tmp/conflicted-both"; done
     second_merges+=("$m")
-done < <(git rev-list --min-parents=2 "$base..$head")
+done <<<"$merges"
 sort -u -o "$tmp/conflicted" "$tmp/conflicted"
 
 # Write the private exception key and safe finding metadata. Telegram's
@@ -379,6 +386,14 @@ for m in "${second_merges[@]}"; do
     done <"$tmp/conflicted"
     scan_pass "$report" --text --no-textconv --no-ext-diff --diff-merges=first-parent --no-renames \
         --no-walk "$m" -- "${conflict_specs[@]}" || found=1
+    both_specs=()
+    while IFS=$'\t' read -r cm cf; do
+        [ "$cm" = "$m" ] && both_specs+=(":(literal)$cf")
+    done <"$tmp/conflicted-both"
+    [ "${#both_specs[@]}" -gt 0 ] || continue
+    # Against each parent in turn (Git prints "commit <merge> (from <parent>)").
+    scan_pass "$report" --text --no-textconv --no-ext-diff --diff-merges=separate --no-renames \
+        --no-walk "$m" -- "${both_specs[@]}" || found=1
 done
 if [ "$found" -eq 0 ]; then
     exit 0
@@ -388,7 +403,9 @@ fi
 # "b/<path>" (Gitleaks' fallback when a conflict line ends the diff header),
 # in the first-parent view "<path>". A "b/" name is mapped to <path> only when
 # <path> is a conflicted file of that very merge. Each key and commit is
-# reported once, and exceptions match the normalised key.
+# reported once, and exceptions match the normalised key. Known edge: a real
+# file "b/x" in a merge that also lists "x" is keyed as "x", so an exception for
+# "x" also covers the same approved value in "b/x" (never an unapproved one).
 rc=0
 declare -A seen=()
 while IFS=$'\t' read -r key location commit file; do
