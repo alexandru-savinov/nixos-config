@@ -747,7 +747,7 @@ in
           fi
           echo "Set up the n8n owner: admin@localhost.com"
         else
-          sq "UPDATE user SET password='$ADMIN_HASH', updatedAt=datetime('now') WHERE email='admin@localhost.com';"
+          sq "UPDATE user SET updatedAt=datetime('now') WHERE email='admin@localhost.com';"
           echo "Updated the admin user password"
         fi
       '';
