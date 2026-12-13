@@ -214,6 +214,11 @@ fails_closed "non-array integrations" '[{"id":"a","integrations":"zha","homeassi
 fails_closed "unparseable upper below min" '[{"id":"a",'"$core"',"homeassistant":{"package":"homeassistant","min":"2026.1.0","resolved_in_version":"2026.6.0-beta"}}]'
 fails_closed "unparseable secondary lower" '[{"id":"a",'"$core"',"homeassistant":{"package":"homeassistant","min":"2024.1.0","affected_from_version":"garbage"}}]'
 fails_closed "unparseable secondary upper" '[{"id":"a",'"$core"',"homeassistant":{"package":"homeassistant","min":"2024.1.0","resolved_in_version":"2026.1.0","max":"later"}}]'
+# A bound key the script does not know (a renamed field) and an inverted or empty
+# range (lower >= upper) fail closed rather than reading as "unranged" or "clean".
+fails_closed "unknown bound key" '[{"id":"a",'"$core"',"homeassistant":{"package":"homeassistant","fixed_in":"2026.1.0"}}]'
+fails_closed "inverted range" '[{"id":"a",'"$core"',"homeassistant":{"package":"homeassistant","min":"2026.1.0","resolved_in_version":"2025.1.0"}}]'
+fails_closed "empty range" '[{"id":"a",'"$core"',"homeassistant":{"package":"homeassistant","min":"2026.1.0","max":"2026.1.0"}}]'
 # A blank feed (a newline only) and a 0-byte feed.
 fails_closed "blank feed" ''
 d14="$(mktemp -d)"

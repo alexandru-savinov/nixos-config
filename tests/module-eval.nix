@@ -484,6 +484,15 @@ let
             package = withHa.services.home-assistant.package // { version = ""; };
           };
         };
+        # A HA version other than the one defaultConfigComponents was derived from.
+        bumped = mk {
+          services.home-assistant = {
+            enable = true;
+            config = { };
+            package = withHa.services.home-assistant.package // { version = "2099.1.0"; };
+          };
+        };
+        advisoryAssertFails = c: builtins.filter (a: !a.assertion && lib.hasInfix "advisory-check" a.message) c.assertions;
         componentsOf = c:
           let
             ws = lib.splitString " " (toString c.systemd.services.advisory-check.serviceConfig.ExecStart);
@@ -519,6 +528,9 @@ let
           # default_config is declared: the expanded set reaches --components.
           defaultConfigExpanded = builtins.all (c: builtins.elem c (componentsOf withDefault))
             [ "default_config" "mobile_app" "cloud" "bluetooth" "http" "stream" "webhook" "zeroconf" "recorder" ];
+          # A HA bump breaks eval until the default_config list is re-derived.
+          haVersionPinned = builtins.any (a: lib.hasInfix "2025.11.3" a.message) (advisoryAssertFails bumped)
+            && advisoryAssertFails withHa == [ ] && advisoryAssertFails withDefault == [ ];
           customComponentsDeclared = builtins.elem "adaptive_lighting" (componentsOf withCustom);
           emptyVersionAsserts = builtins.any (a: !a.assertion && lib.hasInfix "advisory-check" a.message) noVersion.assertions;
           extraHardening = (sc.SystemCallFilter or null) == [ "@system-service" "~@privileged" "~@resources" ]
