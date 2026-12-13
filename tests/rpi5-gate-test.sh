@@ -56,7 +56,7 @@ setup() {
   # The gated system's switch-to-configuration is the activation stub.
   cat > "$TOP/bin/switch-to-configuration" << EOF
 #!$REAL/bash
-# INSTALL_BOOTLOADER=$LOADER
+export INSTALL_BOOTLOADER='$LOADER'
 echo switch >> "$C/activate.log"
 . "$C/scenario"
 [ -n "\${act_no_current:-}" ] || ln -sfn "$TOP" "$C/current"
@@ -105,7 +105,8 @@ mksys() {
   ln -s "$S/$(h 5)-dtbs" "$1/dtbs"
   echo "console=tty1 init=$1/init" | sed "s|$1|SYS|" > "$1/kernel-params"
   printf '{"org.nixos.bootspec.v1":{"init":"%s/init","kernel":"%s","label":"NixOS %s"}}\n' "$1" "$S/$(h 5)-linux" "$(basename "$1")" > "$1/boot.json"
-  printf '#!/bin/sh\n# INSTALL_BOOTLOADER=%s\n' "$LOADER" > "$1/bin/switch-to-configuration"
+  # The line makeWrapper --set writes into the real switch-to-configuration wrapper.
+  printf "#!/bin/sh\nexport INSTALL_BOOTLOADER='%s'\n" "$LOADER" > "$1/bin/switch-to-configuration"
 }
 
 stubs() {
@@ -137,7 +138,7 @@ case "\$1 \$2" in
     [ -z "\${eval_warn:-}" ] || echo "warning: \$eval_warn" >&2
     case "\${@: -1}" in
       *.toplevel.drvPath) printf '%s' "\${drv:-$DRV}" ;;
-      *.installBootLoader) printf '%s' "$LOADER" ;;
+      *.installBootLoader) printf '%s' "\${loader-$LOADER}" ;;
       *) exit 1 ;;
     esac ;;
   "build --out-link")
@@ -286,7 +287,7 @@ scen eval-warning "eval_warn=surprise"; T=$(token); run switch rpi5-full "$T"; e
 scen closure-paths; sv closure_extra "$S/$(h 9)-bad path"; T=$(token); run switch rpi5-full "$T"; expect_stop "closure-paths" "not a plain store path in the closure"
 scen root-exit realise_fail_on=2; T=$(token); run switch rpi5-full "$T"; expect_stop "root-exit" "rooting the closure failed"
 scen replan-fetch dry2=plan; T=$(token); run switch rpi5-full "$T"; expect_stop "replan-fetch" "still fetches"
-scen replan-list; T=$(token); sed -i '0,/\.drv$/{/\.drv$/d}' "$C/replan.txt"; run switch rpi5-full "$T"; expect_stop "replan-list" "the build list changed"
+scen replan-list; T=$(token); sed -i '0,/\.drv$/{/\.drv$/d}; s/^these 37 derivations will be built/these 36 derivations will be built/' "$C/replan.txt"; run switch rpi5-full "$T"; expect_stop "replan-list" "the build list changed"
 scen build-exit build_rc=1; T=$(token); run switch rpi5-full "$T"; expect_stop "build-exit" "the build exited 1"
 scen build-list; sv build_extra "building '$S/$(h 9)-evil.drv'..."; T=$(token); run switch rpi5-full "$T"; expect_stop "build-list" "not in the plan"
 scen build-list-elsewhere; sv build_extra "building '/elsewhere/$(h 9)-evil.drv'..."; T=$(token); run switch rpi5-full "$T"; expect_stop "build-list: a derivation outside the store prefix" "not in the plan"
@@ -307,11 +308,50 @@ scen profile-current; T=$(token); mkdir -p "$S/$(h 9)-other-system"; ln -sfn "$S
 scen clean-end; T=$(token); echo "dirty_from=3" > "$C/scenario"; run switch rpi5-full "$T"; expect_stop "clean-end" "no longer clean"
 scen head-end; T=$(token); echo "rev_moves_from=4" > "$C/scenario"; run switch rpi5-full "$T"; expect_stop "head-end" "HEAD moved"
 
+# --- the build list matches its header (GUARD build-count) ---
+# A reformatted .drv line, in both dry runs, for a derivation the fixture build does not build.
+F6='flatland-ill_006\.png\.drv'
+scen build-count-suffix; sed -i "s|^\(  .*-$F6\)\$|\1 (out)|" "$C/plan.txt" "$C/replan.txt"; T=$(token); run switch rpi5-full "$T"; expect_stop "build-count: a .drv line with a suffix" "its header says 37"
+scen build-count-tab; sed -i "s|^  \(.*-$F6\)\$|\t\1|" "$C/plan.txt" "$C/replan.txt"; T=$(token); run switch rpi5-full "$T"; expect_stop "build-count: a tab-indented .drv line" "its header says 37"
+scen build-singular
+for f in plan replan; do awk -v d="  $DRV" '/will be built/ {print "this derivation will be built:"; print d; f = 1; next} f && /^  / {next} {f = 0; print}' "$C/$f.txt" > "$C/p1"; mv "$C/p1" "$C/$f.txt"; done
+awk -v d="'$DRV'" '/^building / && index($0, d) == 0 {next} {print}' "$C/build.txt" > "$C/p1"; mv "$C/p1" "$C/build.txt"
+T=$(token); run switch rpi5-full "$T"; expect_switch "build-count: a one-derivation plan switches"
+
+# --- the loader line matches exactly, not as a substring ---
+scen loader-trailing; T=$(token); printf "#!/bin/sh\nexport INSTALL_BOOTLOADER='%s -v'\n" "$LOADER" > "$CUR/bin/switch-to-configuration"; run switch rpi5-full "$T"; expect_stop "boot: the running loader has one more trailing flag" "only the owner"
+scen loader-g; NEWL="$LOADER_SH -f /boot/firmware -c -g 1"; sv loader "$NEWL"
+sed -i "s|^export INSTALL_BOOTLOADER=.*|export INSTALL_BOOTLOADER='$NEWL'|" "$TOP/bin/switch-to-configuration"
+printf "#!/bin/sh\nexport INSTALL_BOOTLOADER='%s0'\n" "$NEWL" > "$CUR/bin/switch-to-configuration"
+T=$(token); run switch rpi5-full "$T"; expect_stop "boot: loader -g 10 running, -g 1 gated" "only the owner"
+scen loader-quote; sv loader "$LOADER_SH -c 'x'"; T=$(token); run switch rpi5-full "$T"; expect_stop "loader-line: a quote in the loader stops" "cannot match the boot loader installer"
+
+# --- os_prefix values (GUARD os-prefix-value) ---
+scen os-prefix-empty; T=$(token); sed -i 's|^os_prefix=.*|os_prefix=|' "$CFG" "$C/fw/config.txt"; run switch rpi5-full "$T"; expect_stop "os-prefix-value: empty" "bad os_prefix"
+scen os-prefix-dotdot; T=$(token); sed -i 's|^os_prefix=.*|os_prefix=../outside/|' "$CFG" "$C/fw/config.txt"; mkdir -p "$C/outside"; echo "$CUR" > "$C/outside/system-link"; run switch rpi5-full "$T"; expect_stop "os-prefix-value: .." "bad os_prefix"
+scen os-prefix-abs; T=$(token); sed -i 's|^os_prefix=.*|os_prefix=/abs/|' "$CFG" "$C/fw/config.txt"; mkdir -p "$C/fw/abs"; echo "$CUR" > "$C/fw/abs/system-link"; run switch rpi5-full "$T"; expect_stop "os-prefix-value: a leading /" "bad os_prefix"
+
+# --- nix-env is a declared tool; the gated toplevel is a plain store path ---
+scen tools-nix-env; T=$(token); rm "$C/bin/nix-env"; run switch rpi5-full "$T"; expect_stop "tools: nix-env" "nix-env not found"
+scen top-path; NT=$C/elsewhere/nixos-system-rpi5; mksys "$NT"; cp "$TOP/bin/switch-to-configuration" "$NT/bin/"
+sed -i '$d' "$C/build.txt"; echo "$NT" >> "$C/build.txt"; sv top_link "$NT"
+T=$(token); run switch rpi5-full "$T"; expect_stop "top-path: the toplevel is outside the store" "not a plain store path: $NT"
+
+# --- untagged stops ---
+scen has-rc2; T=$(token); chmod 000 "$TOP/bin/switch-to-configuration"; run switch rpi5-full "$T"; chmod 755 "$TOP/bin/switch-to-configuration"; expect_stop "has: a grep error (exit 2) stops" "grep failed (2)"
+scen empty-loader; sv loader ""; T=$(token); run switch rpi5-full "$T"; expect_stop "an empty boot loader installer stops" "no boot loader installer"
+scen one-match-none; T=$(token); printf '#!/bin/sh\n' > "$CUR/bin/switch-to-configuration"; run switch rpi5-full "$T"; expect_stop "one-match: none" "expected one boot loader installer"
+scen os-prefix-none; T=$(token); sed -i '/^os_prefix=/d' "$C/fw/config.txt"; run switch rpi5-full "$T"; expect_stop "os-prefix-count: none" "has 0 os_prefix lines"
+
 # --- after activation: non-zero, no success line ---
 scen post-current; T=$(token); echo act_no_current=1 > "$C/scenario"; run switch rpi5-full "$T"; expect_post_stop "post-current" "the running system is"
 scen post-next-boot; T=$(token); echo act_wrong_next=1 > "$C/scenario"; run switch rpi5-full "$T"; expect_post_stop "post-next-boot" "the next boot"
 scen post-config; T=$(token); echo act_edit_config=1 > "$C/scenario"; run switch rpi5-full "$T"; expect_post_stop "post-config" "config.txt changed"
 scen post-head; T=$(token); echo "rev_moves_from=5" > "$C/scenario"; run switch rpi5-full "$T"; expect_post_stop "post-head" "HEAD moved during the switch"
+# post-config is skipped when the owner accepted a boot change.
+scen post-config-accepted act_edit_config=1; rm "$TOP/kernel"; ln -s "$S/$(h 6)-linux" "$TOP/kernel"; mkdir -p "$S/$(h 6)-linux"
+T=$(token); run switch rpi5-full "$T"; H=$(sed -n 's/^boot change hash: //p' "$C/out"); rm -f "$C/dry.n" "$C/git.n" "$C/eval.n" "$C/realise.n"
+run switch rpi5-full "$T" --accept-boot-change "$H"; expect_switch "post-config: skipped under --accept-boot-change"
 
 # --- usage ---
 scen usage; run switch rpi5-full; expect_stop "usage: missing token" "usage"
