@@ -76,6 +76,32 @@ rc="$(run_case "$d5" --ha-version "2025.5.0" --input-file "${FIXTURES}/alerts-in
 assert_eq "0" "$rc" "no-ha-range exit code"
 assert_eq "true" "$(jq -r '.fetch_ok' "${d5}/status.json")" "no-ha-range fetch_ok"
 assert_eq "0" "$(jq '.findings | length' "${d5}/status.json")" "no-ha-range finding count"
+# Rangeless alerts are listed under "unranged" (non-blocking), never as findings. Only
+# alerts relevant to this host are listed: example_pkg is not declared here, so the
+# first entry is left out; the two with no integrations are listed.
+assert_eq "integration_null_ha.markdown,integration_empty_ha.markdown" \
+  "$(jq -r '[.unranged[].id] | join(",")' "${d5}/status.json")" "no-ha-range unranged ids"
+[[ -f "${d5}/advisory-clean" ]] || fail "no-ha-range should still touch advisory-clean"
+
+# 5b. A rangeless alert for a declared integration is listed (with its fields) but
+#     changes neither the findings nor the exit status or stamps.
+d5b="$(mktemp -d)"
+rc="$(run_case "$d5b" --ha-version "2025.5.0" --components "example_pkg" --input-file "${FIXTURES}/alerts-integration-only.json")"
+assert_eq "0" "$rc" "unranged declared exit code"
+assert_eq "0" "$(jq '.findings | length' "${d5b}/status.json")" "unranged declared finding count"
+assert_eq "3" "$(jq '.unranged | length' "${d5b}/status.json")" "unranged declared count"
+assert_eq '{"source":"home-assistant","id":"integration_without_ha.markdown","title":"Integration notice with no homeassistant key","url":"https://alerts.home-assistant.io/alerts/integration_without_ha/","integrations":["example_pkg"]}' \
+  "$(jq -c '.unranged[0]' "${d5b}/status.json")" "unranged entry fields"
+[[ -f "${d5b}/advisory-ok" ]] || fail "unranged declared should touch advisory-ok"
+[[ -f "${d5b}/advisory-clean" ]] || fail "unranged declared should touch advisory-clean"
+
+# 5c. Unranged entries sit beside real findings without changing them.
+d5c="$(mktemp -d)"
+cat "${FIXTURES}/alerts-valid.json" "${FIXTURES}/alerts-integration-only.json" | jq -s 'add' > "${d5c}/mixed.json"
+rc="$(run_case "$d5c" --ha-version "2025.10.0" --components "example_pkg" --input-file "${d5c}/mixed.json")"
+assert_eq "1" "$rc" "mixed exit code"
+assert_eq "example_core_advisory.markdown" "$(jq -r '[.findings[].id] | join(",")' "${d5c}/status.json")" "mixed findings"
+assert_eq "3" "$(jq '.unranged | length' "${d5c}/status.json")" "mixed unranged count"
 
 # 6. Malformed JSON -> exit 2, fetch_ok=false, no advisory-ok stamp.
 d6="$(mktemp -d)"
@@ -83,6 +109,7 @@ rc="$(run_case "$d6" --ha-version "2025.10.0" --input-file "${FIXTURES}/alerts-m
 assert_eq "2" "$rc" "malformed JSON exit code"
 assert_eq "false" "$(jq -r '.fetch_ok' "${d6}/status.json")" "malformed JSON fetch_ok"
 assert_eq "0" "$(jq '.findings | length' "${d6}/status.json")" "malformed JSON finding count"
+assert_eq "[]" "$(jq -c '.unranged' "${d6}/status.json")" "malformed JSON unranged"
 [[ ! -e "${d6}/advisory-ok" ]] || fail "malformed JSON must not touch advisory-ok"
 
 # 7. Non-array JSON object -> exit 2, fetch_ok=false.
@@ -107,6 +134,7 @@ rc="$(run_case "$d9")"
 assert_eq "0" "$rc" "ha-disabled exit code"
 assert_eq "null" "$(jq -r '.ha_version' "${d9}/status.json")" "ha-disabled ha_version"
 assert_eq "true" "$(jq -r '.fetch_ok' "${d9}/status.json")" "ha-disabled fetch_ok"
+assert_eq "[]" "$(jq -c '.unranged' "${d9}/status.json")" "ha-disabled unranged"
 
 # 10. Integration alerts count only for declared components; core alerts always count.
 d10="$(mktemp -d)"

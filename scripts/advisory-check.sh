@@ -73,6 +73,7 @@ trap cleanup EXIT
 write_status() {
   local fetch_ok="$1"
   local findings_json="$2"
+  local unranged_json="${3:-[]}"
   local checked_at
   checked_at="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
 
@@ -83,12 +84,14 @@ write_status() {
     --arg ha_version "$ha_version" \
     --argjson fetch_ok "$fetch_ok" \
     --argjson findings "$findings_json" \
+    --argjson unranged "$unranged_json" \
     '{
       checked_at: $checked_at,
       host: $host,
       ha_version: (if $ha_version == "" then null else $ha_version end),
       fetch_ok: $fetch_ok,
-      findings: $findings
+      findings: $findings,
+      unranged: $unranged
     }' > "$tmp_status"
   chmod 0644 "$tmp_status"
   mv -f -- "$tmp_status" "${state_dir}/status.json"
@@ -150,12 +153,17 @@ def non_empty_str:
   (type == "string") and (length > 0);
 
 # Deliberate: an alert with no version range (homeassistant absent, null, or
-# with neither a lower nor an upper bound) never counts as applying, so it
-# produces no finding. It cannot be matched against the running version, and a
-# finding that no upgrade can clear would keep the check red with nothing to
-# act on. This is the one input shape not failed closed; an unparseable bound
-# still fails the run (parse_ver). Pinned by test 5 in
-# tests/advisory-check-test.sh (fixture alerts-integration-only.json).
+# with neither a lower nor an upper bound) is listed under "unranged" in
+# status.json, never counted as applying: it is not a finding and changes
+# neither the exit code nor the stamps. It cannot be matched against the
+# running version, and a finding that no upgrade can clear would keep the
+# check red with nothing to act on. An unparseable bound still fails the run
+# (parse_ver). Pinned by tests 5, 5b and 5c in tests/advisory-check-test.sh
+# (fixture alerts-integration-only.json).
+def has_range:
+  (.homeassistant | type) == "object"
+  and any(.homeassistant | .min, .affected_from_version, .resolved_in_version, .max; non_empty_str);
+
 def ha_range_applies($running):
   if (.homeassistant | type) != "object" then
     false
@@ -183,13 +191,16 @@ elif any(.[0][]; type != "object") then
 else
   ($ha_version | parse_ver) as $running
   | ($components_csv | split(",") | map(select(length > 0))) as $components
-  | [
+  # An alert concerns this host when it names no integration, names core
+  # ("homeassistant"), or names an integration this host declares.
+  | def for_this_host:
+      ((.integrations // []) | length) == 0
+      or any((.integrations // [])[]; .package == "homeassistant" or (.package as $p | $components | index($p)));
+  {
+    findings: [
       .[0][]
       | select(ha_range_applies($running))
-      | select(
-          ((.integrations // []) | length) == 0
-          or any((.integrations // [])[]; .package == "homeassistant" or (.package as $p | $components | index($p)))
-        )
+      | select(for_this_host)
       | {
           source: "home-assistant",
           id: (.id // null),
@@ -200,19 +211,34 @@ else
             // (.homeassistant.max | if non_empty_str then . else null end)
           )
         }
+    ],
+    unranged: [
+      .[0][]
+      | select(has_range | not)
+      | select(for_this_host)
+      | {
+          source: "home-assistant",
+          id: (.id // null),
+          title: (.title // null),
+          url: (.alert_url // null),
+          integrations: [(.integrations // [])[] | objects | .package | strings]
+        }
     ]
+  }
 end
 EOF
 
-# Empty output (no array at all) is a failure too, never an implicit "no findings".
-if ! findings_json="$(jq -s --arg ha_version "$ha_version" --arg components_csv "$components" "$jq_filter" "$feed_file")" \
-  || [[ -z "$findings_json" ]]; then
+# Empty output (no result at all) is a failure too, never an implicit "no findings".
+if ! result_json="$(jq -s --arg ha_version "$ha_version" --arg components_csv "$components" "$jq_filter" "$feed_file")" \
+  || [[ -z "$result_json" ]] \
+  || ! findings_json="$(jq -ce '.findings | arrays' <<< "$result_json")" \
+  || ! unranged_json="$(jq -ce '.unranged | arrays' <<< "$result_json")"; then
   printf 'advisory-check: failed to evaluate alerts (malformed feed or unparseable version)\n' >&2
   write_status false "[]"
   exit 2
 fi
 
-write_status true "$findings_json"
+write_status true "$findings_json" "$unranged_json"
 touch "${state_dir}/advisory-ok"
 
 finding_count="$(jq 'length' <<< "$findings_json")"
