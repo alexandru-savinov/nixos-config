@@ -362,14 +362,15 @@ if make_conflict_repo "$r" "$LINE"; then
     scan "$script" "$r" main feature
     rc=$?
     expect_caught "c/value planted in a conflict resolution" "$RULE" "$VALUE" "$rc"
-    # Gitleaks' fallback attribution: in the remerge view a conflicted file's
-    # diff header carries an extra "remerge CONFLICT (...)" line, the header
-    # parse stops there and the file is named from "diff --git", as "b/<path>".
-    # Detection is unaffected, but an exception for a conflicted file must be
-    # keyed on the b/-prefixed name to take effect (otherwise it fails closed).
-    # Pinned on purpose: a Gitleaks upgrade that fixes the header parse fails
-    # this line visibly instead of changing exception matching silently.
-    if grep -Fq "file=$(file_id b/shared.conf) " "$work/out"; then ok "c/finding names b/shared.conf (fallback attribution)"; else bad "c/finding does not name b/shared.conf"; fi
+    # In the remerge view Gitleaks names a conflicted file "b/<path>" (a
+    # "remerge CONFLICT (...)" line ends the diff header and the name comes from
+    # "diff --git"); the conflicted-file pass names it "<path>". The scanner maps
+    # the "b/" name back to the conflicted path of that merge, so the finding,
+    # its key and any exception use "shared.conf", and it is reported once.
+    if grep -Fq "file=$(file_id shared.conf) " "$work/out" && ! grep -Fq "file=$(file_id b/shared.conf) " "$work/out"; then
+        ok "c/finding names shared.conf (normalised key)"
+    else bad "c/finding is not normalised to shared.conf"; fi
+    if [ "$(grep -c "finding:" "$work/out")" -eq 1 ]; then ok "c/reported once"; else bad "c/reported $(grep -c "finding:" "$work/out") times"; fi
 else bad "c/conflict fixture"; fi
 
 echo "== (c2) the scan continues past a conflicted merge"
@@ -1057,7 +1058,7 @@ done
 
 echo "== (e) mutants"
 mut=$work/mutant-tree.sh
-sed -e 's|git --log-opts="\$log_opts"|dir .|' -e 's| --no-banner "\$tmp/source"| --no-banner|' "$script" >"$mut"
+sed -e 's|git --log-opts="\$\*"|dir .|' -e 's| --no-banner "\$tmp/source"| --no-banner|' "$script" >"$mut"
 if cmp -s "$script" "$mut"; then bad "e: tree-only mutant did not apply"
 elif ! all_exit "$script" 1; then bad "e: real script misses a shape"
 elif all_exit "$mut" 0; then ok "e: tree-only mutant exits 0 on a removed canary (real miss); test detects it"
@@ -1076,7 +1077,7 @@ else
 fi
 
 mut2=$work/mutant-nomerge.sh
-sed 's| --diff-merges=remerge||' "$script" >"$mut2"
+sed -e 's| --diff-merges=remerge||' -e 's| --diff-merges=first-parent||' "$script" >"$mut2"
 if cmp -s "$script" "$mut2"; then bad "e: no-merge mutant did not apply"
 elif ! merge_exit "$script" 1; then bad "e: real script misses merge case"
 elif merge_exit "$mut2" 0; then ok "e: no-merge mutant exits 0 on a merge-only value (real miss); test detects it"
