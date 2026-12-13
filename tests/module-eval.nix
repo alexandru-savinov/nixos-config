@@ -467,6 +467,29 @@ let
         };
         withHa = mk { services.home-assistant = { enable = true; extraComponents = [ "roborock" ]; config = { }; }; };
         noHa = mk { };
+        # default_config is expanded to the integrations it loads; custom components count.
+        withDefault = mk { services.home-assistant = { enable = true; extraComponents = [ "default_config" ]; config = { }; }; };
+        withCustom = mk {
+          services.home-assistant = {
+            enable = true;
+            config = { };
+            customComponents = [ pkgs.home-assistant-custom-components.adaptive_lighting ];
+          };
+        };
+        # HA enabled with no version: an assertion, never "HA disabled".
+        noVersion = mk {
+          services.home-assistant = {
+            enable = true;
+            config = { };
+            package = withHa.services.home-assistant.package // { version = ""; };
+          };
+        };
+        componentsOf = c:
+          let
+            ws = lib.splitString " " (toString c.systemd.services.advisory-check.serviceConfig.ExecStart);
+            i = lib.lists.findFirstIndex (w: w == "--components") null ws;
+          in
+          if i == null then [ ] else lib.splitString "," (lib.removePrefix "'" (lib.removeSuffix "'" (builtins.elemAt ws (i + 1))));
         svc = withHa.systemd.services.advisory-check;
         sc = svc.serviceConfig;
         tc = withHa.systemd.timers.advisory-check.timerConfig;
@@ -492,6 +515,16 @@ let
           haVersionWired = lib.hasInfix "--ha-version ${withHa.services.home-assistant.package.version}" exec;
           componentsWired = lib.hasInfix "roborock" exec;
           noHaNoVersion = !(lib.hasInfix "--ha-version" (toString noHa.systemd.services.advisory-check.serviceConfig.ExecStart));
+          # An alert for mobile_app (a default_config integration) applies when
+          # default_config is declared: the expanded set reaches --components.
+          defaultConfigExpanded = builtins.all (c: builtins.elem c (componentsOf withDefault))
+            [ "default_config" "mobile_app" "cloud" "bluetooth" "http" "stream" "webhook" "zeroconf" "recorder" ];
+          customComponentsDeclared = builtins.elem "adaptive_lighting" (componentsOf withCustom);
+          emptyVersionAsserts = builtins.any (a: !a.assertion && lib.hasInfix "advisory-check" a.message) noVersion.assertions;
+          extraHardening = (sc.SystemCallFilter or null) == [ "@system-service" "~@privileged" "~@resources" ]
+            && (sc.MemoryDenyWriteExecute or null) == true && (sc.ProtectKernelLogs or null) == true
+            && (sc.ProtectClock or null) == true && (sc.ProtectHostname or null) == true
+            && (sc.ProtectProc or null) == "invisible";
         };
         failed = builtins.attrNames (lib.filterAttrs (_: v: !v) checks);
       in

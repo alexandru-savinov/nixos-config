@@ -188,4 +188,64 @@ assert_eq "1 live_shape,affected_only_open,affected_only_ranged" "$(lb 2025.4.0)
 assert_eq "1 live_shape,affected_only_open" "$(lb 2025.7.0)" "lower bound past the fix version"
 assert_eq "0 " "$(lb 2023.12.0)" "below every lower bound"
 
+# 14. Feed schema changes fail closed (exit 2, fetch_ok=false, no fresh stamps), never
+#     "rangeless" or "no match". Each feed is one alert; running 2025.10.0.
+fails_closed() {
+  local label="$1" feed="$2" d rc
+  d="$(mktemp -d)"
+  printf '%s\n' "$feed" > "${d}/feed.json"
+  rc="$(run_case "$d" --ha-version "2025.10.0" --components "zha" --input-file "${d}/feed.json" 2> "${d}/stderr")"
+  assert_eq "2" "$rc" "${label} exit code"
+  assert_eq "false" "$(jq -r '.fetch_ok' "${d}/status.json")" "${label} fetch_ok"
+  [[ ! -e "${d}/advisory-ok" ]] || fail "${label} must not touch advisory-ok"
+  [[ ! -e "${d}/advisory-clean" ]] || fail "${label} must not touch advisory-clean"
+}
+core='"integrations":[{"package":"homeassistant"}]'
+fails_closed "string range" '[{"id":"a",'"$core"',"homeassistant":"<2026.1.0"}]'
+fails_closed "array range" '[{"id":"a",'"$core"',"homeassistant":["2025.1.0","2026.1.0"]}]'
+fails_closed "numeric bound" '[{"id":"a",'"$core"',"homeassistant":{"package":"homeassistant","min":2025.1}}]'
+fails_closed "object bound" '[{"id":"a",'"$core"',"homeassistant":{"package":"homeassistant","max":{"v":"2026.1.0"}}}]'
+fails_closed "empty-string bound" '[{"id":"a",'"$core"',"homeassistant":{"package":"homeassistant","min":"","max":""}}]'
+# An integration entry without a non-empty string package (field renamed).
+fails_closed "renamed package field" '[{"id":"a","integrations":[{"domain":"zha"}],"homeassistant":{"package":"homeassistant","min":"2024.1.0"}}]'
+fails_closed "non-array integrations" '[{"id":"a","integrations":"zha","homeassistant":{"package":"homeassistant","min":"2024.1.0"}}]'
+# Every bound is parsed before the comparison: below min, the unparseable upper bound
+# still fails; an unparseable secondary key fails even when the primary one parses.
+fails_closed "unparseable upper below min" '[{"id":"a",'"$core"',"homeassistant":{"package":"homeassistant","min":"2026.1.0","resolved_in_version":"2026.6.0-beta"}}]'
+fails_closed "unparseable secondary lower" '[{"id":"a",'"$core"',"homeassistant":{"package":"homeassistant","min":"2024.1.0","affected_from_version":"garbage"}}]'
+fails_closed "unparseable secondary upper" '[{"id":"a",'"$core"',"homeassistant":{"package":"homeassistant","min":"2024.1.0","resolved_in_version":"2026.1.0","max":"later"}}]'
+# A blank feed (a newline only) and a 0-byte feed.
+fails_closed "blank feed" ''
+d14="$(mktemp -d)"
+: > "${d14}/empty.json"
+rc="$(run_case "$d14" --ha-version "2025.10.0" --input-file "${d14}/empty.json" 2> /dev/null)"
+assert_eq "2" "$rc" "truly empty feed exit code"
+[[ ! -e "${d14}/advisory-ok" ]] || fail "truly empty feed must not touch advisory-ok"
+
+# 15. On a finding, advisory-clean is removed before advisory-ok is touched: if the
+#     removal fails, no fresh advisory-ok may exist beside a stale advisory-clean.
+d15b="$(mktemp -d)"
+mkdir "${d15b}/advisory-clean" # rm -f cannot remove a directory
+rc="$(run_case "$d15b" --ha-version "2025.10.0" --input-file "${FIXTURES}/alerts-valid.json" 2> /dev/null)"
+[[ "$rc" != "0" ]] || fail "failed advisory-clean removal must not exit 0"
+[[ ! -e "${d15b}/advisory-ok" ]] || fail "advisory-ok touched before advisory-clean was removed"
+
+# 16. Pre-release ordering: dev < a < b < rc < release, and numeric within a label.
+order() {
+  local d rc
+  d="$(mktemp -d)"
+  printf '%s\n' "[{\"id\":\"o\",\"integrations\":[{\"package\":\"homeassistant\"}],\"homeassistant\":{\"package\":\"homeassistant\",\"min\":\"$2\",\"resolved_in_version\":\"$3\"}}]" > "${d}/feed.json"
+  rc="$(run_case "$d" --ha-version "$1" --input-file "${d}/feed.json")"
+  printf '%s' "$rc"
+}
+assert_eq "0" "$(order 2026.2.0.dev20260101 2026.2.0a1 2026.2.0rc1)" "dev below a"
+assert_eq "1" "$(order 2026.2.0a1 2026.2.0a1 2026.2.0rc1)" "a at min"
+assert_eq "1" "$(order 2026.2.0b3 2026.2.0a1 2026.2.0rc1)" "b inside a..rc"
+assert_eq "0" "$(order 2026.2.0rc1 2026.2.0a1 2026.2.0rc1)" "rc at fix"
+assert_eq "0" "$(order 2026.2.0 2026.2.0a1 2026.2.0rc1)" "release above rc"
+assert_eq "1" "$(order 2026.3.0rc2 2026.3.0rc1 2026.3.0)" "rc below release"
+assert_eq "1" "$(order 2026.1.0b2 2026.1.0b2 2026.1.0b10)" "b2 at min"
+assert_eq "1" "$(order 2026.1.0b9 2026.1.0b2 2026.1.0b10)" "b9 below b10"
+assert_eq "0" "$(order 2026.1.0b10 2026.1.0b2 2026.1.0b10)" "b10 at fix"
+
 printf 'PASS: all advisory-check tests passed\n'
