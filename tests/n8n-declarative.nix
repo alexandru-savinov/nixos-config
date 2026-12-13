@@ -92,6 +92,7 @@ pkgs.testers.nixosTest {
     let
       n8nCfg = nodes.machine.services.n8n-tailscale;
       syncUnit = nodes.machine.systemd.services.n8n-workflow-sync;
+      adminUnit = nodes.machine.systemd.services.n8n-admin;
     in
     ''
       import json
@@ -390,6 +391,46 @@ pkgs.testers.nixosTest {
               machine.succeed("rm /var/lib/n8n/.n8n && mv /var/lib/n8n/.n8n.real /var/lib/n8n/.n8n")
       check("planted symlink refused", planted_link)
 
+      # Restarting n8n while its admin step is still running is not a failure: the
+      # stopped oneshot ends with Result=signal (SIGTERM), and n8n must come back up with
+      # a new process; the admin step then completes and the admin logs in. The hold is
+      # in the main process (a drop-in wraps the unit's own script).
+      def restart_during_admin():
+          stop_n8n()
+          machine.succeed("touch /run/n8n-admin-hold && mkdir -p /run/systemd/system/n8n-admin.service.d && printf '[Service]\\nExecStart=\\nExecStart=/bin/sh -c \"while test -e /run/n8n-admin-hold; do sleep 1; done; exec ${adminUnit.serviceConfig.ExecStart}\"\\n' > /run/systemd/system/n8n-admin.service.d/hold.conf && systemctl daemon-reload")
+          try:
+              machine.succeed("systemctl reset-failed n8n-setup.service n8n.service n8n-admin.service")
+              machine.succeed("systemctl start n8n.service")
+              machine.wait_until_succeeds("test \"$(systemctl show -p ActiveState --value n8n-admin.service)\" = activating", timeout=60)
+              old_pid = prop("n8n.service", "MainPID")
+              machine.succeed("systemctl restart n8n.service")
+              machine.sleep(5)
+              machine.succeed("systemctl is-active --quiet n8n.service")
+              new_pid = prop("n8n.service", "MainPID")
+              assert new_pid not in ("0", old_pid), (old_pid, new_pid)
+              machine.wait_until_succeeds("test \"$(systemctl show -p ActiveState --value n8n-admin.service)\" = activating", timeout=60)
+              machine.succeed("rm /run/n8n-admin-hold")
+              machine.wait_until_succeeds("test \"$(systemctl show -p ActiveState --value n8n-admin.service)\" = inactive", timeout=240)
+              assert prop("n8n-admin.service", "Result") == "success", prop("n8n-admin.service", "Result")
+              machine.succeed("systemctl is-active --quiet n8n.service")
+              assert login_eventually("/etc/n8n-admin-password"), "no login after the restart"
+          finally:
+              machine.succeed("rm -f /run/n8n-admin-hold && rm -r /run/systemd/system/n8n-admin.service.d && systemctl daemon-reload")
+          start_n8n()
+      check("restart during the admin step keeps n8n", restart_during_admin)
+
+      # A short write lock held by another writer delays the admin step (the existing-
+      # install path, which updates the password) but neither fails it nor stops n8n.
+      def admin_waits_for_lock():
+          machine.succeed(f"systemd-run --unit=n8n-lock-holder -p User=n8n sh -c \"(echo 'BEGIN EXCLUSIVE;'; sleep 8; echo 'COMMIT;') | /run/current-system/sw/bin/sqlite3 -batch -init /dev/null {DB}\"")
+          machine.sleep(2)
+          machine.succeed("systemctl reset-failed n8n-admin.service; systemctl start n8n-admin.service")
+          assert prop("n8n-admin.service", "Result") == "success", prop("n8n-admin.service", "Result")
+          machine.sleep(3)
+          machine.succeed("systemctl is-active --quiet n8n.service")
+          assert login_eventually("/etc/n8n-admin-password"), "no login after the locked update"
+      check("admin step waits out a write lock", admin_waits_for_lock)
+
       # A failed admin step stops n8n: forced here with a runtime drop-in.
       def admin_failure_stops_n8n():
           stop_n8n()
@@ -404,6 +445,27 @@ pkgs.testers.nixosTest {
           finally:
               machine.succeed("rm -r /run/systemd/system/n8n-admin.service.d && systemctl daemon-reload")
       check("failed admin step stops n8n", admin_failure_stops_n8n)
+
+      # A password file with surrounding blanks: the trimmed value is the password, on a
+      # fresh install (owner setup over REST) and after a restart (the existing-install
+      # update). The database is reset here to get a fresh install.
+      def fresh_install_trimmed():
+          stop_n8n()
+          machine.succeed("cp -p /etc/n8n-admin-password /etc/n8n-admin-password.orig && printf '  Fresh-Password-135 \\n' > /etc/n8n-admin-password && printf 'Fresh-Password-135' > /tmp/pw-trimmed")
+          try:
+              machine.succeed(f"rm -f {DB} {DB}-wal {DB}-shm {DB}-journal")
+              start_n8n()
+              inv = prop("n8n-admin.service", "InvocationID")
+              assert "Set up the n8n owner" in machine.succeed(f"journalctl -o cat --no-pager _SYSTEMD_INVOCATION_ID={inv}")
+              assert login_eventually("/tmp/pw-trimmed"), "fresh install: the trimmed password does not log in"
+              stop_n8n()
+              start_n8n()
+              assert login_eventually("/tmp/pw-trimmed"), "after a restart: the trimmed password does not log in"
+          finally:
+              machine.succeed("mv /etc/n8n-admin-password.orig /etc/n8n-admin-password && rm -f /tmp/pw-trimmed")
+              stop_n8n()
+              start_n8n()
+      check("fresh install trims the admin password", fresh_install_trimmed)
 
       # The tree is back to normal: n8n and its admin start cleanly.
       check("clean restart after the refusals", start_n8n)
