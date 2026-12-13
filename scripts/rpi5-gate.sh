@@ -106,16 +106,19 @@ dry() {
   check "$TMP/$1.txt" "$1"
 }
 # $1 name: the sorted "will be built" list of a dry run. Every line of that section
-# must be a plain .drv line, so the list holds exactly as many as the header says.
+# must be a plain .drv line, so the list holds exactly as many as the header says,
+# and as many as the lines naming a .drv anywhere outside the "will be fetched" section
+# (a reworded header must not read as an empty list).
 built_list() {
-  local want got
+  local want got any
   awk '/will be built/ {f = 1; next} f && /^ / {print; next} {f = 0}' "$TMP/$1.txt" > "$TMP/s-$1"
   has -E "^ +$STORE/[^ ]+\.drv$" "$TMP/s-$1" > "$TMP/d-$1" || :
   sed 's/^ *//' "$TMP/d-$1" | sort > "$TMP/built-$1"
   if has -q '^this derivation will be built' "$TMP/$1.txt"; then want=1
   else want=$(sed -n 's/^these \([0-9][0-9]*\) derivations will be built.*/\1/p' "$TMP/$1.txt"); want=${want:-0}; fi
   got=$(wc -l < "$TMP/built-$1")
-  [ "$got" -eq "$want" ] || die "the $1 dry run lists $got derivations to build, its header says $want" # GUARD build-count
+  any=$(awk '/will be fetched/ {f = 1; next} f && /^[ \t]/ {next} {f = 0; print}' "$TMP/$1.txt" | { has -c '\.drv' || :; })
+  [ "$got" -eq "$want" ] && [ "$any" -eq "$want" ] || die "the $1 dry run lists $got derivations to build ($any lines name a .drv), its header says $want" # GUARD build-count
 }
 token() { { printf '%s\n%s\n' "$REV" "$TARGET"; cat "$TMP/built-$1"; } | sha256sum | sed 's/ .*//'; }
 
