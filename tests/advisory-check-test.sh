@@ -147,4 +147,17 @@ assert_eq "false" "$(jq -r '.fetch_ok' "${d14}/status.json")" "unparseable ha-ve
 [[ ! -e "${d14}/advisory-ok" ]] || fail "unparseable ha-version must not touch advisory-ok"
 grep -q 'unparseable version: v2025.10' "${d14}/stderr" || fail "unparseable ha-version message: $(cat "${d14}/stderr")"
 
+# 13. Lower bound: min, falling back to affected_from_version when min is absent
+#     (the live feed carries both, equal). Below the bound -> not affected.
+lb() {
+  local d rc
+  d="$(mktemp -d)"
+  rc="$(run_case "$d" --ha-version "$1" --components "bmw_connected_drive" --input-file "${FIXTURES}/alerts-lower-bound-keys.json")"
+  printf '%s %s' "$rc" "$(jq -r '[.findings[].id] | join(",")' "${d}/status.json")"
+}
+assert_eq "1 live_shape" "$(lb 2025.1.0)" "lower bound below affected_from_version"
+assert_eq "1 live_shape,affected_only_open,affected_only_ranged" "$(lb 2025.4.0)" "lower bound inside both ranges"
+assert_eq "1 live_shape,affected_only_open" "$(lb 2025.7.0)" "lower bound past the fix version"
+assert_eq "0 " "$(lb 2023.12.0)" "below every lower bound"
+
 printf 'PASS: all advisory-check tests passed\n'

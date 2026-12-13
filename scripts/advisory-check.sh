@@ -154,7 +154,9 @@ def ha_range_applies($running):
     false
   else
     .homeassistant as $ha
-    | ($ha.min | if non_empty_str then . else null end) as $min
+    # Lower bound: min, else affected_from_version (the live feed sends both, equal).
+    | (($ha.min | if non_empty_str then . else null end)
+       // ($ha.affected_from_version | if non_empty_str then . else null end)) as $min
     | ($ha.resolved_in_version | if non_empty_str then . else null end) as $resolved
     | ($ha.max | if non_empty_str then . else null end) as $max
     | ($resolved // $max) as $upper
