@@ -149,6 +149,13 @@ def parse_ver:
 def non_empty_str:
   (type == "string") and (length > 0);
 
+# Deliberate: an alert with no version range (homeassistant absent, null, or
+# with neither a lower nor an upper bound) never counts as applying, so it
+# produces no finding. It cannot be matched against the running version, and a
+# finding that no upgrade can clear would keep the check red with nothing to
+# act on. This is the one input shape not failed closed; an unparseable bound
+# still fails the run (parse_ver). Pinned by test 5 in
+# tests/advisory-check-test.sh (fixture alerts-integration-only.json).
 def ha_range_applies($running):
   if (.homeassistant | type) != "object" then
     false
