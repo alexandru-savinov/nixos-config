@@ -209,7 +209,10 @@ pkgs.testers.nixosTest {
       # The admin can log in with the fixture password (as the community-packages unit does).
       def login(pwfile):
           # The password goes in on stdin (jq builds the JSON); returns the user id or "".
-          out = machine.succeed(f"jq -Rs --arg e admin@localhost.com '{{emailOrLdapLoginId: $e, password: .}}' < {pwfile} | curl -s -X POST -H 'Content-Type: application/json' -d @- http://127.0.0.1:5678/rest/login")
+          # A refused connection (n8n still starting) is "" too, so login_eventually retries it.
+          rc, out = machine.execute(f"jq -Rs --arg e admin@localhost.com '{{emailOrLdapLoginId: $e, password: .}}' < {pwfile} | curl -s -X POST -H 'Content-Type: application/json' -d @- http://127.0.0.1:5678/rest/login")
+          if rc != 0:
+              return ""
           try:
               return str((json.loads(out).get("data") or {}).get("id") or "")
           except ValueError:
@@ -256,7 +259,8 @@ pkgs.testers.nixosTest {
       check("password rotation on the existing-install path", rotation)
 
       # 1-2. Credentials
-      check("credentials env var", lambda: machine.succeed(f"grep -z 'CREDENTIALS_OVERWRITE_DATA_FILE=/run/n8n-setup/credentials.json' /proc/{pid}/environ"))
+      # The rotation check restarted n8n, so the main PID is read again here.
+      check("credentials env var", lambda: machine.succeed(f"grep -z 'CREDENTIALS_OVERWRITE_DATA_FILE=/run/n8n-setup/credentials.json' /proc/{prop('n8n.service', 'MainPID')}/environ"))
       check("credentials readable by n8n", lambda: machine.succeed("sudo -u n8n cat /run/n8n-setup/credentials.json | grep -q 'X-Test-Auth'"))
 
       # 2b. The runtime env directory is root-owned: n8n reads its credentials only.
