@@ -116,7 +116,11 @@ if [[ -n "$input_file" ]]; then
   feed_file="$input_file"
 else
   tmp_feed="$(mktemp "${TMPDIR:-/tmp}/advisory-check-alerts.XXXXXX")"
-  if ! curl --fail --silent --show-error --max-time 30 --proto =https --output "$tmp_feed" "$feed_url"; then
+  # Bounded: at most 5 MB, 30 s per attempt, 3 retries (also on a refused
+  # connection) within 90 s, so one network blip does not lose the day's check.
+  if ! curl --fail --silent --show-error --proto =https \
+    --max-filesize 5M --max-time 30 --retry 3 --retry-connrefused --retry-max-time 90 \
+    --output "$tmp_feed" "$feed_url"; then
     printf 'advisory-check: failed to fetch %s\n' "$feed_url" >&2
     write_status false "[]"
     exit 2
@@ -189,6 +193,23 @@ def range_of:
         end
     end;
 
+# Top-level alert keys are allowlisted (the live feed's keys): a renamed
+# "homeassistant" or any new field is a schema change and fails the run.
+# id, title and alert_url reach status.json (and the SOC page), so they must be
+# strings of at most 512 characters, and alert_url must be on the alerts site.
+def check_alert_fields:
+  (.id | if type == "string" then . else "?" end) as $id
+  | (keys - ["alert_url", "created", "filename", "homeassistant", "id", "integrations", "title"]) as $unknown
+  | if $unknown != [] then
+      error("alert \($id): unknown alert key(s): \($unknown | join(", "))")
+    elif (.id | (type == "string" and length > 0 and length <= 512) | not) then
+      error("alert \($id): id must be a non-empty string of at most 512 characters")
+    elif (.title | (type == "string" and length > 0 and length <= 512) | not) then
+      error("alert \($id): title must be a non-empty string of at most 512 characters")
+    elif (.alert_url | (type == "string" and length <= 512 and startswith("https://alerts.home-assistant.io/")) | not) then
+      error("alert \($id): alert_url must be a string of at most 512 characters under https://alerts.home-assistant.io/")
+    else . end;
+
 # The alert's integration names: .integrations must be absent/null or an array
 # of objects, each with a non-empty string "package".
 def packages_of:
@@ -217,13 +238,22 @@ def applies($r; $running):
 
 if length != 1 or (.[0] | type) != "array" then
   error("expected a top-level JSON array")
+elif (.[0] | length) == 0 then
+  # The live feed always holds alerts; an empty one is a broken or subverted
+  # response, never "no advisories".
+  error("the feed holds no alerts")
 elif any(.[0][]; type != "object") then
   error("expected each alert entry to be a JSON object")
 else
   ($ha_version | parse_ver) as $running
   | ($components_csv | split(",") | map(select(length > 0))) as $components
   # Validate every alert first; any error stops the run here.
-  | [ .[0][] | { alert: ., range: range_of, packages: packages_of } ] as $alerts
+  | [ .[0][] | check_alert_fields | { alert: ., range: range_of, packages: packages_of } ] as $alerts
+  # Alerts but no range anywhere means the range moved or was renamed: fail
+  # rather than report everything as unranged.
+  | if all($alerts[]; .range.lower == null and .range.upper == null) then
+      error("no alert carries a homeassistant range")
+    else . end
   # An alert concerns this host when it names no integration, names core
   # ("homeassistant"), or names an integration this host declares.
   | def for_this_host:
