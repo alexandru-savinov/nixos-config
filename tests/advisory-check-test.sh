@@ -325,4 +325,62 @@ assert_eq "10" "$rc" "large findings exit code"
 assert_eq "3000" "$(jq '.findings | length' "${d18}/status.json")" "large findings count"
 assert_eq "true" "$(jq -r '.fetch_ok' "${d18}/status.json")" "large findings fetch_ok"
 
+# Stubs for the error-path tests: wrap one command on PATH. The shebang names the
+# running bash (the Nix build sandbox has no /usr/bin/env).
+stub_dir() {
+  local d="$1"
+  mkdir -p "${d}/bin"
+  printf '%s' "$d"
+}
+real_mktemp="$(command -v mktemp)"
+leftovers() { find "$1" -maxdepth 1 -name '.status.json.*' | wc -l | tr -d ' '; }
+
+# 19. A failing write_status (chmod fails after its mktemp) leaves no
+#     .status.json.* temp file behind, however often it is retried.
+d19="$(mktemp -d)"
+s19="$(stub_dir "$(mktemp -d)")"
+printf '#!%s\nexit 1\n' "$BASH" > "${s19}/bin/chmod"
+chmod +x "${s19}/bin/chmod"
+rc=0
+PATH="${s19}/bin:${PATH}" bash "$SCRIPT" --state-dir "$d19" --host "test-host" --ha-version "2025.10.0" \
+  --input-file "${FIXTURES}/alerts-valid.json" 2> /dev/null || rc=$?
+assert_eq "2" "$rc" "failing write exit code"
+assert_eq "0" "$(leftovers "$d19")" "failing write leaves no status temp file"
+
+# 20. A failure inside a command substitution (mktemp for the result file) is
+#     handled once, by the main shell: the subshell does not write status.json
+#     itself, and nothing leaks even when the status write fails too.
+s20="$(stub_dir "$(mktemp -d)")"
+# shellcheck disable=SC2016 # the stub body is literal; only %s are filled in
+printf '#!%s\nprintf "%%s\\n" "$*" >> "%s/calls"\nfor a in "$@"; do [[ "$a" == *advisory-check-result* ]] && exit 1; done\nexec %s "$@"\n' \
+  "$BASH" "$s20" "$real_mktemp" > "${s20}/bin/mktemp"
+chmod +x "${s20}/bin/mktemp"
+d20="$(mktemp -d)"
+rc=0
+PATH="${s20}/bin:${PATH}" bash "$SCRIPT" --state-dir "$d20" --host "test-host" --ha-version "2025.10.0" \
+  --input-file "${FIXTURES}/alerts-valid.json" 2> /dev/null || rc=$?
+assert_eq "2" "$rc" "substitution failure exit code"
+assert_eq "false" "$(jq -r '.fetch_ok' "${d20}/status.json")" "substitution failure fetch_ok"
+assert_eq "1" "$(grep -c 'status.json' "${s20}/calls")" "substitution failure writes status once"
+# ... and with the status write failing as well.
+printf '#!%s\nexit 1\n' "$BASH" > "${s20}/bin/chmod"
+chmod +x "${s20}/bin/chmod"
+d20b="$(mktemp -d)"
+rc=0
+PATH="${s20}/bin:${PATH}" bash "$SCRIPT" --state-dir "$d20b" --host "test-host" --ha-version "2025.10.0" \
+  --input-file "${FIXTURES}/alerts-valid.json" 2> /dev/null || rc=$?
+assert_eq "2" "$rc" "substitution and write failure exit code"
+assert_eq "0" "$(leftovers "$d20b")" "substitution and write failure leave no status temp file"
+
+# 21. A failure after the final status.json is written (touching a stamp fails)
+#     exits 2 but keeps that status: on_error never replaces a completed status
+#     and never touches the stamps.
+d21="$(mktemp -d)"
+ln -s /nonexistent/advisory-ok "${d21}/advisory-ok" # touch fails
+rc="$(run_case "$d21" --ha-version "2025.10.0" --input-file "${FIXTURES}/alerts-valid.json" 2> /dev/null)"
+assert_eq "2" "$rc" "stamp failure exit code"
+assert_eq "true" "$(jq -r '.fetch_ok' "${d21}/status.json")" "stamp failure keeps fetch_ok"
+assert_eq "1" "$(jq '.findings | length' "${d21}/status.json")" "stamp failure keeps findings"
+[[ ! -e "${d21}/advisory-clean" ]] || fail "stamp failure must not create advisory-clean"
+
 printf 'PASS: all advisory-check tests passed\n'
