@@ -198,11 +198,15 @@ in
     # a day away. On first deploy it also creates the stamps the advisory-ok
     # and advisory-clean contracts read. Never a seeded stamp. --no-block: the
     # run neither holds up boot or a switch nor counts against it.
+    # RemainAfterExit: it stays active after its start, so it runs once per
+    # boot (and on the deploy that adds it), not on every switch, which would
+    # fetch the feed again and spend advisory-check's start limit.
     systemd.services.advisory-check-boot-run = {
       description = "Start one advisory check at boot";
       wantedBy = [ "multi-user.target" ];
       serviceConfig = {
         Type = "oneshot";
+        RemainAfterExit = true;
         ExecStart = "${config.systemd.package}/bin/systemctl start --no-block advisory-check.service";
       };
     };
