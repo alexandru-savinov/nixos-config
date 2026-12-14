@@ -120,6 +120,9 @@ let
       && first.wantedBy or [ ] == [ "multi-user.target" ]
       && !(first.unitConfig or { } ? ConditionPathExists)
       && !(rpi5.systemd.services ? advisory-check-first-run)
+      # Once per boot, not once per switch: it stays active after its start, so a
+      # switch does not start advisory-check again (and spend its start limit).
+      && (first.serviceConfig.RemainAfterExit or false) == true
       && (first.serviceConfig.Type or null) == "oneshot"
       && builtins.match "/nix/store/[^ ]+/bin/systemctl start --no-block advisory-check[.]service"
         (toString (first.serviceConfig.ExecStart or "")) != null;
