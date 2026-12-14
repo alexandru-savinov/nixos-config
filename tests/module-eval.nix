@@ -508,6 +508,13 @@ let
         # Integrations HA loads at bootstrap whatever the config, and the transitive
         # manifest dependencies of declared ones.
         withDeps = mk { services.home-assistant = { enable = true; extraComponents = [ "tplink" "zha" ]; config = { }; }; };
+        withRest = mk {
+          services.home-assistant = {
+            enable = true;
+            config.sensor = [{ platform = "rest"; resource = "https://example.invalid/"; }];
+            config.switch = [{ platform = "command_line"; }];
+          };
+        };
         # systemd expands % and $ in ExecStart; the URL must reach the script verbatim.
         withOddUrl = mk {
           services.advisory-check.feedUrl = "https://alerts.home-assistant.io/a%20b$c";
@@ -566,8 +573,15 @@ let
             [ "tplink" "zha" "network" "ffmpeg" "stream" "http" "file_upload" "homeassistant_hardware" ];
           systemdEscaped = lib.hasInfix "%%20" (toString withOddUrl.systemd.services.advisory-check.serviceConfig.ExecStart)
             && lib.hasInfix "$$c" (toString withOddUrl.systemd.services.advisory-check.serviceConfig.ExecStart);
-          # A finding (exit 1) is reported via status.json and the stamps, not a failed unit.
-          findingNotFailure = toString (sc.SuccessExitStatus or "") == "1";
+          # Findings (exit 10, a code no bash fatal error produces) are reported via
+          # status.json and the stamps, not as a failed unit; 1 and 2 stay failures.
+          findingNotFailure = toString (sc.SuccessExitStatus or "") == "10";
+          # Entity platforms (homeassistant/const.py Platform) count: tplink forwards
+          # to switch/sensor/light, met to weather.
+          platformsIncluded = builtins.all (c: builtins.elem c (componentsOf withHa))
+            [ "switch" "sensor" "light" "weather" "binary_sensor" "climate" ];
+          # Integrations used as `platform = "...";` anywhere in the config count.
+          nestedPlatformsIncluded = builtins.all (c: builtins.elem c (componentsOf withRest)) [ "rest" "command_line" ];
           memoryBounded = (sc.MemoryMax or null) == "256M";
           restartsOnFailure = (sc.Restart or null) == "on-failure" && (sc ? RestartSec)
             && (svc.startLimitBurst or null) != null && (svc.startLimitIntervalSec or null) != null;
