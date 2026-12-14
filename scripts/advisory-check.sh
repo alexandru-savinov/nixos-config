@@ -2,10 +2,12 @@
 # Checks installed service versions against published security advisories,
 # writes status.json atomically, and maintains vigil stamp files.
 set -Eeuo pipefail
-# Exit codes: 0 clean, 1 findings (the unit's SuccessExitStatus), 2 failure.
-# Any unexpected command failure (full disk, unwritable state directory, ...)
-# must read as a failure, never as "findings": map it to 2. -E makes the trap
-# fire inside functions and command substitutions too.
+# Exit codes: 0 clean, 10 findings (the unit's SuccessExitStatus), 2 failure.
+# 10 is a code no bash fatal error (1, 2, 126, 127, ...) or coreutils failure
+# produces, so nothing but the findings path can read as "findings". Any
+# unexpected command failure (full disk, unwritable state directory, ...) goes
+# through on_error (below): it records fetch_ok=false if it can, then exits 2.
+# -E makes the trap fire inside functions and command substitutions too.
 trap 'exit 2' ERR
 umask 022
 
@@ -68,45 +70,64 @@ fi
 
 tmp_feed=""
 tmp_status=""
+tmp_result=""
 # shellcheck disable=SC2329 # invoked by the EXIT trap below
 cleanup() {
   if [[ -n "$tmp_feed" ]]; then rm -f -- "$tmp_feed"; fi
   if [[ -n "$tmp_status" ]]; then rm -f -- "$tmp_status"; fi
+  if [[ -n "$tmp_result" ]]; then rm -f -- "$tmp_result"; fi
 }
 trap cleanup EXIT
 
+# write_status FETCH_OK [RESULT_FILE]: write status.json atomically. Findings
+# and unranged alerts come from RESULT_FILE ({findings, unranged}) by file, never
+# on a command line (no per-argument size limit); without it both are empty.
+# Each step is chained, so a failed write never replaces status.json.
 write_status() {
   local fetch_ok="$1"
-  local findings_json="$2"
-  local unranged_json="${3:-[]}"
+  local result_file="${2:-}"
   local checked_at
-  checked_at="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
-
-  tmp_status="$(mktemp "${state_dir}/.status.json.XXXXXX")"
-  jq -n \
-    --arg checked_at "$checked_at" \
-    --arg host "$host_name" \
-    --arg ha_version "$ha_version" \
-    --argjson fetch_ok "$fetch_ok" \
-    --argjson findings "$findings_json" \
-    --argjson unranged "$unranged_json" \
-    '{
-      checked_at: $checked_at,
-      host: $host,
-      ha_version: (if $ha_version == "" then null else $ha_version end),
-      fetch_ok: $fetch_ok,
-      findings: $findings,
-      unranged: $unranged
-    }' > "$tmp_status"
-  chmod 0644 "$tmp_status"
-  mv -f -- "$tmp_status" "${state_dir}/status.json"
-  tmp_status=""
+  checked_at="$(date -u +"%Y-%m-%dT%H:%M:%SZ")" || return 1
+  local -a result_args=(--argjson r '{"findings": [], "unranged": []}')
+  if [[ -n "$result_file" ]]; then
+    result_args=(--slurpfile rs "$result_file")
+  fi
+  tmp_status="$(mktemp "${state_dir}/.status.json.XXXXXX")" \
+    && jq -n \
+      --arg checked_at "$checked_at" \
+      --arg host "$host_name" \
+      --arg ha_version "$ha_version" \
+      --argjson fetch_ok "$fetch_ok" \
+      "${result_args[@]}" \
+      '(if $ARGS.named.rs != null then $ARGS.named.rs[0] else $ARGS.named.r end) as $res
+      | {
+          checked_at: $checked_at,
+          host: $host,
+          ha_version: (if $ha_version == "" then null else $ha_version end),
+          fetch_ok: $fetch_ok,
+          findings: $res.findings,
+          unranged: $res.unranged
+        }' > "$tmp_status" \
+    && chmod 0644 "$tmp_status" \
+    && mv -f -- "$tmp_status" "${state_dir}/status.json" \
+    && tmp_status=""
 }
+
+# The ERR handler: record the failed run (fetch_ok=false, no findings) if the
+# state directory still allows it, then exit 2. It never touches the stamps.
+# shellcheck disable=SC2329 # invoked by the ERR trap below
+on_error() {
+  trap - ERR
+  set +e
+  write_status false 2> /dev/null
+  exit 2
+}
+trap on_error ERR
 
 # If Home Assistant is not enabled on this host, record a clean check without
 # making unnecessary outbound requests.
 if [[ -z "$ha_version" ]]; then
-  write_status true "[]"
+  write_status true
   touch "${state_dir}/advisory-ok" "${state_dir}/advisory-clean"
   exit 0
 fi
@@ -115,7 +136,7 @@ feed_file=""
 if [[ -n "$input_file" ]]; then
   if [[ ! -r "$input_file" ]]; then
     printf 'advisory-check: input file not readable: %s\n' "$input_file" >&2
-    write_status false "[]"
+    write_status false
     exit 2
   fi
   feed_file="$input_file"
@@ -127,7 +148,7 @@ else
     --max-filesize 5M --max-time 30 --retry 3 --retry-connrefused --retry-max-time 90 \
     --output "$tmp_feed" "$feed_url"; then
     printf 'advisory-check: failed to fetch %s\n' "$feed_url" >&2
-    write_status false "[]"
+    write_status false
     exit 2
   fi
   feed_file="$tmp_feed"
@@ -299,26 +320,26 @@ else
 end
 EOF
 
-# Empty output (no result at all) is a failure too, never an implicit "no findings".
-if ! result_json="$(jq -s --arg ha_version "$ha_version" --arg components_csv "$components" "$jq_filter" "$feed_file")" \
-  || [[ -z "$result_json" ]] \
-  || ! findings_json="$(jq -ce '.findings | arrays' <<< "$result_json")" \
-  || ! unranged_json="$(jq -ce '.unranged | arrays' <<< "$result_json")"; then
+# The result goes to a file, never through a shell variable or argument. Empty
+# output (no result at all) is a failure too, never an implicit "no findings".
+tmp_result="$(mktemp "${TMPDIR:-/tmp}/advisory-check-result.XXXXXX")"
+if ! jq -s --arg ha_version "$ha_version" --arg components_csv "$components" "$jq_filter" "$feed_file" > "$tmp_result" \
+  || ! jq -e '(.findings | type) == "array" and (.unranged | type) == "array"' "$tmp_result" > /dev/null; then
   printf 'advisory-check: failed to evaluate alerts (malformed feed or unparseable version)\n' >&2
-  write_status false "[]"
+  write_status false
   exit 2
 fi
 
-finding_count="$(jq 'length' <<< "$findings_json")"
+finding_count="$(jq '.findings | length' "$tmp_result")"
 if [[ "$finding_count" -gt 0 ]]; then
   # Remove the clean stamp first: a fresh advisory-ok must never sit beside a
   # stale advisory-clean while status.json holds findings.
   rm -f -- "${state_dir}/advisory-clean"
-  write_status true "$findings_json" "$unranged_json"
+  write_status true "$tmp_result"
   touch "${state_dir}/advisory-ok"
-  exit 1
+  exit 10
 fi
 
-write_status true "$findings_json" "$unranged_json"
+write_status true "$tmp_result"
 touch "${state_dir}/advisory-ok" "${state_dir}/advisory-clean"
 exit 0

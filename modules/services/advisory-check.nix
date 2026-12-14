@@ -15,21 +15,43 @@ let
   # - bootstrap: CORE_INTEGRATIONS (homeassistant/bootstrap.py:149) and
   #   DEFAULT_INTEGRATIONS (bootstrap.py:206-237), which _get_domains
   #   (bootstrap.py:696-713) sets up whatever the configuration;
+  # - platforms: the entity platforms (const.py `Platform`, defined in
+  #   homeassistant/generated/entity_platforms.py) that integrations forward
+  #   their entities to (tplink -> switch/sensor/light, met -> weather); no
+  #   manifest lists them, so all of them count;
   # - dependencies: the "dependencies" of every
   #   homeassistant/components/*/manifest.json, which HA sets up first.
   # Line numbers are for HA 2025.11.3, the version recorded in the file. An
   # assertion below breaks eval when the HA version moves, until the file is
   # regenerated from the new source.
   haData = lib.importJSON ./advisory-check-ha-components.json;
+  # Integrations used as `platform = "<name>";` anywhere in the config, e.g.
+  # sensor = [ { platform = "rest"; } ]. Mirrors usedPlatforms in nixpkgs'
+  # nixos/modules/services/home-automation/home-assistant.nix (lines 98-108 in
+  # the pinned nixpkgs), which the HA module uses to pick components.
+  usedPlatforms = c:
+    if lib.isDerivation c then
+      [ ]
+    else if builtins.isAttrs c then
+      lib.optionals (c ? platform && builtins.isString c.platform) [ c.platform ]
+      ++ lib.concatMap usedPlatforms (builtins.attrValues c)
+    else if builtins.isList c then
+      lib.concatMap usedPlatforms c
+    else
+      [ ];
+  haConfig =
+    if options.services.home-assistant.config.isDefined && config.services.home-assistant.config != null
+    then config.services.home-assistant.config else { };
   # The HA integrations this host declares: extraComponents, the top-level keys of
-  # the declarative config and custom components (by domain), plus the bootstrap
-  # set; then every manifest dependency of those, transitively (default_config
-  # expands this way too). An integration alert counts only for these; UI-only
-  # integrations are not known at build time (a documented v1 limit).
+  # the declarative config, integrations used as a platform inside it and custom
+  # components (by domain), plus the bootstrap set and the entity platforms; then
+  # every manifest dependency of those, transitively (default_config expands this
+  # way too). An integration alert counts only for these; UI-only integrations are
+  # not known at build time (a documented v1 limit).
   haDeclared =
     (config.services.home-assistant.extraComponents or [ ])
-    ++ lib.optionals (options.services.home-assistant.config.isDefined && config.services.home-assistant.config != null)
-      (builtins.attrNames (lib.filterAttrs (_: v: v != null) config.services.home-assistant.config))
+    ++ builtins.attrNames (lib.filterAttrs (_: v: v != null) haConfig)
+    ++ usedPlatforms haConfig
     ++ map (c: c.domain) (config.services.home-assistant.customComponents or [ ]);
   haClosure = roots:
     map (x: x.key) (builtins.genericClosure {
@@ -38,7 +60,7 @@ let
     });
   haComponents =
     if haEnabled then
-      lib.unique (haDeclared ++ lib.naturalSort (haClosure (haDeclared ++ haData.bootstrap)))
+      lib.unique (haDeclared ++ lib.naturalSort (haClosure (haDeclared ++ haData.bootstrap ++ haData.platforms)))
     else
       [ ];
   execArgs =
@@ -121,10 +143,10 @@ in
         ExecStart = utils.escapeSystemdExecArgs execArgs;
         # Up to 3 curl retries (30 s each at most) fit inside this.
         TimeoutStartSec = "180s";
-        # Exit 1 means "findings": reported via status.json and the stamps, not
-        # as a failed unit. Exit 2 (fetch or feed error) is a failure and is
-        # retried below.
-        SuccessExitStatus = "1";
+        # Exit 10 means "findings": reported via status.json and the stamps, not
+        # as a failed unit. 10 is a code no bash fatal error or coreutils failure
+        # produces; 1 and 2 (any failure) fail the unit and are retried below.
+        SuccessExitStatus = "10";
         Restart = "on-failure";
         RestartSec = "10min";
         MemoryMax = "256M";

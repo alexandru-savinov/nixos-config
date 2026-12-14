@@ -10,6 +10,10 @@ Output (stable, sorted JSON):
   haVersion     MAJOR.MINOR.PATCH from homeassistant/const.py
   bootstrap     CORE_INTEGRATIONS | DEFAULT_INTEGRATIONS from homeassistant/bootstrap.py:
                 what HA sets up whatever the configuration (outside recovery mode)
+  platforms     the values of the Platform enum named in homeassistant/const.py
+                (Platform = <Enum>, imported from the module that defines it):
+                the entity platforms an integration forwards to (tplink -> switch,
+                sensor, light; met -> weather), which no manifest lists
   dependencies  {domain: [dependencies]} from every
                 homeassistant/components/<domain>/manifest.json with a non-empty
                 "dependencies" list (after_dependencies are not loaded by them)
@@ -35,6 +39,39 @@ def assigned(tree, name):
         ):
             return ast.literal_eval(node.value)
     raise SystemExit(f"{name} not found")
+
+
+def platforms(ha, const):
+    """Values of the enum that const.py binds to the name Platform."""
+    target = None
+    for node in const.body:
+        if (
+            isinstance(node, ast.Assign)
+            and any(isinstance(t, ast.Name) and t.id == "Platform" for t in node.targets)
+            and isinstance(node.value, ast.Name)
+        ):
+            target = node.value.id
+    if target is None:
+        raise SystemExit("const.py: Platform = <Enum> not found")
+    module = None
+    for node in const.body:
+        if isinstance(node, ast.ImportFrom) and any(a.name == target for a in node.names):
+            module = node.module
+    if module is None:
+        raise SystemExit(f"const.py: import of {target} not found")
+    path = os.path.join(ha, *module.split(".")) + ".py"
+    tree = parse(path)
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef) and node.name == target:
+            values = [
+                ast.literal_eval(item.value)
+                for item in node.body
+                if isinstance(item, ast.Assign)
+            ]
+            if not values or not all(isinstance(v, str) for v in values):
+                raise SystemExit(f"{path}: {target} has no string members")
+            return sorted(values)
+    raise SystemExit(f"{path}: class {target} not found")
 
 
 def parse(path):
@@ -65,7 +102,12 @@ def main(src):
         if d:
             deps[domain] = sorted(d)
     json.dump(
-        {"haVersion": version, "bootstrap": sorted(bootstrap), "dependencies": deps},
+        {
+            "haVersion": version,
+            "bootstrap": sorted(bootstrap),
+            "platforms": platforms(ha, const),
+            "dependencies": deps,
+        },
         sys.stdout,
         indent=1,
         sort_keys=True,
