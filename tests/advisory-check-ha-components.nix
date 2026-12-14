@@ -3,14 +3,19 @@
 # on any difference: a hand edit (say, dropping "backup") or an HA bump without
 # regenerating both fail here.
 #
-# src is the source the check builds from (the evaluating system's
-# home-assistant.src); rpiSrc is rpi5-full's
-# config.services.home-assistant.package.src. Both are fixed-output source
-# fetches, so equal store paths mean identical content: the check refuses to
-# run on a different source than the one rpi5-full deploys.
+# rpiSrc is rpi5-full's config.services.home-assistant.package.src. rpi5-full
+# does not follow this flake's nixpkgs, so the check never reads
+# pkgs.home-assistant: it refetches rpiSrc's own owner/repo/tag with rpiSrc's
+# fixed-output hash, using the evaluating system's fetcher. Same name, mode and
+# hash give the same store path (substituted when cached), and a content
+# mismatch fails the fetch, so the check always runs on exactly the source
+# rpi5-full deploys.
 { pkgs
 , rpiSrc
-, src ? pkgs.home-assistant.src
+, src ? pkgs.fetchFromGitHub {
+    inherit (rpiSrc) owner repo tag;
+    hash = rpiSrc.outputHash;
+  }
 , json ? ../modules/services/advisory-check-ha-components.json
 }:
 assert pkgs.lib.assertMsg (src.outPath == rpiSrc.outPath)
