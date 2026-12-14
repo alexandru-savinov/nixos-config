@@ -9,6 +9,7 @@ let
   labels = {
     advisory-clean = "HA advisories: none applies";
     advisory-ok = "HA advisory check ran";
+    advisory-unit = "HA advisory check unit succeeded";
     build-volume = "Build volume mounted";
     channel = "Telegram channel";
     choir-host = "Choir reachable";
@@ -21,6 +22,7 @@ let
     membrana = "Membrane listener";
     rpi5-advisory-clean = "rpi5 HA advisories: none applies";
     rpi5-advisory-ok = "rpi5 HA advisory check ran";
+    rpi5-advisory-unit = "rpi5 HA advisory check unit succeeded";
     rpi5-host = "rpi5 reachable";
     rpi5-tick = "rpi5 monitoring freshness";
     soul-mirror = "Soul backup freshness";

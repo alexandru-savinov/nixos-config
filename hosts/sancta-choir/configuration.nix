@@ -573,12 +573,12 @@
     # sancta-soc-page-first-run starts one real run on first deploy so the
     # soc-page stamp exists. vigil only stats a file; cmdAllow stays empty.
     # The SOC contracts read the evaluator and independent watchdog stamps.
-    # rpi5-advisory-ok and rpi5-advisory-clean read rpi5's advisory-check
+    # rpi5-advisory-ok, rpi5-advisory-clean and rpi5-advisory-unit read rpi5's advisory-check
     # verdicts from rpi5's tick socket (the peer port rpi5-host and rpi5-tick
     # already use).
     # +1 for vigil-contracts-n8n/n8n.toml, which ./n8n.nix adds to
     # contractsDirs only while the studio n8n exists.
-    expectedContracts = 19 + (if config.sancta.studio.n8n.enable then 1 else 0);
+    expectedContracts = 20 + (if config.sancta.studio.n8n.enable then 1 else 0);
     telegramEnvFile = config.age.secrets.backup-telegram-env.path;
     listenAddress = "100.94.191.54";
   };

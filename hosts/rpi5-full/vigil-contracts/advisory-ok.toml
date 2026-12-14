@@ -1,8 +1,9 @@
 # advisory-ok is touched by every complete run (clean or with findings).
-# Limit: the timer is daily with RandomizedDelaySec=1h, so good runs can be up
-# to 25h apart; a failed fetch retries for at most ~20min more (3 starts per
-# 2h). 30h leaves ~4.5h for a late boot or catch-up, and still reports within
-# about a day and a quarter of the last good run.
+# Max age 26h: the timer is daily with RandomizedDelaySec=1h, so good runs are
+# at most 25h apart, and a failed fetch retries for about 20 minutes more.
+# Together with advisory-unit (the unit's last result) this is the only signal
+# of a stamp that could not be touched: status.json's fetch_ok means "the result
+# is valid", not "the run exited 0", so readers never judge by it alone.
 [contract]
 nume = "advisory-ok"
 ce = "Advisory check: the daily Home Assistant advisory check has a successful run"
@@ -11,7 +12,7 @@ driver = "operational"
 verifica = "age"
 tinta = "/var/lib/advisory-check/advisory-ok"
 picat_dupa = 2
-prag = "30h"
+prag = "26h"
 
 # Choir's rpi5-advisory-ok mirror carries the incident; here a one-time note.
 [spune]

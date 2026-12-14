@@ -1,7 +1,7 @@
 # advisory-clean is touched only by a clean run and removed when a run finds
 # an applicable advisory. A missing file cannot be aged, so findings read
 # NECITIT here, and choir's rpi5-advisory-clean mirror reads that as picat.
-# Same limit and reasoning as advisory-ok (both are touched in the same run).
+# Same 26h limit and reasoning as advisory-ok (both are touched in the same run).
 [contract]
 nume = "advisory-clean"
 ce = "Advisory check: no published Home Assistant advisory applies to this host"
@@ -10,7 +10,7 @@ driver = "operational"
 verifica = "age"
 tinta = "/var/lib/advisory-check/advisory-clean"
 picat_dupa = 2
-prag = "30h"
+prag = "26h"
 
 # Choir's rpi5-advisory-clean mirror carries the incident; here a one-time note.
 [spune]
