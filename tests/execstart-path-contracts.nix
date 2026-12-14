@@ -354,6 +354,23 @@
         interpreter = null;
         commands = [ ];
       };
+      system.advisory-check = {
+        # modules/services/advisory-check.nix. ExecStart is
+        # `<store>/bash <store>/advisory-check.sh --state-dir /var/lib/advisory-check …`:
+        # bash and the script are store paths; the off-store argument is the
+        # unit's StateDirectory, a data directory, not an executable. Contract
+        # read off scripts/advisory-check.sh in full. Bare external commands:
+        #   uname  — default host name (the module always passes --host)
+        #   date   — checked_at timestamp
+        #   mktemp — temp feed and temp status file
+        #   jq     — feed evaluation and status.json
+        #   chmod, mv — atomic status.json write
+        #   rm     — temp-file cleanup, stale advisory-clean removal
+        #   touch  — advisory-ok / advisory-clean stamps
+        #   curl   — feed fetch
+        interpreter = null;
+        commands = [ "uname" "date" "mktemp" "jq" "chmod" "mv" "rm" "touch" "curl" ];
+      };
       user = { };
     };
     # No custom off-store Exec references on the minimal rpi5 host. Keep
@@ -492,6 +509,10 @@
       # `ls $(nix eval --raw .#nixosConfigurations.sancta-choir.pkgs.coreutils.outPath)/bin`
       # → realpath present (coreutils-9.8).
       "realpath"
+      # `uname` added 2026-12-13 for advisory-check (default --host value).
+      # Verified from a real store path, not from memory:
+      # `ls $(nix eval --raw nixpkgs#coreutils.outPath)/bin` -> uname present.
+      "uname"
     ];
     "findutils" = [ "find" "xargs" ];
     "gnused" = [ "sed" ];

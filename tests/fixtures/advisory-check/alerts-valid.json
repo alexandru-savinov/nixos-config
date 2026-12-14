@@ -1,0 +1,36 @@
+[
+  {
+    "id": "example_core_advisory.markdown",
+    "title": "Example core dependency advisory",
+    "created": "2025-10-01T00:00:00+00:00",
+    "alert_url": "https://alerts.home-assistant.io/alerts/example_core_advisory/",
+    "homeassistant": {
+      "min": "2025.2.0",
+      "max": null,
+      "resolved_in_version": "2025.11.0"
+    }
+  },
+  {
+    "id": "example_max_only.markdown",
+    "title": "Example upper-bound-only advisory",
+    "created": "2024-06-15T00:00:00+00:00",
+    "alert_url": "https://alerts.home-assistant.io/alerts/example_max_only/",
+    "homeassistant": {
+      "min": "2024.1.0",
+      "max": "2024.7.0",
+      "resolved_in_version": null
+    }
+  },
+  {
+    "id": "example_integration_only.markdown",
+    "title": "Example integration-only notice",
+    "created": "2025-05-01T00:00:00+00:00",
+    "alert_url": "https://alerts.home-assistant.io/alerts/example_integration_only/",
+    "integrations": [
+      {
+        "package": "example_integration",
+        "min": "1.0.0"
+      }
+    ]
+  }
+]

@@ -1,0 +1,176 @@
+{ config, options, lib, pkgs, utils, ... }:
+
+let
+  cfg = config.services.advisory-check;
+  haEnabled = config.services.home-assistant.enable or false;
+  # With HA enabled an empty version is an assertion failure (below), never
+  # "HA disabled": the script treats a missing --ha-version as "nothing to check".
+  haVersion =
+    if haEnabled then
+      (config.services.home-assistant.package.version or "")
+    else
+      "";
+  # Integration data derived from the pinned Home Assistant source by
+  # scripts/advisory-check-ha-components.py (its header says how to re-run it):
+  # - bootstrap: CORE_INTEGRATIONS (homeassistant/bootstrap.py:149) and
+  #   DEFAULT_INTEGRATIONS (bootstrap.py:206-237), which _get_domains
+  #   (bootstrap.py:696-713) sets up whatever the configuration;
+  # - dependencies: the "dependencies" of every
+  #   homeassistant/components/*/manifest.json, which HA sets up first.
+  # Line numbers are for HA 2025.11.3, the version recorded in the file. An
+  # assertion below breaks eval when the HA version moves, until the file is
+  # regenerated from the new source.
+  haData = lib.importJSON ./advisory-check-ha-components.json;
+  # The HA integrations this host declares: extraComponents, the top-level keys of
+  # the declarative config and custom components (by domain), plus the bootstrap
+  # set; then every manifest dependency of those, transitively (default_config
+  # expands this way too). An integration alert counts only for these; UI-only
+  # integrations are not known at build time (a documented v1 limit).
+  haDeclared =
+    (config.services.home-assistant.extraComponents or [ ])
+    ++ lib.optionals (options.services.home-assistant.config.isDefined && config.services.home-assistant.config != null)
+      (builtins.attrNames (lib.filterAttrs (_: v: v != null) config.services.home-assistant.config))
+    ++ map (c: c.domain) (config.services.home-assistant.customComponents or [ ]);
+  haClosure = roots:
+    map (x: x.key) (builtins.genericClosure {
+      startSet = map (d: { key = d; }) roots;
+      operator = x: map (d: { key = d; }) (haData.dependencies.${x.key} or [ ]);
+    });
+  haComponents =
+    if haEnabled then
+      lib.unique (haDeclared ++ lib.naturalSort (haClosure (haDeclared ++ haData.bootstrap)))
+    else
+      [ ];
+  execArgs =
+    [
+      "${pkgs.bash}/bin/bash"
+      "${../../scripts/advisory-check.sh}"
+      "--state-dir"
+      "/var/lib/advisory-check"
+      "--feed-url"
+      cfg.feedUrl
+      "--host"
+      config.networking.hostName
+    ]
+    ++ lib.optionals (haVersion != "") [
+      "--ha-version"
+      haVersion
+      "--components"
+      (lib.concatStringsSep "," haComponents)
+    ];
+in
+{
+  options.services.advisory-check = {
+    enable = lib.mkEnableOption "daily security advisory check";
+
+    feedUrl = lib.mkOption {
+      type = lib.types.str;
+      default = "https://alerts.home-assistant.io/alerts.json";
+      description = "HTTPS URL of the Home Assistant alerts JSON feed.";
+    };
+
+    onCalendar = lib.mkOption {
+      type = lib.types.str;
+      default = "daily";
+      description = "Systemd OnCalendar schedule for the advisory check timer.";
+    };
+
+    randomizedDelaySec = lib.mkOption {
+      type = lib.types.str;
+      default = "1h";
+      description = "Randomized delay applied to the advisory check timer.";
+    };
+  };
+
+  config = lib.mkIf cfg.enable {
+    assertions = [
+      {
+        assertion = !haEnabled || haVersion != "";
+        message = "services.advisory-check: Home Assistant is enabled but its package has no version; the advisory check would treat it as disabled.";
+      }
+      {
+        assertion = !haEnabled || haVersion == "" || haVersion == haData.haVersion;
+        message = "services.advisory-check: Home Assistant is ${haVersion}, but modules/services/advisory-check-ha-components.json was derived from ${haData.haVersion}. Regenerate it from the new source with scripts/advisory-check-ha-components.py.";
+      }
+    ];
+
+    users.users.advisory-check = {
+      isSystemUser = true;
+      group = "advisory-check";
+      description = "Daily security advisory check";
+    };
+    users.groups.advisory-check = { };
+
+    systemd.services.advisory-check = {
+      description = "Check installed services against published security advisories";
+      after = [ "network-online.target" ];
+      wants = [ "network-online.target" ];
+      path = [
+        pkgs.coreutils
+        pkgs.curl
+        pkgs.jq
+      ];
+
+      # At most 3 starts (the run plus 2 restarts) per 2 hours.
+      startLimitIntervalSec = 7200;
+      startLimitBurst = 3;
+
+      serviceConfig = {
+        Type = "oneshot";
+        # systemd quoting: % and $ in an argument reach the script verbatim.
+        ExecStart = utils.escapeSystemdExecArgs execArgs;
+        # Up to 3 curl retries (30 s each at most) fit inside this.
+        TimeoutStartSec = "180s";
+        # Exit 1 means "findings": reported via status.json and the stamps, not
+        # as a failed unit. Exit 2 (fetch or feed error) is a failure and is
+        # retried below.
+        SuccessExitStatus = "1";
+        Restart = "on-failure";
+        RestartSec = "10min";
+        MemoryMax = "256M";
+
+        # A static user, not DynamicUser: DynamicUser puts StateDirectory under
+        # /var/lib/private (0700 root), where vigil (non-root) cannot read the
+        # stamps or status.json. The content is public alert data and status.
+        User = "advisory-check";
+        Group = "advisory-check";
+        StateDirectory = "advisory-check";
+        StateDirectoryMode = "0755";
+        UMask = "0022";
+
+        ProtectSystem = "strict";
+        ProtectHome = true;
+        PrivateTmp = true;
+        PrivateDevices = true;
+        ProtectKernelTunables = true;
+        ProtectKernelModules = true;
+        ProtectControlGroups = true;
+        NoNewPrivileges = true;
+        CapabilityBoundingSet = "";
+        AmbientCapabilities = "";
+        RestrictAddressFamilies = "AF_INET AF_INET6";
+        RestrictNamespaces = true;
+        RestrictRealtime = true;
+        RestrictSUIDSGID = true;
+        LockPersonality = true;
+        SystemCallArchitectures = "native";
+        SystemCallFilter = [ "@system-service" "~@privileged" "~@resources" ];
+        MemoryDenyWriteExecute = true;
+        ProtectKernelLogs = true;
+        ProtectClock = true;
+        ProtectHostname = true;
+        ProtectProc = "invisible";
+      };
+    };
+
+    systemd.timers.advisory-check = {
+      description = "Daily security advisory check";
+      wantedBy = [ "timers.target" ];
+      timerConfig = {
+        OnCalendar = cfg.onCalendar;
+        Persistent = true;
+        RandomizedDelaySec = cfg.randomizedDelaySec;
+      };
+    };
+  };
+}

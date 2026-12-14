@@ -453,6 +453,136 @@ let
       ];
     };
 
+    # Daily advisory check: hardened unit, daily persistent timer, and the running HA
+    # version and declared components wired in from config.
+    advisory-check =
+      let
+        inherit (nixpkgs) lib;
+        mk = extra: evalConfig {
+          modules = [
+            ../modules/services/advisory-check.nix
+            { networking.hostName = "advisory-test"; services.advisory-check.enable = true; }
+            extra
+          ];
+        };
+        withHa = mk { services.home-assistant = { enable = true; extraComponents = [ "roborock" ]; config = { }; }; };
+        noHa = mk { };
+        # default_config is expanded to the integrations it loads; custom components count.
+        withDefault = mk { services.home-assistant = { enable = true; extraComponents = [ "default_config" ]; config = { }; }; };
+        withCustom = mk {
+          services.home-assistant = {
+            enable = true;
+            config = { };
+            customComponents = [ pkgs.home-assistant-custom-components.adaptive_lighting ];
+          };
+        };
+        # HA enabled with no version: an assertion, never "HA disabled".
+        noVersion = mk {
+          services.home-assistant = {
+            enable = true;
+            config = { };
+            package = withHa.services.home-assistant.package // { version = ""; };
+          };
+        };
+        # A HA version other than the one defaultConfigComponents was derived from.
+        bumped = mk {
+          services.home-assistant = {
+            enable = true;
+            config = { };
+            package = withHa.services.home-assistant.package // { version = "2099.1.0"; };
+          };
+        };
+        advisoryAssertFails = c: builtins.filter (a: !a.assertion && lib.hasInfix "advisory-check" a.message) c.assertions;
+        # ExecStart words with shell (') or systemd (") quoting removed; no argument
+        # in these configs contains a space.
+        argsOf = c:
+          map (w: lib.removePrefix "'" (lib.removeSuffix "'" (lib.removePrefix "\"" (lib.removeSuffix "\"" w))))
+            (lib.splitString " " (toString c.systemd.services.advisory-check.serviceConfig.ExecStart));
+        argAfter = flag: c:
+          let
+            ws = argsOf c;
+            i = lib.lists.findFirstIndex (w: w == flag) null ws;
+          in
+          if i == null then null else builtins.elemAt ws (i + 1);
+        componentsOf = c: let v = argAfter "--components" c; in if v == null then [ ] else lib.splitString "," v;
+        # Integrations HA loads at bootstrap whatever the config, and the transitive
+        # manifest dependencies of declared ones.
+        withDeps = mk { services.home-assistant = { enable = true; extraComponents = [ "tplink" "zha" ]; config = { }; }; };
+        # systemd expands % and $ in ExecStart; the URL must reach the script verbatim.
+        withOddUrl = mk {
+          services.advisory-check.feedUrl = "https://alerts.home-assistant.io/a%20b$c";
+          services.home-assistant = { enable = true; config = { }; };
+        };
+        svc = withHa.systemd.services.advisory-check;
+        sc = svc.serviceConfig;
+        tc = withHa.systemd.timers.advisory-check.timerConfig;
+        exec = toString sc.ExecStart;
+        checks = {
+          evalsWithHa = forceEval withHa;
+          evalsWithoutHa = forceEval noHa;
+          hardened = sc.Type == "oneshot" && sc.StateDirectory == "advisory-check"
+            && sc.ProtectSystem == "strict" && sc.ProtectHome == true && sc.PrivateTmp == true
+            && sc.NoNewPrivileges == true && sc.RestrictAddressFamilies == "AF_INET AF_INET6"
+            && (sc ? TimeoutStartSec) && !(sc ? EnvironmentFile);
+          # The stamps and status.json are read by vigil (a non-root user), so the state
+          # must not sit under /var/lib/private: a static system user, no DynamicUser,
+          # and a world-readable state directory (public alert data only).
+          staticUser = !(sc.DynamicUser or false) && (sc.User or null) == "advisory-check"
+            && (sc.Group or null) == "advisory-check"
+            && (withHa.users.users ? advisory-check) && withHa.users.users.advisory-check.isSystemUser
+            && withHa.users.users.advisory-check.group == "advisory-check"
+            && (withHa.users.groups ? advisory-check);
+          stateDirReadable = (sc.StateDirectoryMode or null) == "0755";
+          timer = builtins.elem "timers.target" withHa.systemd.timers.advisory-check.wantedBy
+            && tc.Persistent == true && (tc ? OnCalendar) && (tc ? RandomizedDelaySec);
+          haVersionWired = argAfter "--ha-version" withHa == withHa.services.home-assistant.package.version;
+          componentsWired = lib.hasInfix "roborock" exec;
+          noHaNoVersion = !(lib.hasInfix "--ha-version" (toString noHa.systemd.services.advisory-check.serviceConfig.ExecStart));
+          # An alert for mobile_app (a default_config integration) applies when
+          # default_config is declared: the expanded set reaches --components.
+          defaultConfigExpanded = builtins.all (c: builtins.elem c (componentsOf withDefault))
+            [ "default_config" "mobile_app" "cloud" "bluetooth" "http" "stream" "webhook" "zeroconf" "recorder" ];
+          # A HA bump breaks eval until the default_config list is re-derived.
+          haVersionPinned = builtins.any (a: lib.hasInfix "2025.11.3" a.message) (advisoryAssertFails bumped)
+            && advisoryAssertFails withHa == [ ] && advisoryAssertFails withDefault == [ ];
+          # An alert for backup (loaded at bootstrap, not via default_config) applies.
+          bootstrapIncluded = builtins.all (c: builtins.elem c (componentsOf withHa))
+            [
+              "homeassistant"
+              "persistent_notification"
+              "backup"
+              "automation"
+              "script"
+              "scene"
+              "logger"
+              "system_health"
+              "application_credentials"
+              "hardware"
+              "input_boolean"
+              "input_text"
+              "timer"
+            ];
+          extraComponentDepsExpanded = builtins.all (c: builtins.elem c (componentsOf withDeps))
+            [ "tplink" "zha" "network" "ffmpeg" "stream" "http" "file_upload" "homeassistant_hardware" ];
+          systemdEscaped = lib.hasInfix "%%20" (toString withOddUrl.systemd.services.advisory-check.serviceConfig.ExecStart)
+            && lib.hasInfix "$$c" (toString withOddUrl.systemd.services.advisory-check.serviceConfig.ExecStart);
+          # A finding (exit 1) is reported via status.json and the stamps, not a failed unit.
+          findingNotFailure = toString (sc.SuccessExitStatus or "") == "1";
+          memoryBounded = (sc.MemoryMax or null) == "256M";
+          restartsOnFailure = (sc.Restart or null) == "on-failure" && (sc ? RestartSec)
+            && (svc.startLimitBurst or null) != null && (svc.startLimitIntervalSec or null) != null;
+          customComponentsDeclared = builtins.elem "adaptive_lighting" (componentsOf withCustom);
+          emptyVersionAsserts = builtins.any (a: !a.assertion && lib.hasInfix "advisory-check" a.message) noVersion.assertions;
+          extraHardening = (sc.SystemCallFilter or null) == [ "@system-service" "~@privileged" "~@resources" ]
+            && (sc.MemoryDenyWriteExecute or null) == true && (sc.ProtectKernelLogs or null) == true
+            && (sc.ProtectClock or null) == true && (sc.ProtectHostname or null) == true
+            && (sc.ProtectProc or null) == "invisible";
+        };
+        failed = builtins.attrNames (lib.filterAttrs (_: v: !v) checks);
+      in
+      if failed == [ ] then true
+      else builtins.throw "FAIL: advisory-check — failed checks: ${builtins.toJSON failed}";
+
     # A failed or stopped SOC page rebuild reaches vigil: the unit's ExecStopPost writes a
     # stamp outside /var/lib/sancta, and the soc-page contract ages it.
     sancta-soc-page-stamp-contract =
