@@ -218,8 +218,8 @@ sudo -u n8n ssh -v root@sancta-choir
 # Check OpenClaw logs on sancta-choir
 ssh root@sancta-choir "journalctl -u openclaw-task-runner.service -f"
 
-# Check task mapping file
-ssh rpi5 "cat /var/lib/n8n/telegram-openclaw-tasks.json"
+# Check task mapping file (n8n's state directory is private to the n8n user)
+ssh rpi5 "sudo -u n8n cat /var/lib/n8n/telegram-openclaw-tasks.json"
 ```
 
 ## Usage Examples

@@ -90,6 +90,7 @@ in
     ../../modules/services/sancta-self-backup.nix # Durable weekly self-backup (dual-recipient age, off-device)
     ./soul-mirror-pull.nix # pulls choir's encrypted soul vault over tailnet TCP 2222
     ../../modules/services/home-assistant.nix # Home Assistant with Tailscale Serve
+    ../../modules/services/advisory-check.nix # daily check against published advisories
     ../../modules/services/home-assistant-mcp-claude.nix # hass-mcp for Claude Code
     ../../modules/system/nix-ld.nix # runtime loader so uvx-spawned hass-mcp interpreter can run
     ../../modules/system/ssh-hardened.nix
@@ -643,6 +644,9 @@ in
   # Local IoT appliance integrations. `tplink` (python-kasa) controls the Tapo
   # P110 smart plug + energy sensors over the local KLAP protocol (cache-hit,
   # pure-python).
+  # Daily check of the running Home Assistant against its published security alerts.
+  services.advisory-check.enable = true;
+
   services.home-assistant.extraComponents = [
     "default_config"
     "met"
