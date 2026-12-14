@@ -10,6 +10,19 @@
 # hash give the same store path (substituted when cached), and a content
 # mismatch fails the fetch, so the check always runs on exactly the source
 # rpi5-full deploys.
+#
+# Limits (not covered here):
+# - Package patches: the check reads the unpatched source. rpi5-full's HA
+#   package applies 4 patches; on 2025.11.3 none touches const.py,
+#   bootstrap.py, generated/entity_platforms.py or a manifest.json (they change
+#   components/http/static.py, components/blueprint/models.py,
+#   components/ffmpeg/__init__.py and components/matter/strings.json, checked
+#   by hand). A future patch to those files would go unnoticed.
+# - Other HA hosts: only rpi5-full's source is checked. Another host with HA
+#   enabled is covered only by the module's version assertion (the JSON's
+#   haVersion must equal that host's HA version).
+# - customComponents: their manifest dependencies are not in the JSON (they
+#   live in each component's own source); only their domains are declared.
 { pkgs
 , rpiSrc
 , src ? pkgs.fetchFromGitHub {

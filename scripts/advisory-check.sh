@@ -7,7 +7,9 @@ set -Eeuo pipefail
 # produces, so nothing but the findings path can read as "findings". Any
 # unexpected command failure (full disk, unwritable state directory, ...) goes
 # through on_error (below): it records fetch_ok=false if it can, then exits 2.
-# -E makes the trap fire inside functions and command substitutions too.
+# -E makes the trap fire inside functions and command substitutions too; in a
+# command substitution on_error only exits the subshell, and the main shell,
+# which sees the substitution fail, handles the error once.
 trap 'exit 2' ERR
 umask 022
 
@@ -71,6 +73,9 @@ fi
 tmp_feed=""
 tmp_status=""
 tmp_result=""
+# Set once the run's final status.json is written; after that the error path
+# no longer rewrites it.
+status_final=""
 # shellcheck disable=SC2329 # invoked by the EXIT trap below
 cleanup() {
   if [[ -n "$tmp_feed" ]]; then rm -f -- "$tmp_feed"; fi
@@ -82,7 +87,8 @@ trap cleanup EXIT
 # write_status FETCH_OK [RESULT_FILE]: write status.json atomically. Findings
 # and unranged alerts come from RESULT_FILE ({findings, unranged}) by file, never
 # on a command line (no per-argument size limit); without it both are empty.
-# Each step is chained, so a failed write never replaces status.json.
+# Each step is chained, so a failed write never replaces status.json, and a
+# failed write removes its own temp file (as does a retry, for a stale one).
 write_status() {
   local fetch_ok="$1"
   local result_file="${2:-}"
@@ -92,8 +98,15 @@ write_status() {
   if [[ -n "$result_file" ]]; then
     result_args=(--slurpfile rs "$result_file")
   fi
-  tmp_status="$(mktemp "${state_dir}/.status.json.XXXXXX")" \
-    && jq -n \
+  if [[ -n "$tmp_status" ]]; then
+    rm -f -- "$tmp_status" || true
+    tmp_status=""
+  fi
+  tmp_status="$(mktemp "${state_dir}/.status.json.XXXXXX")" || {
+    tmp_status=""
+    return 1
+  }
+  if jq -n \
       --arg checked_at "$checked_at" \
       --arg host "$host_name" \
       --arg ha_version "$ha_version" \
@@ -109,17 +122,32 @@ write_status() {
           unranged: $res.unranged
         }' > "$tmp_status" \
     && chmod 0644 "$tmp_status" \
-    && mv -f -- "$tmp_status" "${state_dir}/status.json" \
-    && tmp_status=""
+    && mv -f -- "$tmp_status" "${state_dir}/status.json"; then
+    tmp_status=""
+    return 0
+  fi
+  rm -f -- "$tmp_status" || true
+  tmp_status=""
+  return 1
 }
 
-# The ERR handler: record the failed run (fetch_ok=false, no findings) if the
-# state directory still allows it, then exit 2. It never touches the stamps.
+# The ERR handler. In a command substitution's subshell it only exits (2): the
+# main shell sees the substitution fail and comes here itself. In the main
+# shell it records the failed run (fetch_ok=false, no findings) if the state
+# directory still allows it, unless this run's final status.json is already
+# written: a later failure (a stamp that cannot be touched, a cleanup error)
+# then keeps that status, and the missing or stale stamps carry the failure.
+# It never touches the stamps. Either way it exits 2.
 # shellcheck disable=SC2329 # invoked by the ERR trap below
 on_error() {
   trap - ERR
   set +e
-  write_status false 2> /dev/null
+  if [[ "$BASHPID" != "$$" ]]; then
+    exit 2
+  fi
+  if [[ -z "$status_final" ]]; then
+    write_status false 2> /dev/null
+  fi
   exit 2
 }
 trap on_error ERR
@@ -128,6 +156,7 @@ trap on_error ERR
 # making unnecessary outbound requests.
 if [[ -z "$ha_version" ]]; then
   write_status true
+  status_final=1
   touch "${state_dir}/advisory-ok" "${state_dir}/advisory-clean"
   exit 0
 fi
@@ -336,10 +365,12 @@ if [[ "$finding_count" -gt 0 ]]; then
   # stale advisory-clean while status.json holds findings.
   rm -f -- "${state_dir}/advisory-clean"
   write_status true "$tmp_result"
+  status_final=1
   touch "${state_dir}/advisory-ok"
   exit 10
 fi
 
 write_status true "$tmp_result"
+status_final=1
 touch "${state_dir}/advisory-ok" "${state_dir}/advisory-clean"
 exit 0

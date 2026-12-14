@@ -29,6 +29,12 @@ let
   # sensor = [ { platform = "rest"; } ]. Mirrors usedPlatforms in nixpkgs'
   # nixos/modules/services/home-automation/home-assistant.nix (lines 98-108 in
   # the pinned nixpkgs), which the HA module uses to pick components.
+  # Like nixpkgs it collects every `platform` key, including automation trigger
+  # platforms (state, time, template, sun, ...). That is deliberate: nixpkgs
+  # enables those that are integrations (sun, template, time) the same way, and
+  # an extra name can only add matches, never hide an alert. nixpkgs then keeps
+  # only names that are real integrations; this list needs no such filter,
+  # because a name that is no integration matches no alert.
   usedPlatforms = c:
     if lib.isDerivation c then
       [ ]
