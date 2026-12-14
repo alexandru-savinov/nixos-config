@@ -31,9 +31,12 @@ let
   evalConfig =
     { modules
     , specialArgs ? { }
+      # A module that only runs on the Pi is evaluated against the Pi's
+      # nixpkgs (the nixos-raspberrypi base), not this flake's root nixpkgs.
+    , nixpkgsFor ? nixpkgs
     ,
     }:
-    (nixpkgs.lib.nixosSystem {
+    (nixpkgsFor.lib.nixosSystem {
       inherit system;
       specialArgs = {
         inherit self;
@@ -458,7 +461,10 @@ let
     advisory-check =
       let
         inherit (nixpkgs) lib;
+        # advisory-check runs only on rpi5-full, whose Home Assistant comes from
+        # the nixos-raspberrypi nixpkgs; the version assertion is about that one.
         mk = extra: evalConfig {
+          nixpkgsFor = self.inputs.nixos-raspberrypi.inputs.nixpkgs;
           modules = [
             ../modules/services/advisory-check.nix
             { networking.hostName = "advisory-test"; services.advisory-check.enable = true; }
