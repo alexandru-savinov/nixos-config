@@ -1,0 +1,1143 @@
+{
+ "bootstrap": [
+  "analytics",
+  "application_credentials",
+  "automation",
+  "backup",
+  "counter",
+  "frontend",
+  "hardware",
+  "homeassistant",
+  "input_boolean",
+  "input_button",
+  "input_datetime",
+  "input_number",
+  "input_select",
+  "input_text",
+  "logger",
+  "network",
+  "persistent_notification",
+  "person",
+  "scene",
+  "schedule",
+  "script",
+  "system_health",
+  "tag",
+  "timer",
+  "zone"
+ ],
+ "dependencies": {
+  "acaia": [
+   "bluetooth_adapters"
+  ],
+  "ai_task": [
+   "conversation",
+   "media_source"
+  ],
+  "airthings_ble": [
+   "bluetooth_adapters"
+  ],
+  "airvisual": [
+   "airvisual_pro"
+  ],
+  "aladdin_connect": [
+   "application_credentials"
+  ],
+  "alexa": [
+   "http"
+  ],
+  "amcrest": [
+   "ffmpeg"
+  ],
+  "analytics": [
+   "api",
+   "http",
+   "websocket_api"
+  ],
+  "anthropic": [
+   "conversation"
+  ],
+  "api": [
+   "http"
+  ],
+  "apple_tv": [
+   "zeroconf"
+  ],
+  "application_credentials": [
+   "auth",
+   "websocket_api"
+  ],
+  "aquacell": [
+   "http",
+   "network"
+  ],
+  "aranet": [
+   "bluetooth_adapters"
+  ],
+  "arwn": [
+   "mqtt"
+  ],
+  "assist_pipeline": [
+   "conversation",
+   "stt",
+   "tts",
+   "wake_word"
+  ],
+  "assist_satellite": [
+   "assist_pipeline",
+   "http",
+   "stt",
+   "tts"
+  ],
+  "august": [
+   "application_credentials",
+   "cloud"
+  ],
+  "auth": [
+   "http"
+  ],
+  "automation": [
+   "blueprint",
+   "trace"
+  ],
+  "backup": [
+   "http",
+   "websocket_api"
+  ],
+  "bluemaestro": [
+   "bluetooth_adapters"
+  ],
+  "bluetooth": [
+   "usb"
+  ],
+  "bluetooth_adapters": [
+   "bluetooth"
+  ],
+  "bluetooth_le_tracker": [
+   "bluetooth_adapters"
+  ],
+  "bthome": [
+   "bluetooth_adapters"
+  ],
+  "calendar": [
+   "http"
+  ],
+  "camera": [
+   "http"
+  ],
+  "canary": [
+   "ffmpeg"
+  ],
+  "cloud": [
+   "auth",
+   "http",
+   "repairs",
+   "webhook"
+  ],
+  "config": [
+   "http"
+  ],
+  "conversation": [
+   "http",
+   "intent"
+  ],
+  "deako": [
+   "zeroconf"
+  ],
+  "default_config": [
+   "assist_pipeline",
+   "bluetooth",
+   "cloud",
+   "conversation",
+   "dhcp",
+   "energy",
+   "file",
+   "go2rtc",
+   "history",
+   "homeassistant_alerts",
+   "logbook",
+   "media_source",
+   "mobile_app",
+   "my",
+   "ssdp",
+   "stream",
+   "sun",
+   "usage_prediction",
+   "usb",
+   "webhook",
+   "zeroconf"
+  ],
+  "demo": [
+   "conversation",
+   "group",
+   "zone"
+  ],
+  "device_tracker": [
+   "zone"
+  ],
+  "devolo_home_network": [
+   "zeroconf"
+  ],
+  "dhcp": [
+   "network"
+  ],
+  "diagnostics": [
+   "http"
+  ],
+  "dialogflow": [
+   "webhook"
+  ],
+  "dlna_dmr": [
+   "ssdp"
+  ],
+  "dlna_dms": [
+   "ssdp"
+  ],
+  "dominos": [
+   "http"
+  ],
+  "doorbird": [
+   "http",
+   "repairs"
+  ],
+  "dormakaba_dkey": [
+   "bluetooth_adapters"
+  ],
+  "drop_connect": [
+   "mqtt"
+  ],
+  "dsmr_reader": [
+   "mqtt"
+  ],
+  "duke_energy": [
+   "recorder"
+  ],
+  "dynalite": [
+   "http",
+   "websocket_api"
+  ],
+  "ecowitt": [
+   "webhook"
+  ],
+  "ekeybionyx": [
+   "application_credentials",
+   "http"
+  ],
+  "electric_kiwi": [
+   "application_credentials"
+  ],
+  "elkm1": [
+   "network"
+  ],
+  "elvia": [
+   "recorder"
+  ],
+  "emulated_hue": [
+   "network"
+  ],
+  "emulated_roku": [
+   "network"
+  ],
+  "energy": [
+   "history",
+   "recorder",
+   "websocket_api"
+  ],
+  "eq3btsmart": [
+   "bluetooth",
+   "bluetooth_adapters"
+  ],
+  "esphome": [
+   "assist_pipeline",
+   "bluetooth",
+   "ffmpeg",
+   "http",
+   "intent"
+  ],
+  "eufylife_ble": [
+   "bluetooth_adapters"
+  ],
+  "ezviz": [
+   "ffmpeg"
+  ],
+  "ffmpeg_motion": [
+   "ffmpeg"
+  ],
+  "ffmpeg_noise": [
+   "ffmpeg"
+  ],
+  "file_upload": [
+   "http"
+  ],
+  "filter": [
+   "recorder"
+  ],
+  "fitbit": [
+   "application_credentials",
+   "http"
+  ],
+  "fjaraskupan": [
+   "bluetooth_adapters"
+  ],
+  "flexit": [
+   "modbus"
+  ],
+  "flux_led": [
+   "network"
+  ],
+  "foursquare": [
+   "http"
+  ],
+  "freebox": [
+   "ffmpeg"
+  ],
+  "fritz": [
+   "network"
+  ],
+  "frontend": [
+   "api",
+   "auth",
+   "config",
+   "device_automation",
+   "diagnostics",
+   "file_upload",
+   "http",
+   "lovelace",
+   "onboarding",
+   "repairs",
+   "search",
+   "system_log",
+   "websocket_api"
+  ],
+  "gardena_bluetooth": [
+   "bluetooth_adapters"
+  ],
+  "generic": [
+   "http",
+   "stream"
+  ],
+  "generic_thermostat": [
+   "sensor",
+   "switch"
+  ],
+  "geocaching": [
+   "application_credentials"
+  ],
+  "geofency": [
+   "webhook"
+  ],
+  "go2rtc": [
+   "camera"
+  ],
+  "google": [
+   "application_credentials"
+  ],
+  "google_assistant": [
+   "http"
+  ],
+  "google_assistant_sdk": [
+   "application_credentials",
+   "http"
+  ],
+  "google_cloud": [
+   "file_upload"
+  ],
+  "google_drive": [
+   "application_credentials"
+  ],
+  "google_generative_ai_conversation": [
+   "conversation"
+  ],
+  "google_mail": [
+   "application_credentials"
+  ],
+  "google_photos": [
+   "application_credentials"
+  ],
+  "google_sheets": [
+   "application_credentials"
+  ],
+  "google_tasks": [
+   "application_credentials"
+  ],
+  "govee_ble": [
+   "bluetooth_adapters"
+  ],
+  "govee_light_local": [
+   "network"
+  ],
+  "gpslogger": [
+   "webhook"
+  ],
+  "gree": [
+   "network"
+  ],
+  "hardkernel": [
+   "hardware"
+  ],
+  "harmony": [
+   "remote"
+  ],
+  "hassio": [
+   "http",
+   "repairs"
+  ],
+  "history": [
+   "http",
+   "recorder"
+  ],
+  "history_stats": [
+   "recorder"
+  ],
+  "home_connect": [
+   "application_credentials",
+   "repairs"
+  ],
+  "homeassistant_connect_zbt2": [
+   "hardware",
+   "homeassistant_hardware",
+   "usb"
+  ],
+  "homeassistant_green": [
+   "hardware",
+   "homeassistant_hardware"
+  ],
+  "homeassistant_hardware": [
+   "usb"
+  ],
+  "homeassistant_sky_connect": [
+   "hardware",
+   "homeassistant_hardware",
+   "usb"
+  ],
+  "homeassistant_yellow": [
+   "hardware",
+   "homeassistant_hardware"
+  ],
+  "homekit": [
+   "ffmpeg",
+   "http",
+   "network"
+  ],
+  "homekit_controller": [
+   "bluetooth_adapters",
+   "zeroconf"
+  ],
+  "html5": [
+   "http"
+  ],
+  "husqvarna_automower": [
+   "application_credentials"
+  ],
+  "husqvarna_automower_ble": [
+   "bluetooth_adapters"
+  ],
+  "ibeacon": [
+   "bluetooth_adapters"
+  ],
+  "idasen_desk": [
+   "bluetooth_adapters"
+  ],
+  "ifttt": [
+   "webhook"
+  ],
+  "image": [
+   "http"
+  ],
+  "image_processing": [
+   "camera"
+  ],
+  "image_upload": [
+   "http"
+  ],
+  "imap": [
+   "repairs"
+  ],
+  "immich": [
+   "http"
+  ],
+  "improv_ble": [
+   "bluetooth_adapters"
+  ],
+  "inels": [
+   "mqtt"
+  ],
+  "inkbird": [
+   "bluetooth_adapters"
+  ],
+  "insteon": [
+   "http",
+   "websocket_api"
+  ],
+  "intent": [
+   "http"
+  ],
+  "ios": [
+   "device_tracker",
+   "http",
+   "zeroconf"
+  ],
+  "iotty": [
+   "application_credentials"
+  ],
+  "irm_kmi": [
+   "zone"
+  ],
+  "iron_os": [
+   "bluetooth_adapters"
+  ],
+  "kegtron": [
+   "bluetooth_adapters"
+  ],
+  "keymitt_ble": [
+   "bluetooth_adapters"
+  ],
+  "knx": [
+   "file_upload",
+   "http",
+   "websocket_api"
+  ],
+  "konnected": [
+   "http"
+  ],
+  "kulersky": [
+   "bluetooth_adapters"
+  ],
+  "lamarzocco": [
+   "bluetooth_adapters"
+  ],
+  "lametric": [
+   "application_credentials"
+  ],
+  "landisgyr_heat_meter": [
+   "usb"
+  ],
+  "lcn": [
+   "http",
+   "websocket_api"
+  ],
+  "ld2410_ble": [
+   "bluetooth_adapters"
+  ],
+  "leaone": [
+   "bluetooth_adapters"
+  ],
+  "led_ble": [
+   "bluetooth_adapters"
+  ],
+  "lg_netcast": [
+   "network"
+  ],
+  "lifx": [
+   "network"
+  ],
+  "local_calendar": [
+   "file_upload"
+  ],
+  "local_ip": [
+   "network"
+  ],
+  "locative": [
+   "webhook"
+  ],
+  "logbook": [
+   "frontend",
+   "http",
+   "recorder"
+  ],
+  "loqed": [
+   "webhook"
+  ],
+  "lovelace": [
+   "onboarding"
+  ],
+  "lyric": [
+   "application_credentials"
+  ],
+  "mailgun": [
+   "webhook"
+  ],
+  "manual_mqtt": [
+   "mqtt"
+  ],
+  "matter": [
+   "websocket_api"
+  ],
+  "mcp": [
+   "application_credentials"
+  ],
+  "mcp_server": [
+   "conversation",
+   "homeassistant",
+   "http"
+  ],
+  "medcom_ble": [
+   "bluetooth_adapters"
+  ],
+  "media_extractor": [
+   "media_player"
+  ],
+  "media_player": [
+   "http"
+  ],
+  "media_source": [
+   "http"
+  ],
+  "melnor": [
+   "bluetooth_adapters"
+  ],
+  "meraki": [
+   "http"
+  ],
+  "microbees": [
+   "application_credentials"
+  ],
+  "microsoft_face": [
+   "camera"
+  ],
+  "microsoft_face_detect": [
+   "microsoft_face"
+  ],
+  "microsoft_face_identify": [
+   "microsoft_face"
+  ],
+  "miele": [
+   "application_credentials"
+  ],
+  "moat": [
+   "bluetooth_adapters"
+  ],
+  "mobile_app": [
+   "http",
+   "intent",
+   "person",
+   "tag",
+   "webhook",
+   "websocket_api"
+  ],
+  "modem_callerid": [
+   "usb"
+  ],
+  "monzo": [
+   "application_credentials"
+  ],
+  "mopeka": [
+   "bluetooth_adapters"
+  ],
+  "motion_blinds": [
+   "network"
+  ],
+  "motionblinds_ble": [
+   "bluetooth_adapters"
+  ],
+  "motioneye": [
+   "http",
+   "webhook"
+  ],
+  "mqtt": [
+   "file_upload",
+   "http"
+  ],
+  "mqtt_eventstream": [
+   "mqtt"
+  ],
+  "mqtt_json": [
+   "mqtt"
+  ],
+  "mqtt_room": [
+   "mqtt"
+  ],
+  "mqtt_statestream": [
+   "mqtt"
+  ],
+  "my": [
+   "frontend"
+  ],
+  "mystrom": [
+   "http"
+  ],
+  "myuplink": [
+   "application_credentials"
+  ],
+  "nasweb": [
+   "webhook"
+  ],
+  "neato": [
+   "application_credentials"
+  ],
+  "nest": [
+   "application_credentials",
+   "ffmpeg",
+   "http"
+  ],
+  "netatmo": [
+   "application_credentials",
+   "webhook"
+  ],
+  "netio": [
+   "http"
+  ],
+  "network": [
+   "websocket_api"
+  ],
+  "nmap_tracker": [
+   "network"
+  ],
+  "notify": [
+   "repairs"
+  ],
+  "nuki": [
+   "webhook"
+  ],
+  "ollama": [
+   "conversation"
+  ],
+  "onboarding": [
+   "auth",
+   "http"
+  ],
+  "ondilo_ico": [
+   "application_credentials"
+  ],
+  "onedrive": [
+   "application_credentials"
+  ],
+  "onkyo": [
+   "network"
+  ],
+  "onvif": [
+   "ffmpeg"
+  ],
+  "open_meteo": [
+   "zone"
+  ],
+  "open_router": [
+   "conversation"
+  ],
+  "openai_conversation": [
+   "conversation"
+  ],
+  "opower": [
+   "recorder"
+  ],
+  "oralb": [
+   "bluetooth_adapters"
+  ],
+  "otbr": [
+   "homeassistant_hardware",
+   "thread"
+  ],
+  "overseerr": [
+   "http",
+   "webhook"
+  ],
+  "owntracks": [
+   "webhook"
+  ],
+  "panel_custom": [
+   "frontend"
+  ],
+  "person": [
+   "http",
+   "image_upload",
+   "zone"
+  ],
+  "pglab": [
+   "mqtt"
+  ],
+  "plaato": [
+   "webhook"
+  ],
+  "plex": [
+   "http"
+  ],
+  "point": [
+   "application_credentials",
+   "http",
+   "webhook"
+  ],
+  "private_ble_device": [
+   "bluetooth_adapters"
+  ],
+  "probe_plus": [
+   "bluetooth_adapters"
+  ],
+  "prometheus": [
+   "http"
+  ],
+  "proximity": [
+   "device_tracker",
+   "zone"
+  ],
+  "push": [
+   "webhook"
+  ],
+  "qbus": [
+   "mqtt"
+  ],
+  "qingping": [
+   "bluetooth_adapters"
+  ],
+  "rachio": [
+   "http"
+  ],
+  "rainforest_raven": [
+   "usb"
+  ],
+  "rapt_ble": [
+   "bluetooth_adapters"
+  ],
+  "raspberry_pi": [
+   "hardware"
+  ],
+  "recovery_mode": [
+   "cloud",
+   "frontend",
+   "persistent_notification"
+  ],
+  "remember_the_milk": [
+   "configurator"
+  ],
+  "reolink": [
+   "http",
+   "webhook"
+  ],
+  "repairs": [
+   "http"
+  ],
+  "rhasspy": [
+   "intent"
+  ],
+  "ring": [
+   "ffmpeg"
+  ],
+  "route_b_smart_meter": [
+   "usb"
+  ],
+  "rss_feed_template": [
+   "http"
+  ],
+  "ruuvi_gateway": [
+   "bluetooth"
+  ],
+  "ruuvitag_ble": [
+   "bluetooth_adapters"
+  ],
+  "samsungtv": [
+   "ssdp"
+  ],
+  "script": [
+   "blueprint",
+   "trace"
+  ],
+  "search": [
+   "websocket_api"
+  ],
+  "sensirion_ble": [
+   "bluetooth_adapters"
+  ],
+  "sensorpro": [
+   "bluetooth_adapters"
+  ],
+  "sensorpush": [
+   "bluetooth_adapters"
+  ],
+  "senz": [
+   "application_credentials"
+  ],
+  "sftp_storage": [
+   "file_upload"
+  ],
+  "shelly": [
+   "bluetooth",
+   "http",
+   "network"
+  ],
+  "shopping_list": [
+   "http"
+  ],
+  "skybell": [
+   "ffmpeg"
+  ],
+  "sleep_as_android": [
+   "webhook"
+  ],
+  "smappee": [
+   "auth"
+  ],
+  "smartthings": [
+   "application_credentials"
+  ],
+  "snips": [
+   "mqtt"
+  ],
+  "snooz": [
+   "bluetooth_adapters"
+  ],
+  "solaredge": [
+   "recorder"
+  ],
+  "sonos": [
+   "ssdp"
+  ],
+  "spaceapi": [
+   "http"
+  ],
+  "spotify": [
+   "application_credentials"
+  ],
+  "ssdp": [
+   "network"
+  ],
+  "steamist": [
+   "network"
+  ],
+  "stream": [
+   "http"
+  ],
+  "stt": [
+   "http"
+  ],
+  "switchbot": [
+   "bluetooth_adapters"
+  ],
+  "switchbot_cloud": [
+   "webhook"
+  ],
+  "synology_dsm": [
+   "http"
+  ],
+  "system_bridge": [
+   "media_source"
+  ],
+  "system_health": [
+   "http"
+  ],
+  "tasmota": [
+   "mqtt"
+  ],
+  "tedee": [
+   "http",
+   "webhook"
+  ],
+  "telegram": [
+   "telegram_bot"
+  ],
+  "telegram_bot": [
+   "http"
+  ],
+  "template": [
+   "blueprint"
+  ],
+  "tesla_fleet": [
+   "application_credentials",
+   "http"
+  ],
+  "thermobeacon": [
+   "bluetooth_adapters"
+  ],
+  "thermopro": [
+   "bluetooth_adapters"
+  ],
+  "thread": [
+   "zeroconf"
+  ],
+  "tibber": [
+   "recorder"
+  ],
+  "tilt_ble": [
+   "bluetooth_adapters"
+  ],
+  "todo": [
+   "http"
+  ],
+  "togrill": [
+   "bluetooth"
+  ],
+  "toon": [
+   "auth"
+  ],
+  "torque": [
+   "http"
+  ],
+  "tplink": [
+   "ffmpeg",
+   "network",
+   "stream"
+  ],
+  "traccar": [
+   "webhook"
+  ],
+  "tts": [
+   "ffmpeg",
+   "http"
+  ],
+  "tuya": [
+   "ffmpeg"
+  ],
+  "twilio": [
+   "webhook"
+  ],
+  "twilio_call": [
+   "twilio"
+  ],
+  "twilio_sms": [
+   "twilio"
+  ],
+  "twitch": [
+   "application_credentials"
+  ],
+  "unifiprotect": [
+   "http",
+   "repairs"
+  ],
+  "upnp": [
+   "network",
+   "ssdp"
+  ],
+  "usage_prediction": [
+   "http",
+   "recorder"
+  ],
+  "usb": [
+   "websocket_api"
+  ],
+  "vegehub": [
+   "http",
+   "webhook"
+  ],
+  "velbus": [
+   "usb"
+  ],
+  "voip": [
+   "assist_pipeline",
+   "assist_satellite",
+   "intent",
+   "network"
+  ],
+  "volvo": [
+   "application_credentials"
+  ],
+  "watergate": [
+   "http",
+   "webhook"
+  ],
+  "webhook": [
+   "http"
+  ],
+  "websocket_api": [
+   "http"
+  ],
+  "weheat": [
+   "application_credentials"
+  ],
+  "withings": [
+   "application_credentials",
+   "http",
+   "webhook"
+  ],
+  "wiz": [
+   "network"
+  ],
+  "wyoming": [
+   "assist_pipeline",
+   "assist_satellite",
+   "conversation",
+   "ffmpeg",
+   "intent"
+  ],
+  "xbox": [
+   "application_credentials",
+   "auth"
+  ],
+  "xiaomi": [
+   "ffmpeg"
+  ],
+  "xiaomi_ble": [
+   "bluetooth_adapters"
+  ],
+  "yale": [
+   "application_credentials",
+   "cloud"
+  ],
+  "yalexs_ble": [
+   "bluetooth_adapters"
+  ],
+  "yamaha_musiccast": [
+   "ssdp"
+  ],
+  "yeelight": [
+   "network"
+  ],
+  "yi": [
+   "ffmpeg"
+  ],
+  "yolink": [
+   "application_credentials",
+   "auth"
+  ],
+  "youtube": [
+   "application_credentials"
+  ],
+  "zeroconf": [
+   "api",
+   "network"
+  ],
+  "zha": [
+   "file_upload",
+   "homeassistant_hardware"
+  ],
+  "zwave_js": [
+   "http",
+   "repairs",
+   "usb",
+   "websocket_api"
+  ]
+ },
+ "haVersion": "2025.11.3",
+ "platforms": [
+  "ai_task",
+  "air_quality",
+  "alarm_control_panel",
+  "assist_satellite",
+  "binary_sensor",
+  "button",
+  "calendar",
+  "camera",
+  "climate",
+  "conversation",
+  "cover",
+  "date",
+  "datetime",
+  "device_tracker",
+  "event",
+  "fan",
+  "geo_location",
+  "humidifier",
+  "image",
+  "image_processing",
+  "lawn_mower",
+  "light",
+  "lock",
+  "media_player",
+  "notify",
+  "number",
+  "remote",
+  "scene",
+  "select",
+  "sensor",
+  "siren",
+  "stt",
+  "switch",
+  "text",
+  "time",
+  "todo",
+  "tts",
+  "update",
+  "vacuum",
+  "valve",
+  "wake_word",
+  "water_heater",
+  "weather"
+ ]
+}

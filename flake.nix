@@ -404,8 +404,22 @@
           # Commit-range secret scanner: catches a value added then removed in one range.
           gitleaks-commits = import ./tests/gitleaks-commits.nix { inherit pkgs; };
 
+          # n8n secret reader: trims like EnvironmentFile, fails closed on no value.
+          n8n-read-secret = import ./tests/n8n-read-secret.nix { inherit pkgs; };
+
+          # n8n database tightening: a vanishing sidecar is not an error; an open file is.
+          n8n-tighten-db = import ./tests/n8n-tighten-db.nix { inherit pkgs; };
+
           # deploy/install/bootstrap: argument checks run before any nix call.
           deploy-scripts-args = import ./tests/deploy-scripts-args.nix { inherit pkgs; };
+          # Daily advisory check: version-range and component logic against fixture feeds.
+          advisory-check = import ./tests/advisory-check.nix { inherit pkgs; };
+          # The committed HA integration data matches a fresh run of its generator
+          # on the Home Assistant source rpi5-full deploys.
+          advisory-check-ha-components = import ./tests/advisory-check-ha-components.nix {
+            inherit pkgs;
+            rpiSrc = self.nixosConfigurations.rpi5-full.config.services.home-assistant.package.src;
+          };
 
           # Read-only diag account dispatcher: fixed verbs, validated args, no eval.
           choir-diag = import ./tests/choir-diag.nix { inherit pkgs; };

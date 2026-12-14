@@ -3,6 +3,12 @@
 # The upstream global allowlist and the path-only allowlists on
 # github-app-token and github-pat are omitted.
 #
+# Path allowlists: in the commit scan, a file with a merge conflict is named
+# "b/<path>" (Gitleaks' fallback attribution for a conflicted remerge). Never add
+# a path regex that can match a literal leading "b/" (for example '^b/vendor/' or
+# an unanchored 'b/vendor/'): it would allowlist the root path in a conflicted
+# merge. tests/gitleaks-commits-test.sh (p2) checks every path regex for this.
+#
 # MIT License
 #
 # Copyright (c) 2019 Zachary Rice
