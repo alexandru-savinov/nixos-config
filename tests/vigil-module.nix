@@ -97,7 +97,7 @@ let
           && builtins.elem name rpi5Names
           && m.nume == "rpi5-${name}" && m.verifica == "http" && m.peer == true
           && m.tinta == "http://${rpi5.services.vigil.listenAddress}:${toString rpi5.services.vigil.tickPort}/checks/${name}"
-          && m.astept == { status = 200; body = "\"stare\":\"verde\""; }
+          && m.astept == { status = 200; body = "^\\{\"nume\":\"${name}\",\"stare\":\"verde\","; }
           && m.picat_dupa == 2 && m.nivel == "incident"
           && builtins.elem m.nume choirNames
           && lib.hasSuffix "/checks/${name}" endpoints."rpi5-vigil-${name}".url

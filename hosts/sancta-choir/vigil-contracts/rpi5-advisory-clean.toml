@@ -2,6 +2,11 @@
 # peer port as rpi5-host and rpi5-tick). /checks/<name> answers only from a
 # complete rpi5 run under 15 minutes old, else NECITIT, so a stale rpi5 run,
 # a stale stamp and a missing stamp all fail the body match.
+# The match is anchored on this check's own record: /checks/<name> serializes
+# {"nume", "stare", ...} in that order, and JSON escaping keeps a quoted
+# "stare":"verde" from appearing inside any string value, so only this
+# check's own stare = verde matches; NECITIT, picat, 404, a timeout or an
+# empty body never do.
 [contract]
 nume = "rpi5-advisory-clean"
 ce = "Advisory check: no published Home Assistant advisory applies to this host"
@@ -11,7 +16,7 @@ verifica = "http"
 tinta = "http://100.106.93.87:8747/checks/advisory-clean"
 picat_dupa = 2
 peer = true
-astept = { status = 200, body = "\"stare\":\"verde\"" }
+astept = { status = 200, body = "^\\{\"nume\":\"advisory-clean\",\"stare\":\"verde\"," }
 
 [spune]
 nivel = "incident"

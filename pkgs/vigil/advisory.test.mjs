@@ -105,7 +105,7 @@ test('advisory contracts: stamp paths, unit, limits and debounce', () => {
     assert.equal(c.verifica, 'http');
     assert.equal(c.peer, true);
     assert.equal(c.tinta, `http://100.106.93.87:8747/checks/${nume}`);
-    assert.deepEqual({ ...c.astept }, { status: 200, body: '"stare":"verde"' });
+    assert.deepEqual({ ...c.astept }, { status: 200, body: `^\\{"nume":"${nume}","stare":"verde",` });
   }
   assert.equal(load(choirDir, 'rpi5-advisory-unit.toml').picat_dupa, 4);
 });
