@@ -191,15 +191,16 @@ in
       };
     };
 
-    # First deploy: vigil's advisory-ok/advisory-clean contracts stat stamps
-    # that only a run writes, and the timer's first OnCalendar can be a day
-    # away (Persistent= catches up only after a recorded run). This starts one
-    # real run while advisory-ok is absent; never a seeded stamp. --no-block:
-    # the run neither holds up the switch nor counts against it.
-    systemd.services.advisory-check-first-run = {
-      description = "Start the first advisory check while its stamp is absent";
+    # One real run on every boot (and on first deploy). vigil's advisory-unit
+    # contract reads the unit's last result, which systemd keeps in memory
+    # only: after a reboot it has none until the unit runs again, and the
+    # daily timer (Persistent= catches up only a missed elapse) can be most of
+    # a day away. On first deploy it also creates the stamps the advisory-ok
+    # and advisory-clean contracts read. Never a seeded stamp. --no-block: the
+    # run neither holds up boot or a switch nor counts against it.
+    systemd.services.advisory-check-boot-run = {
+      description = "Start one advisory check at boot";
       wantedBy = [ "multi-user.target" ];
-      unitConfig.ConditionPathExists = "!/var/lib/advisory-check/advisory-ok";
       serviceConfig = {
         Type = "oneshot";
         ExecStart = "${config.systemd.package}/bin/systemctl start --no-block advisory-check.service";
