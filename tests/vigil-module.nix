@@ -6,7 +6,7 @@ let
     services.vigil = {
       enable = true;
       contractsDirs = [ ../hosts/rpi5-full/vigil-contracts "/run/vigil-contracts" ];
-      expectedContracts = 10;
+      expectedContracts = 12;
       expectedRuntimeContracts = 3;
       listenAddress = "100.106.93.87";
       telegramEnvFile = "/run/agenix/telegram";
@@ -43,7 +43,7 @@ let
     user = config.users.users.vigil.isSystemUser && config.users.users.vigil.group == "vigil";
     no-journal-grant = config.users.users.vigil.extraGroups == [ ];
     package-installed = lib.any (package: (package.pname or "") == "vigil") config.environment.systemPackages;
-    public-runtime-count = lib.hasSuffix "--expect 13" service.serviceConfig.ExecStart;
+    public-runtime-count = lib.hasSuffix "--expect 15" service.serviceConfig.ExecStart;
     mandatory-public-build-gate = lib.hasInfix
       (builtins.unsafeDiscardStringContext "${config.system.build.vigilContracts}/1")
       service.serviceConfig.ExecStart;
@@ -72,8 +72,46 @@ let
     state-parent = builtins.elem "d /var/lib/vigil 0755 vigil vigil -" config.systemd.tmpfiles.rules;
     ack-permissions = builtins.elem "d /var/lib/vigil/ack 0775 vigil users -" config.systemd.tmpfiles.rules;
     public-dashboard-allowlist = builtins.fromJSON service.environment.VIGIL_PUBLIC_NAMES ==
-      [ "aspirator-robot" "aspirator-scripts" "channel" "choir-host" "choir-tick" "ha-alive" "ha-served" "soul-mirror-pull" "soul-mirror-staleness" "tailscaled" ]
+      [ "advisory-clean" "advisory-ok" "aspirator-robot" "aspirator-scripts" "channel" "choir-host" "choir-tick" "ha-alive" "ha-served" "soul-mirror-pull" "soul-mirror-staleness" "tailscaled" ]
       && tick.environment.VIGIL_PUBLIC_NAMES == service.environment.VIGIL_PUBLIC_NAMES;
+    # The advisory-check stamps: rpi5 ages them locally (public, so its tick
+    # socket publishes the verdicts), and choir reads those verdicts through the
+    # existing peer http check on rpi5's tick port.
+    rpi5-advisory-stamps =
+      let
+        rpi5 = self.nixosConfigurations.rpi5-full.config;
+        choir = self.nixosConfigurations.sancta-choir.config;
+        unit = rpi5.systemd.services.advisory-check.serviceConfig;
+        local = name: schema.parse (../hosts/rpi5-full/vigil-contracts + "/${name}.toml");
+        mirror = name: schema.parse (../hosts/sancta-choir/vigil-contracts + "/rpi5-${name}.toml");
+        rpi5Names = builtins.fromJSON rpi5.systemd.services.vigil.environment.VIGIL_PUBLIC_NAMES;
+        choirNames = builtins.fromJSON choir.systemd.services.vigil.environment.VIGIL_PUBLIC_NAMES;
+        endpoints = rpi5.services.gatus-tailscale.endpoints;
+        first = rpi5.systemd.services.advisory-check-first-run or { };
+        checkStamp = name:
+          let c = local name; m = mirror name; in
+          c.nume == name && c.verifica == "age" && c.prag == "30h" && c.picat_dupa == 2
+          # The stamp lives in the unit's own state directory.
+          && c.tinta == "/var/lib/${unit.StateDirectory}/${name}"
+          && c.nivel == "nota"
+          && builtins.elem name rpi5Names
+          && m.nume == "rpi5-${name}" && m.verifica == "http" && m.peer == true
+          && m.tinta == "http://${rpi5.services.vigil.listenAddress}:${toString rpi5.services.vigil.tickPort}/checks/${name}"
+          && m.astept == { status = 200; body = "\"stare\":\"verde\""; }
+          && m.picat_dupa == 2 && m.nivel == "incident"
+          && builtins.elem m.nume choirNames
+          && lib.hasSuffix "/checks/${name}" endpoints."rpi5-vigil-${name}".url
+          && lib.hasSuffix "/checks/rpi5-${name}" endpoints."choir-vigil-rpi5-${name}".url;
+      in
+      checkStamp "advisory-ok" && checkStamp "advisory-clean"
+      && rpi5.services.vigil.expectedContracts == 12
+      && lib.hasSuffix "--expect 14" rpi5.systemd.services.vigil.serviceConfig.ExecStart
+      # First deploy: one real run while advisory-ok is absent, never a seeded stamp.
+      && first.wantedBy or [ ] == [ "multi-user.target" ]
+      && (first.unitConfig.ConditionPathExists or null) == "!/var/lib/advisory-check/advisory-ok"
+      && (first.serviceConfig.Type or null) == "oneshot"
+      && builtins.match "/nix/store/[^ ]+/bin/systemctl start --no-block advisory-check[.]service"
+        (toString (first.serviceConfig.ExecStart or "")) != null;
     rpi5-soul-mirror-staleness =
       let
         rpi5 = self.nixosConfigurations.rpi5-full.config;
@@ -86,7 +124,7 @@ let
       && contract.verifica == "age" && contract.prag == "8d" && contract.picat_dupa == 2
       && contract.nivel == "incident"
       && builtins.elem contract.nume (builtins.fromJSON vigil.environment.VIGIL_PUBLIC_NAMES)
-      && lib.hasSuffix "--expect 12" vigil.serviceConfig.ExecStart
+      && lib.hasSuffix "--expect 14" vigil.serviceConfig.ExecStart
       && lib.hasSuffix "/checks/soul-mirror-staleness" endpoint.url;
     rpi5-soul-mirror-staleness-marker =
       let
@@ -125,7 +163,9 @@ let
           directory = ../hosts/sancta-choir/vigil-contracts;
         };
       in
-      builtins.length (builtins.attrNames endpoints) == 17
+      builtins.length (builtins.attrNames endpoints) == 19
+      && endpoints ? choir-vigil-rpi5-advisory-ok
+      && endpoints ? choir-vigil-rpi5-advisory-clean
       && endpoints ? choir-vigil-doctrine-guard
       && endpoints ? choir-vigil-soc-page
       # The SOC alarms reach the rpi5 dashboard as rows only (no `alerts`,
@@ -180,7 +220,7 @@ let
       # gate off: the deployed map is unchanged
       && !choirBase.config.sancta.studio.n8n.enable
       && !(off ? choir-vigil-n8n)
-      && builtins.length (choirNames off) == 17
+      && builtins.length (choirNames off) == 19
       # gate on: the real map gains exactly the n8n endpoint and nothing else
       && choirOn.config.sancta.studio.n8n.enable
       && added == [ "choir-vigil-n8n" ]

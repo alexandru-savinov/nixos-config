@@ -14,6 +14,7 @@ stdenvNoCC.mkDerivation {
   checkPhase = ''
     runHook preCheck
     export VIGIL_SOC_CONTRACTS_DIR=${../hosts/sancta-choir/vigil-contracts}
+    export VIGIL_RPI5_CONTRACTS_DIR=${../hosts/rpi5-full/vigil-contracts}
     node vigil.mjs autoproba
     runHook postCheck
   '';
