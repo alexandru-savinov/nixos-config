@@ -27,7 +27,7 @@ const HOUR = 3600000;
 const NAMES = ['advisory-ok', 'advisory-clean', 'advisory-unit'];
 
 // unit: { result, exitAge } for `systemctl show advisory-check.service`.
-async function scenario({ okAge, cleanAge, unit = { result: 'success', exitAge: HOUR } }, fn) {
+async function scenario({ okAge, cleanAge, unit = { result: 'success', exitAge: HOUR }, statusJson = null }, fn) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vigil-advisory-'));
   const choirRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'vigil-advisory-choir-'));
   const now = Date.now();
@@ -38,6 +38,8 @@ async function scenario({ okAge, cleanAge, unit = { result: 'success', exitAge: 
     const at = new Date(now - ageMs);
     fs.utimesSync(stamps[name], at, at);
   }
+  // advisory-check's own status.json beside the stamps (vigil never reads it).
+  if (statusJson) fs.writeFileSync(path.join(root, 'status.json'), JSON.stringify(statusJson));
   const exitedAt = unit.exitAge === null ? '' : new Date(now - unit.exitAge).toUTCString().replace('GMT', 'UTC');
   const systemctl = async argv => {
     assert.equal(argv[2], 'advisory-check.service');
@@ -76,7 +78,9 @@ async function scenario({ okAge, cleanAge, unit = { result: 'success', exitAge: 
     await run(choir, { env: { STATE_DIRECTORY: choirRoot, VIGIL_SAY: '1', INVOCATION_ID: 'choir-run', VIGIL_PUBLIC_NAMES: '[]' },
       gazda: 'choir', clock: () => now, ...quiet, output: line => choirLines.push(JSON.parse(line)) });
     const verdict = (list, nume) => list.find(l => l.nume === nume);
-    await fn({ rpi5: nume => verdict(lines, nume), published, choir: nume => verdict(choirLines, nume) });
+    // The raw /checks/<name> body as served `lateMs` after the rpi5 run.
+    const publishedAt = (name, lateMs) => response(root, 'GET', `/checks/${name}`, now + lateMs, env).split('\r\n\r\n')[1];
+    await fn({ rpi5: nume => verdict(lines, nume), published, publishedAt, choir: nume => verdict(choirLines, nume) });
   } finally {
     server.close();
     fs.rmSync(root, { recursive: true, force: true });
@@ -173,3 +177,85 @@ test('advisory stamps: advisory-ok just inside 26h is green, just past it is red
     assert.equal(s.rpi5('advisory-ok').verdict, 'picat');
   });
 });
+
+// ── choir's match is fail-closed and tied to this check's own stare field ──
+
+// Run one choir mirror against a canned HTTP answer (or none).
+async function mirrorAgainst(nume, answer) {
+  const choirRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'vigil-advisory-mirror-'));
+  const sockets = new Set();
+  const server = net.createServer(socket => {
+    sockets.add(socket);
+    socket.once('data', () => { if (answer !== 'hang') socket.end(answer); });
+  });
+  await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
+  const port = server.address().port;
+  if (answer === 'down') await new Promise(resolve => server.close(resolve));
+  const lines = [];
+  try {
+    const c = load(choirDir, `rpi5-${nume}.toml`);
+    await run([{ contract: { ...c, tinta: `http://127.0.0.1:${port}${new URL(c.tinta).pathname}` } }], {
+      env: { STATE_DIRECTORY: choirRoot, VIGIL_SAY: '1', INVOCATION_ID: 'choir-run', VIGIL_PUBLIC_NAMES: '[]' },
+      gazda: 'choir', clock: Date.now, probe: async () => 0, deliver: async () => 0, summary: () => {},
+      output: line => lines.push(JSON.parse(line)),
+    });
+    return lines.find(l => l.nume === `rpi5-${nume}`);
+  } finally {
+    for (const socket of sockets) socket.destroy();
+    if (answer !== 'down') server.close();
+    fs.rmSync(choirRoot, { recursive: true, force: true });
+  }
+}
+const httpAnswer = (status, body) =>
+  `HTTP/1.1 ${status}\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`;
+const checkBody = (nume, fields) => `${JSON.stringify({ nume, stare: 'verde', detail: 'ok', checked_at: new Date().toISOString(), fresh: true, ...fields })}\n`;
+
+test('advisory mirrors: only this check\'s own stare = verde reads green', async () => {
+  for (const nume of NAMES) {
+    assert.equal((await mirrorAgainst(nume, httpAnswer('200 OK', checkBody(nume, {})))).verdict, 'verde', nume);
+  }
+  const notGreen = {
+    'NECITIT (stale rpi5 run)': httpAnswer('200 OK', checkBody('advisory-ok', { stare: 'NECITIT', detail: 'No fresh complete-run evidence', fresh: false })),
+    'picat': httpAnswer('200 OK', checkBody('advisory-ok', { stare: 'picat', detail: 'picat: last success is too old' })),
+    '404 check-absent': httpAnswer('404 Not Found', 'check-absent\n'),
+    '503 tick-unreadable': httpAnswer('503 Service Unavailable', 'tick-unreadable\n'),
+    'empty body': httpAnswer('200 OK', ''),
+    'another check\'s verde': httpAnswer('200 OK', checkBody('ha-alive', {})),
+    'verde only in another field': httpAnswer('200 OK', `{"nume":"advisory-ok","stare":"picat","detail":"\\"stare\\":\\"verde\\"","x":{"stare":"verde"}}\n`),
+    'verde text not as this field': httpAnswer('200 OK', 'stare verde advisory-ok\n'),
+  };
+  for (const [label, answer] of Object.entries(notGreen)) {
+    assert.notEqual((await mirrorAgainst('advisory-ok', answer)).verdict, 'verde', label);
+  }
+});
+
+test('advisory mirrors: choir reads red when rpi5 is down or stuck', async () => {
+  // Down: nothing listens on the tick port.
+  assert.equal((await mirrorAgainst('advisory-ok', 'down')).verdict, 'picat');
+  // Stuck: the socket accepts but never answers (the check times out).
+  assert.equal((await mirrorAgainst('advisory-ok', 'hang')).verdict, 'picat');
+});
+
+test('advisory mirrors: choir reads red when rpi5\'s vigil stops running (stale tick)', async () =>
+  scenario({ okAge: 1 * HOUR, cleanAge: 1 * HOUR }, async s => {
+    // The same stamps, but the last complete rpi5 run is 16 minutes old.
+    const stale = JSON.parse(s.publishedAt('advisory-ok', 16 * 60000));
+    assert.equal(stale.stare, 'NECITIT');
+    assert.equal(stale.fresh, false);
+    assert.equal((await mirrorAgainst('advisory-ok', httpAnswer('200 OK', `${JSON.stringify(stale)}\n`))).verdict, 'picat');
+  }));
+
+test('advisory exposure: /checks/advisory-* carries state only, never finding ids, packages or versions', async () =>
+  scenario({ okAge: 1 * HOUR, cleanAge: null, statusJson: {
+    fetch_ok: true, ha_version: 'SECRET-VERSION-1.2.3',
+    findings: [{ source: 'home-assistant', id: 'SECRET-FINDING-ID', title: 'SECRET TITLE', url: 'https://alerts.home-assistant.io/alerts/SECRET-FINDING-ID/', fixed_in: 'SECRET-FIXED-9.9' }],
+    unranged: [{ id: 'SECRET-UNRANGED', integrations: ['SECRET-PACKAGE'] }],
+  } }, async s => {
+    const allowed = ['nume', 'stare', 'detail', 'checked_at', 'fresh', 'verdict', 'reason', 'consecutive', 'threshold',
+      'incident', 'delivery', 'pending', 'green_since', 'close_not_before'];
+    for (const nume of NAMES) {
+      const raw = s.publishedAt(nume, 0);
+      assert.doesNotMatch(raw, /SECRET/, nume);
+      for (const key of Object.keys(JSON.parse(raw))) assert.ok(allowed.includes(key), `${nume}: ${key}`);
+    }
+  }));

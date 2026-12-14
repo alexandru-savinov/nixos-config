@@ -126,6 +126,24 @@ let
       && (first.serviceConfig.Type or null) == "oneshot"
       && builtins.match "/nix/store/[^ ]+/bin/systemctl start --no-block advisory-check[.]service"
         (toString (first.serviceConfig.ExecStart or "")) != null;
+    # The advisory mirrors add no listener: rpi5's tick socket stays bound to its
+    # tailnet address with the tailnet-only ACL, 8747 is not opened in the
+    # firewall (only tailscale0 and lo are trusted), and the Tailscale Serve
+    # allowlist is unchanged.
+    rpi5-advisory-no-listener-change =
+      let
+        rpi5 = self.nixosConfigurations.rpi5-full.config;
+        sock = rpi5.systemd.sockets.vigil-tick.socketConfig;
+        fw = rpi5.networking.firewall;
+        serve = rpi5.systemd.services.rpi5-serve-allowlist.environment;
+      in
+      sock.ListenStream == "100.106.93.87:8747"
+      && sock.IPAddressAllow == [ "100.64.0.0/10" "fd7a:115c:a1e0::/48" ] && sock.IPAddressDeny == "any"
+      && !(builtins.elem 8747 fw.allowedTCPPorts)
+      && lib.all (r: r.from > 8747 || r.to < 8747) fw.allowedTCPPortRanges
+      && lib.all (i: !(builtins.elem 8747 (i.allowedTCPPorts or [ ]))) (builtins.attrValues fw.interfaces)
+      && fw.trustedInterfaces == [ "tailscale0" "lo" ]
+      && serve.ALLOWED_PORTS == "[3001,5678,8123]" && serve.ALLOWED_SERVICES == "[]";
     rpi5-soul-mirror-staleness =
       let
         rpi5 = self.nixosConfigurations.rpi5-full.config;
