@@ -414,6 +414,12 @@
           deploy-scripts-args = import ./tests/deploy-scripts-args.nix { inherit pkgs; };
           # Daily advisory check: version-range and component logic against fixture feeds.
           advisory-check = import ./tests/advisory-check.nix { inherit pkgs; };
+          # The committed HA integration data matches a fresh run of its generator
+          # on the Home Assistant source rpi5-full deploys.
+          advisory-check-ha-components = import ./tests/advisory-check-ha-components.nix {
+            inherit pkgs;
+            rpiSrc = self.nixosConfigurations.rpi5-full.config.services.home-assistant.package.src;
+          };
 
           # Read-only diag account dispatcher: fixed verbs, validated args, no eval.
           choir-diag = import ./tests/choir-diag.nix { inherit pkgs; };

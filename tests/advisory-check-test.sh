@@ -27,11 +27,11 @@ run_case() {
   printf '%s' "$rc"
 }
 
-# 1. Running version inside range (also checks numeric month 10 >= 2) -> exit 1 + finding.
+# 1. Running version inside range (also checks numeric month 10 >= 2) -> exit 10 (findings) + finding.
 d1="$(mktemp -d)"
 touch "${d1}/advisory-clean" # pre-existing clean stamp must be removed on finding
 rc="$(run_case "$d1" --ha-version "2025.10.0" --input-file "${FIXTURES}/alerts-valid.json")"
-assert_eq "1" "$rc" "in-range exit code"
+assert_eq "10" "$rc" "in-range exit code"
 assert_eq "true" "$(jq -r '.fetch_ok' "${d1}/status.json")" "in-range fetch_ok"
 assert_eq "test-host" "$(jq -r '.host' "${d1}/status.json")" "in-range host"
 assert_eq "2025.10.0" "$(jq -r '.ha_version' "${d1}/status.json")" "in-range ha_version"
@@ -43,10 +43,10 @@ assert_eq "https://alerts.home-assistant.io/alerts/example_core_advisory/" "$(jq
 [[ -f "${d1}/advisory-ok" ]] || fail "in-range should touch advisory-ok"
 [[ ! -e "${d1}/advisory-clean" ]] || fail "in-range should remove advisory-clean"
 
-# 2. Running version equal to min (inclusive) -> exit 1 + finding.
+# 2. Running version equal to min (inclusive) -> exit 10 (findings) + finding.
 d2="$(mktemp -d)"
 rc="$(run_case "$d2" --ha-version "2025.2.0" --input-file "${FIXTURES}/alerts-valid.json")"
-assert_eq "1" "$rc" "min-boundary exit code"
+assert_eq "10" "$rc" "min-boundary exit code"
 assert_eq "1" "$(jq '.findings | length' "${d2}/status.json")" "min-boundary finding count"
 
 # 3. Running version equal to resolved_in_version (exclusive) -> exit 0 + no finding.
@@ -61,7 +61,7 @@ assert_eq "0" "$(jq '.findings | length' "${d3}/status.json")" "resolved version
 # 4. Alert using max without resolved_in_version -> finding below max, clean at max.
 d4a="$(mktemp -d)"
 rc="$(run_case "$d4a" --ha-version "2024.5.0" --input-file "${FIXTURES}/alerts-valid.json")"
-assert_eq "1" "$rc" "max-only in-range exit code"
+assert_eq "10" "$rc" "max-only in-range exit code"
 assert_eq "example_max_only.markdown" "$(jq -r '.findings[0].id' "${d4a}/status.json")" "max-only id"
 assert_eq "2024.7.0" "$(jq -r '.findings[0].fixed_in' "${d4a}/status.json")" "max-only fixed_in"
 
@@ -99,7 +99,7 @@ assert_eq '{"source":"home-assistant","id":"integration_without_ha.markdown","ti
 d5c="$(mktemp -d)"
 cat "${FIXTURES}/alerts-valid.json" "${FIXTURES}/alerts-integration-only.json" | jq -s 'add' > "${d5c}/mixed.json"
 rc="$(run_case "$d5c" --ha-version "2025.10.0" --components "example_pkg" --input-file "${d5c}/mixed.json")"
-assert_eq "1" "$rc" "mixed exit code"
+assert_eq "10" "$rc" "mixed exit code"
 assert_eq "example_core_advisory.markdown" "$(jq -r '[.findings[].id] | join(",")' "${d5c}/status.json")" "mixed findings"
 assert_eq "3" "$(jq '.unranged | length' "${d5c}/status.json")" "mixed unranged count"
 
@@ -139,7 +139,7 @@ assert_eq "[]" "$(jq -c '.unranged' "${d9}/status.json")" "ha-disabled unranged"
 # 10. Integration alerts count only for declared components; core alerts always count.
 d10="$(mktemp -d)"
 rc="$(run_case "$d10" --ha-version "2025.11.3" --components "roborock,zha" --input-file "${FIXTURES}/alerts-integration-range.json")"
-assert_eq "1" "$rc" "core-only exit code"
+assert_eq "10" "$rc" "core-only exit code"
 assert_eq "core_dependency" "$(jq -r '[.findings[].id] | join(",")' "${d10}/status.json")" "core-only findings"
 d11="$(mktemp -d)"
 rc="$(run_case "$d11" --ha-version "2025.11.3" --components "example_cloud" --input-file "${FIXTURES}/alerts-integration-range.json")"
@@ -183,9 +183,9 @@ lb() {
   rc="$(run_case "$d" --ha-version "$1" --components "bmw_connected_drive" --input-file "${FIXTURES}/alerts-lower-bound-keys.json")"
   printf '%s %s' "$rc" "$(jq -r '[.findings[].id] | join(",")' "${d}/status.json")"
 }
-assert_eq "1 live_shape" "$(lb 2025.1.0)" "lower bound below affected_from_version"
-assert_eq "1 live_shape,affected_only_open,affected_only_ranged" "$(lb 2025.4.0)" "lower bound inside both ranges"
-assert_eq "1 live_shape,affected_only_open" "$(lb 2025.7.0)" "lower bound past the fix version"
+assert_eq "10 live_shape" "$(lb 2025.1.0)" "lower bound below affected_from_version"
+assert_eq "10 live_shape,affected_only_open,affected_only_ranged" "$(lb 2025.4.0)" "lower bound inside both ranges"
+assert_eq "10 live_shape,affected_only_open" "$(lb 2025.7.0)" "lower bound past the fix version"
 assert_eq "0 " "$(lb 2023.12.0)" "below every lower bound"
 
 # 14. Feed schema changes fail closed (exit 2, fetch_ok=false, no fresh stamps), never
@@ -256,9 +256,11 @@ assert_eq "2" "$rc" "truly empty feed exit code"
 d15b="$(mktemp -d)"
 mkdir "${d15b}/advisory-clean" # rm -f cannot remove a directory
 rc="$(run_case "$d15b" --ha-version "2025.10.0" --input-file "${FIXTURES}/alerts-valid.json" 2> /dev/null)"
-# An internal failure exits 2 (a failed run, retried by the unit), never 1, which
-# the unit treats as success ("findings").
+# An internal failure exits 2 (a failed run, retried by the unit), never 10, which
+# the unit treats as success ("findings"); the error path records fetch_ok=false.
 assert_eq "2" "$rc" "failed advisory-clean removal exit code"
+[[ -f "${d15b}/status.json" ]] || fail "internal error must still write status.json"
+assert_eq "false" "$(jq -r '.fetch_ok' "${d15b}/status.json")" "internal error fetch_ok"
 [[ ! -e "${d15b}/advisory-ok" ]] || fail "advisory-ok touched before advisory-clean was removed"
 
 # 15b. A failure inside write_status (state directory not writable) exits 2 too.
@@ -277,13 +279,13 @@ order() {
   printf '%s' "$rc"
 }
 assert_eq "0" "$(order 2026.2.0.dev20260101 2026.2.0a1 2026.2.0rc1)" "dev below a"
-assert_eq "1" "$(order 2026.2.0a1 2026.2.0a1 2026.2.0rc1)" "a at min"
-assert_eq "1" "$(order 2026.2.0b3 2026.2.0a1 2026.2.0rc1)" "b inside a..rc"
+assert_eq "10" "$(order 2026.2.0a1 2026.2.0a1 2026.2.0rc1)" "a at min"
+assert_eq "10" "$(order 2026.2.0b3 2026.2.0a1 2026.2.0rc1)" "b inside a..rc"
 assert_eq "0" "$(order 2026.2.0rc1 2026.2.0a1 2026.2.0rc1)" "rc at fix"
 assert_eq "0" "$(order 2026.2.0 2026.2.0a1 2026.2.0rc1)" "release above rc"
-assert_eq "1" "$(order 2026.3.0rc2 2026.3.0rc1 2026.3.0)" "rc below release"
-assert_eq "1" "$(order 2026.1.0b2 2026.1.0b2 2026.1.0b10)" "b2 at min"
-assert_eq "1" "$(order 2026.1.0b9 2026.1.0b2 2026.1.0b10)" "b9 below b10"
+assert_eq "10" "$(order 2026.3.0rc2 2026.3.0rc1 2026.3.0)" "rc below release"
+assert_eq "10" "$(order 2026.1.0b2 2026.1.0b2 2026.1.0b10)" "b2 at min"
+assert_eq "10" "$(order 2026.1.0b9 2026.1.0b2 2026.1.0b10)" "b9 below b10"
 assert_eq "0" "$(order 2026.1.0b10 2026.1.0b2 2026.1.0b10)" "b10 at fix"
 
 # 17. The fetch bounds its size and retries: a stub curl on PATH records its
@@ -309,5 +311,18 @@ args="$(tr '\n' ' ' < "${d17}/args")"
 for want in "--max-filesize 5M" "--retry 3" "--retry-connrefused" "--proto =https" "--fail"; do
   [[ " ${args}" == *" ${want} "* ]] || fail "curl arguments lack '${want}': ${args}"
 done
+
+# 18. A findings set far above the kernel's per-argument limit (128 KiB) is
+#     written to status.json (findings travel by file, not on a command line).
+d18="$(mktemp -d)"
+jq -n '[range(3000) | {
+  id: "big_\(.)", title: ("t" * 400), alert_url: "https://alerts.home-assistant.io/alerts/big_\(.)/",
+  integrations: [{package: "homeassistant"}],
+  homeassistant: {package: "homeassistant", min: "2024.1.0", resolved_in_version: "2099.1.0"}
+}]' > "${d18}/big.json"
+rc="$(run_case "$d18" --ha-version "2025.10.0" --input-file "${d18}/big.json" 2> "${d18}/stderr")"
+assert_eq "10" "$rc" "large findings exit code"
+assert_eq "3000" "$(jq '.findings | length' "${d18}/status.json")" "large findings count"
+assert_eq "true" "$(jq -r '.fetch_ok' "${d18}/status.json")" "large findings fetch_ok"
 
 printf 'PASS: all advisory-check tests passed\n'
