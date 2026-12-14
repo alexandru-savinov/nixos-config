@@ -41,8 +41,15 @@ def assigned(tree, name):
     raise SystemExit(f"{name} not found")
 
 
-def platforms(ha, const):
-    """Values of the enum that const.py binds to the name Platform."""
+def platforms(src, ha, const):
+    """Values of the enum that const.py binds to the name Platform.
+
+    The defining module is found from const.py's import of that name, honouring
+    its relative level (0: absolute from the source root; 1: the homeassistant
+    package; 2: its parent; ...). Every member must be a plain NAME = "value"
+    assignment: anything else (an annotated member, a computed value) fails
+    rather than being skipped, so a partial list cannot pass.
+    """
     target = None
     for node in const.body:
         if (
@@ -53,23 +60,46 @@ def platforms(ha, const):
             target = node.value.id
     if target is None:
         raise SystemExit("const.py: Platform = <Enum> not found")
-    module = None
+    imp = None
     for node in const.body:
         if isinstance(node, ast.ImportFrom) and any(a.name == target for a in node.names):
-            module = node.module
-    if module is None:
+            imp = node
+    if imp is None or imp.module is None:
         raise SystemExit(f"const.py: import of {target} not found")
-    path = os.path.join(ha, *module.split(".")) + ".py"
+    if imp.level == 0:
+        base = src
+    else:
+        base = ha
+        for _ in range(imp.level - 1):
+            base = os.path.dirname(base)
+    path = os.path.join(base, *imp.module.split(".")) + ".py"
     tree = parse(path)
     for node in tree.body:
         if isinstance(node, ast.ClassDef) and node.name == target:
-            values = [
-                ast.literal_eval(item.value)
-                for item in node.body
-                if isinstance(item, ast.Assign)
-            ]
-            if not values or not all(isinstance(v, str) for v in values):
-                raise SystemExit(f"{path}: {target} has no string members")
+            values = []
+            for i, item in enumerate(node.body):
+                if (
+                    i == 0
+                    and isinstance(item, ast.Expr)
+                    and isinstance(item.value, ast.Constant)
+                    and isinstance(item.value.value, str)
+                ):
+                    continue  # the docstring
+                if (
+                    isinstance(item, ast.Assign)
+                    and len(item.targets) == 1
+                    and isinstance(item.targets[0], ast.Name)
+                    and isinstance(item.value, ast.Constant)
+                    and isinstance(item.value.value, str)
+                ):
+                    values.append(item.value.value)
+                    continue
+                raise SystemExit(
+                    f"{path}:{item.lineno}: {target} member not of the form NAME = \"value\": "
+                    + ast.unparse(item)
+                )
+            if not values:
+                raise SystemExit(f"{path}: {target} has no members")
             return sorted(values)
     raise SystemExit(f"{path}: class {target} not found")
 
@@ -105,7 +135,7 @@ def main(src):
         {
             "haVersion": version,
             "bootstrap": sorted(bootstrap),
-            "platforms": platforms(ha, const),
+            "platforms": platforms(src, ha, const),
             "dependencies": deps,
         },
         sys.stdout,
