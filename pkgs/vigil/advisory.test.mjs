@@ -90,7 +90,7 @@ test('advisory contracts: the stamp paths and limits match the advisory-check un
     assert.equal(c.verifica, 'http');
     assert.equal(c.peer, true);
     assert.equal(c.tinta, `http://100.106.93.87:8747/checks/${nume}`);
-    assert.deepEqual(c.astept, { status: 200, body: '"stare":"verde"' });
+    assert.deepEqual({ ...c.astept }, { status: 200, body: '"stare":"verde"' });
   }
 });
 

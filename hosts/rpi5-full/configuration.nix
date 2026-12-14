@@ -268,7 +268,9 @@ in
   services.vigil = {
     enable = true;
     contractsDirs = [ ./vigil-contracts "/run/vigil-contracts" ];
-    expectedContracts = 10;
+    # advisory-ok and advisory-clean age the advisory-check stamps; they are
+    # public, so choir reads their verdicts at /checks/<name> on the tick port.
+    expectedContracts = 12;
     expectedRuntimeContracts = 2;
     telegramEnvFile = secret "backup-telegram-env";
     hassTokenFile = secret "ha-vigil-token";

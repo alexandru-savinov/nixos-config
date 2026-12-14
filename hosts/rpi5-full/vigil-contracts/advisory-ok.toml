@@ -1,0 +1,18 @@
+# advisory-ok is touched by every complete run (clean or with findings).
+# Limit: the timer is daily with RandomizedDelaySec=1h, so good runs can be up
+# to 25h apart; a failed fetch retries for at most ~20min more (3 starts per
+# 2h). 30h leaves ~4.5h for a late boot or catch-up, and still reports within
+# about a day and a quarter of the last good run.
+[contract]
+nume = "advisory-ok"
+ce = "Advisory check: the daily Home Assistant advisory check has a successful run"
+dimension = "timeliness"
+driver = "operational"
+verifica = "age"
+tinta = "/var/lib/advisory-check/advisory-ok"
+picat_dupa = 2
+prag = "30h"
+
+# Choir's rpi5-advisory-ok mirror carries the incident; here a one-time note.
+[spune]
+nivel = "nota"

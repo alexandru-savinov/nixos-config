@@ -7,6 +7,8 @@ let
   files = builtins.filter (name: lib.hasSuffix ".toml" name) (builtins.attrNames (builtins.readDir directory));
   contracts = map (name: schema.parse (directory + "/${name}")) files;
   labels = {
+    advisory-clean = "HA advisories: none applies";
+    advisory-ok = "HA advisory check ran";
     build-volume = "Build volume mounted";
     channel = "Telegram channel";
     choir-host = "Choir reachable";
@@ -17,6 +19,8 @@ let
     ha-alive = "Home Assistant local HTTP";
     ha-served = "Home Assistant tailnet HTTP";
     membrana = "Membrane listener";
+    rpi5-advisory-clean = "rpi5 HA advisories: none applies";
+    rpi5-advisory-ok = "rpi5 HA advisory check ran";
     rpi5-host = "rpi5 reachable";
     rpi5-tick = "rpi5 monitoring freshness";
     soul-mirror = "Soul backup freshness";
