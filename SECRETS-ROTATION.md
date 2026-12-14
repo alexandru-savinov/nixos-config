@@ -128,6 +128,8 @@ rm /tmp/new-secret.txt
 ```
 
 ### 3. Deploy New Secret
+> **sancta-choir on 25.11:** do not run the `nixos-rebuild switch --flake .#sancta-choir` steps in this file until the host runs 26.11. The 25.11 → 26.11 step is a planned boot transition only (`docs/sancta-choir-2611-boot-transition.md`); a live switch across it is never used.
+
 ```bash
 cd /root/nixos-config
 

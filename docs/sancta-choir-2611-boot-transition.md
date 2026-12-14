@@ -104,4 +104,6 @@ nix-env -p /nix/var/nix/profiles/system --switch-generation "$NEWGEN"
 
 ## Residual
 
+Other documents still show a direct `nixos-rebuild switch` for sancta-choir (README.md, SECRETS-ROTATION.md, docs/plans/2026-09-20-vigil-handoff.md). Each carries a note pointing here; none of them is run on the 25.11 host before the boot transition is accepted.
+
 The scripts' switch guard runs after bash has processed the caller's startup environment (`BASH_ENV`, imported functions). A caller who controls that environment can bypass the guard. It protects against mistakes, not against the operator; this runbook is the control.

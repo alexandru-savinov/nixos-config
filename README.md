@@ -37,6 +37,9 @@ See [hosts/rpi5/README.md](./hosts/rpi5/README.md) for detailed RPi5 setup instr
 ### Alternative Installation Methods
 
 **Option 1: Direct nixos-rebuild (no wrapper)**
+
+> **sancta-choir on 25.11:** do not run this until the host runs 26.11. The 25.11 → 26.11 step is a planned boot transition only (`docs/sancta-choir-2611-boot-transition.md`); a live switch across it is never used.
+
 ```bash
 sudo nixos-rebuild switch --flake github:alexandru-savinov/nixos-config#sancta-choir
 ```
