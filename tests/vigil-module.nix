@@ -87,7 +87,7 @@ let
         rpi5Names = builtins.fromJSON rpi5.systemd.services.vigil.environment.VIGIL_PUBLIC_NAMES;
         choirNames = builtins.fromJSON choir.systemd.services.vigil.environment.VIGIL_PUBLIC_NAMES;
         endpoints = rpi5.services.gatus-tailscale.endpoints;
-        first = rpi5.systemd.services.advisory-check-first-run or { };
+        first = rpi5.systemd.services.advisory-check-boot-run or { };
         checkStamp = name:
           let c = local name; m = mirror name; in
           c.nume == name && c.verifica == "age" && c.prag == "26h" && c.picat_dupa == 2
@@ -115,9 +115,11 @@ let
       )
       && rpi5.services.vigil.expectedContracts == 13
       && lib.hasSuffix "--expect 15" rpi5.systemd.services.vigil.serviceConfig.ExecStart
-      # First deploy: one real run while advisory-ok is absent, never a seeded stamp.
+      # Every boot: one real run, so advisory-unit has a result in this boot
+      # (systemd keeps a unit's last result in memory only); never a seeded stamp.
       && first.wantedBy or [ ] == [ "multi-user.target" ]
-      && (first.unitConfig.ConditionPathExists or null) == "!/var/lib/advisory-check/advisory-ok"
+      && !(first.unitConfig or { } ? ConditionPathExists)
+      && !(rpi5.systemd.services ? advisory-check-first-run)
       && (first.serviceConfig.Type or null) == "oneshot"
       && builtins.match "/nix/store/[^ ]+/bin/systemctl start --no-block advisory-check[.]service"
         (toString (first.serviceConfig.ExecStart or "")) != null;

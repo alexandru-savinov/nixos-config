@@ -38,7 +38,7 @@ async function scenario({ okAge, cleanAge, unit = { result: 'success', exitAge: 
     const at = new Date(now - ageMs);
     fs.utimesSync(stamps[name], at, at);
   }
-  const exitedAt = new Date(now - unit.exitAge).toUTCString().replace('GMT', 'UTC');
+  const exitedAt = unit.exitAge === null ? '' : new Date(now - unit.exitAge).toUTCString().replace('GMT', 'UTC');
   const systemctl = async argv => {
     assert.equal(argv[2], 'advisory-check.service');
     return { verdict: 'verde', output: `LoadState=loaded\nActiveState=inactive\nResult=${unit.result}\nExecMainExitTimestamp=${exitedAt}\n` };
@@ -145,6 +145,17 @@ test('advisory reader rule: a failed advisory-check unit reads red even with fre
     assert.equal(s.rpi5('advisory-clean').verdict, 'verde');
     assert.notEqual(s.rpi5('advisory-unit').verdict, 'verde');
     assert.notEqual(s.published('advisory-unit').stare, 'verde');
+    assert.equal(s.choir('rpi5-advisory-unit').verdict, 'picat');
+  }));
+
+test('advisory reader rule: a unit with no result in this boot reads not-green even with fresh stamps', async () =>
+  // systemd keeps ExecMainExitTimestamp in memory only: after a reboot the unit
+  // has none until it runs again. This reads not-green (and pages from choir),
+  // which is why advisory-check-boot-run starts one real run on every boot.
+  scenario({ okAge: 1 * HOUR, cleanAge: 1 * HOUR, unit: { result: 'success', exitAge: null } }, async s => {
+    assert.equal(s.rpi5('advisory-ok').verdict, 'verde');
+    assert.equal(s.rpi5('advisory-unit').verdict, 'NECITIT');
+    assert.equal(s.rpi5('advisory-unit').motiv, 'age-unreadable');
     assert.equal(s.choir('rpi5-advisory-unit').verdict, 'picat');
   }));
 
