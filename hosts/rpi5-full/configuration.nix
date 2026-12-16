@@ -578,8 +578,11 @@ in
   # crashed setup and never retries. One failed lookup at boot (2026-10-27) kept
   # the vacuum unavailable for 15 days. Raised as RoborockException instead, it
   # becomes ConfigEntryNotReady and Home Assistant retries on its own.
+  #
+  # The second override layer provides orjson through meteorjson, as HA
+  # 2026.12.2 does; see ./meteorjson.nix.
   services.home-assistant.package = pkgs.home-assistant.override {
-    packageOverrides = _self: super: {
+    packageOverrides = lib.composeExtensions (import ./meteorjson.nix { inherit pkgs; }) (_self: super: {
       python-roborock = super.python-roborock.overridePythonAttrs (old: {
         patches = (old.patches or [ ]) ++ [ ./python-roborock-network-errors.patch ];
         postPatch = (old.postPatch or "") + ''
@@ -599,7 +602,7 @@ in
         # roborock entities work end-to-end). The other 238 tests still run.
         disabledTests = (old.disabledTests or [ ]) ++ [ "test_set_value" ];
       });
-    };
+    });
   };
 
   # Explicit external/internal URLs so HA doesn't auto-detect behind the
