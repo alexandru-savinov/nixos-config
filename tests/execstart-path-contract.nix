@@ -266,6 +266,45 @@ let
 
   inScopeOf = text: lib.any (l: tokensInteresting l) (execLinesOf text);
 
+  # Every Exec* line of a unit as { verb, raw }.
+  execEntriesOf =
+    text:
+    let
+      lines = lib.splitString "\n" text;
+    in
+    lib.concatMap
+      (v: map (l: { verb = v; raw = lib.removePrefix (v + "=") l; }) (lib.filter (l: lib.hasPrefix (v + "=") l) lines))
+      verbs;
+
+  # vendorOperands entry for (host, scope, unit), or null.
+  vendorOperandsFor = host: scope: n: (((data.vendorOperands or { }).${host} or { }).${scope} or { }).${n} or null;
+
+  # vendorOperands: every in-scope Exec* line uses the listed directive, runs
+  # the listed package's program from /nix/store, and has off-store tokens
+  # only at the listed positions, with exactly the listed values.
+  operandsOnly =
+    entry: text:
+    let
+      storeName = prog: lib.elemAt (lib.splitString "/" prog) 3;
+      lineOk =
+        e:
+        let
+          t = tokenize e.raw;
+          ts = t.tokens;
+          prog = lib.head ts;
+          offStore = lib.filter
+            (i: let tok = lib.elemAt ts i; in lib.hasPrefix "/" tok && !(lib.hasPrefix "/nix/store/" tok))
+            (lib.range 1 (lib.length ts - 1));
+        in
+        !t.unterminatedQuote && ts != [ ]
+        && e.verb == entry.directive
+        && lib.hasPrefix "/nix/store/" prog
+        && builtins.match "[a-z0-9]{32}-${lib.escapeRegex entry.pname}-[0-9].*" (storeName prog) != null
+        && map toString offStore == lib.attrNames entry.operands
+        && lib.all (i: entry.operands.${toString i} == lib.elemAt ts i) offStore;
+    in
+    lib.all lineOk (lib.filter (e: tokensInteresting e.raw) (execEntriesOf text));
+
   # The rendered PATH=, exactly as systemd will read it — quoted or bare, both
   # forms appear in practice (NixOS quotes an Environment= value only when it
   # thinks it needs to). `null` means no PATH= line was found at all (the
@@ -371,6 +410,13 @@ let
         inherit host scope;
         status = "excluded-vendor";
         detail = "vendor unit — see execstart-path-contracts.nix vendorExceptions for the per-unit reason.";
+      }
+    else if vendorOperandsFor host scope n != null && operandsOnly (vendorOperandsFor host scope n) text then
+      {
+        unit = n;
+        inherit host scope;
+        status = "excluded-vendor";
+        detail = "vendor unit with only its listed file operands off-store — see execstart-path-contracts.nix vendorOperands.";
       }
     else
       let
@@ -612,6 +658,38 @@ let
     ExecStart=systemd-tmpfiles --create --remove --exclude-prefix=/dev
   '';
 
+  fixtureOperandOk = classifyOne "sancta-choir" "system" "logrotate" ''
+    [Service]
+    ExecStart=/nix/store/0000000000000000000000000000000a-logrotate-3.22.0/bin/logrotate /etc/logrotate.conf
+  '';
+  fixtureOperandExtraPath = classifyOne "sancta-choir" "system" "logrotate" ''
+    [Service]
+    ExecStart=/nix/store/0000000000000000000000000000000a-logrotate-3.22.0/bin/logrotate /etc/logrotate.conf /var/lib/other.conf
+  '';
+  fixtureOperandOffStoreProgram = classifyOne "sancta-choir" "system" "logrotate" ''
+    [Service]
+    ExecStart=/nix/store/0000000000000000000000000000000a-logrotate-3.22.0/bin/logrotate /etc/logrotate.conf
+    ExecStartPost=/usr/local/bin/hook
+  '';
+  # A different store executable consuming the listed operand (an
+  # interpreter running it as code) is not the listed package.
+  fixtureOperandSwappedExecutable = classifyOne "sancta-choir" "system" "logrotate" ''
+    [Service]
+    ExecStart=/nix/store/0000000000000000000000000000000b-bash-5.3p3/bin/bash /etc/logrotate.conf
+  '';
+  fixtureOperandWrongPosition = classifyOne "sancta-choir" "system" "logrotate" ''
+    [Service]
+    ExecStart=/nix/store/0000000000000000000000000000000a-logrotate-3.22.0/bin/logrotate --debug /etc/logrotate.conf
+  '';
+  fixtureOperandWrongDirective = classifyOne "sancta-choir" "system" "logrotate" ''
+    [Service]
+    ExecStartPre=/nix/store/0000000000000000000000000000000a-logrotate-3.22.0/bin/logrotate /etc/logrotate.conf
+  '';
+  fixtureOperandWrongHost = classifyOne "rpi5-full" "system" "logrotate" ''
+    [Service]
+    ExecStart=/nix/store/0000000000000000000000000000000a-logrotate-3.22.0/bin/logrotate /etc/logrotate.conf
+  '';
+
   fixtureStaleResults = classifyStaleFor "sancta-choir" "system" [ ];
   fixtureStale = lib.findFirst (r: r.unit == "sancta-statusline-refresh") null fixtureStaleResults;
 
@@ -675,6 +753,13 @@ let
   classificationSelfTests = [
     { name = "classifier fires UNDECLARED on a fresh non-store unit"; ok = fixtureUndeclared != null && fixtureUndeclared.status == "UNDECLARED"; }
     { name = "classifier excludes the named vendor unit"; ok = fixtureVendor != null && fixtureVendor.status == "excluded-vendor"; }
+    { name = "vendorOperands: a unit with only its listed operand off-store is excluded"; ok = fixtureOperandOk != null && fixtureOperandOk.status == "excluded-vendor"; }
+    { name = "vendorOperands: an extra off-store path puts the unit back in scope"; ok = fixtureOperandExtraPath != null && fixtureOperandExtraPath.status == "UNDECLARED"; }
+    { name = "vendorOperands: an off-store program puts the unit back in scope"; ok = fixtureOperandOffStoreProgram != null && fixtureOperandOffStoreProgram.status == "UNDECLARED"; }
+    { name = "vendorOperands: a swapped store executable puts the unit back in scope"; ok = fixtureOperandSwappedExecutable != null && fixtureOperandSwappedExecutable.status == "UNDECLARED"; }
+    { name = "vendorOperands: the operand in the wrong position puts the unit back in scope"; ok = fixtureOperandWrongPosition != null && fixtureOperandWrongPosition.status == "UNDECLARED"; }
+    { name = "vendorOperands: the wrong directive puts the unit back in scope"; ok = fixtureOperandWrongDirective != null && fixtureOperandWrongDirective.status == "UNDECLARED"; }
+    { name = "vendorOperands: an entry for one host does not cover another"; ok = fixtureOperandWrongHost != null && fixtureOperandWrongHost.status == "UNDECLARED"; }
     { name = "classifier fires STALE-MANIFEST when a declared unit vanishes"; ok = fixtureStale != null && fixtureStale.status == "STALE-MANIFEST"; }
     { name = "classifier does not flag a plain /nix/store unit (that's unit-script-refs.nix's job)"; ok = fixtureStorePathResult == null; }
     { name = "STORE-WRAPPER ESCAPE closed: store-path program + off-store argument is still in scope"; ok = fixtureWrapperResult != null && fixtureWrapperResult.status == "ok"; }
