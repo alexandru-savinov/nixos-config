@@ -78,6 +78,7 @@
     ../../modules/services/claude-shared.nix
     ../../modules/services/tailscale.nix
     ../../modules/services/sancta-session-scope.nix
+    ../../modules/services/sancta-star-slice.nix # capped user slice for star jobs
     ../../modules/services/open-webui.nix
     # ── Sancta home + live membrane worker ────────────────────────────────
     ./soul-volume.nix # encrypted ~/.claude (LUKS-on-loopback, non-destructive)
