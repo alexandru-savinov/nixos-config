@@ -368,8 +368,10 @@
         #   rm     — temp-file cleanup, stale advisory-clean removal
         #   touch  — advisory-ok / advisory-clean stamps
         #   curl   — feed fetch
+        #   cat    — copy of the optional ack file (hashed and parsed once)
+        #   sha256sum — digest of that copy
         interpreter = null;
-        commands = [ "uname" "date" "mktemp" "jq" "chmod" "mv" "rm" "touch" "curl" ];
+        commands = [ "uname" "date" "mktemp" "jq" "chmod" "mv" "rm" "touch" "curl" "cat" "sha256sum" ];
       };
       user = { };
     };
