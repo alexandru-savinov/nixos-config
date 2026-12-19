@@ -540,7 +540,13 @@ pkgs.testers.nixosTest {
               assert login_eventually("/etc/n8n-admin-password"), "no login after the stubbed first start"
           finally:
               machine.execute(f"{ipt} {redirect.replace('OUTPUT', '-D OUTPUT')}")
-              machine.execute(f"systemctl stop {stub}-restore.timer {stub}.service; systemctl reset-failed {stub}.service {stub}-restore.service")
+              # One unit per call: the restore timer is gone once it has fired, and a
+              # stop that names a unit that is not loaded enqueues nothing, so the
+              # stub would keep the port.
+              for unit in (f"{stub}.service", f"{stub}-restore.timer"):
+                  machine.execute(f"systemctl stop {unit}")
+              for unit in (f"{stub}.service", f"{stub}-restore.service"):
+                  machine.execute(f"systemctl reset-failed {unit}")
               machine.wait_for_closed_port(5699, timeout=30)
       # Routes 404 for 70 s after the first owner-setup request (the old 60 s retry gave up).
       check("slow first start keeps n8n", lambda: stubbed_first_start("404", 70))
