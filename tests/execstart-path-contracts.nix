@@ -468,8 +468,8 @@
         "serial-getty@" = getty [ "%I" "--keep-baud" "$TERM" ];
         "container-getty@" = getty [ "--noclear" "--keep-baud" "pts/%I" speeds "$TERM" ];
         "console-getty" = getty [ "--noclear" "--keep-baud" "console" speeds "$TERM" ];
-        "logrotate" = { directive = "ExecStart"; argv = [ { pname = "logrotate"; path = "bin/logrotate"; } "/etc/logrotate.conf" ]; };
-        "logrotate-checkconf" = { directive = "ExecStart"; argv = [ { pname = "logrotate"; path = "sbin/logrotate"; } "--debug" "/etc/logrotate.conf" ]; };
+        "logrotate" = { directive = "ExecStart"; argv = [{ pname = "logrotate"; path = "bin/logrotate"; } "/etc/logrotate.conf"]; };
+        "logrotate-checkconf" = { directive = "ExecStart"; argv = [{ pname = "logrotate"; path = "sbin/logrotate"; } "--debug" "/etc/logrotate.conf"]; };
       };
     };
 
