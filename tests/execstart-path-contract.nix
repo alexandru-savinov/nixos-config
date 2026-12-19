@@ -685,6 +685,21 @@ let
     [Service]
     ExecStartPre=/nix/store/0000000000000000000000000000000a-logrotate-3.22.0/bin/logrotate /etc/logrotate.conf
   '';
+  # The listed package, but another program in it.
+  fixtureOperandOtherProgram = classifyOne "sancta-choir" "system" "logrotate" ''
+    [Service]
+    ExecStart=/nix/store/0000000000000000000000000000000a-logrotate-3.22.0/bin/other-tool /etc/logrotate.conf
+  '';
+  # Extra arguments with no leading slash: a relative path, and a path
+  # passed as an option value.
+  fixtureOperandExtraRelative = classifyOne "sancta-choir" "system" "logrotate" ''
+    [Service]
+    ExecStart=/nix/store/0000000000000000000000000000000a-logrotate-3.22.0/bin/logrotate /etc/logrotate.conf --state relative/state
+  '';
+  fixtureOperandOptionValue = classifyOne "sancta-choir" "system" "logrotate" ''
+    [Service]
+    ExecStart=/nix/store/0000000000000000000000000000000a-logrotate-3.22.0/bin/logrotate /etc/logrotate.conf --state=/var/tmp/state
+  '';
   fixtureOperandWrongHost = classifyOne "rpi5-full" "system" "logrotate" ''
     [Service]
     ExecStart=/nix/store/0000000000000000000000000000000a-logrotate-3.22.0/bin/logrotate /etc/logrotate.conf
@@ -759,6 +774,9 @@ let
     { name = "vendorOperands: a swapped store executable puts the unit back in scope"; ok = fixtureOperandSwappedExecutable != null && fixtureOperandSwappedExecutable.status == "UNDECLARED"; }
     { name = "vendorOperands: the operand in the wrong position puts the unit back in scope"; ok = fixtureOperandWrongPosition != null && fixtureOperandWrongPosition.status == "UNDECLARED"; }
     { name = "vendorOperands: the wrong directive puts the unit back in scope"; ok = fixtureOperandWrongDirective != null && fixtureOperandWrongDirective.status == "UNDECLARED"; }
+    { name = "vendorOperands: another program of the listed package puts the unit back in scope"; ok = fixtureOperandOtherProgram != null && fixtureOperandOtherProgram.status == "UNDECLARED"; }
+    { name = "vendorOperands: an extra relative argument puts the unit back in scope"; ok = fixtureOperandExtraRelative != null && fixtureOperandExtraRelative.status == "UNDECLARED"; }
+    { name = "vendorOperands: an extra option-value path puts the unit back in scope"; ok = fixtureOperandOptionValue != null && fixtureOperandOptionValue.status == "UNDECLARED"; }
     { name = "vendorOperands: an entry for one host does not cover another"; ok = fixtureOperandWrongHost != null && fixtureOperandWrongHost.status == "UNDECLARED"; }
     { name = "classifier fires STALE-MANIFEST when a declared unit vanishes"; ok = fixtureStale != null && fixtureStale.status == "STALE-MANIFEST"; }
     { name = "classifier does not flag a plain /nix/store unit (that's unit-script-refs.nix's job)"; ok = fixtureStorePathResult == null; }
