@@ -518,6 +518,9 @@ pkgs.testers.nixosTest {
           machine.succeed(f"rm -f {DB} {DB}-wal {DB}-shm {DB}-journal")
           machine.succeed(f"systemd-run --unit={stub} /run/current-system/sw/bin/python3 /etc/n8n-route-stub.py {mode}")
           machine.wait_for_open_port(5699)
+          # The port must belong to this stub: a stub left over from an earlier run would
+          # answer with the wrong mode while this one dies on EADDRINUSE.
+          machine.succeed(f"systemctl is-active --quiet {stub}.service")
           machine.succeed(f"{ipt} {redirect.replace('OUTPUT', '-I OUTPUT')}")
           try:
               machine.succeed("systemctl reset-failed n8n-setup.service n8n.service n8n-admin.service")
@@ -538,6 +541,7 @@ pkgs.testers.nixosTest {
           finally:
               machine.execute(f"{ipt} {redirect.replace('OUTPUT', '-D OUTPUT')}")
               machine.execute(f"systemctl stop {stub}-restore.timer {stub}.service; systemctl reset-failed {stub}.service {stub}-restore.service")
+              machine.wait_for_closed_port(5699, timeout=30)
       # Routes 404 for 70 s after the first owner-setup request (the old 60 s retry gave up).
       check("slow first start keeps n8n", lambda: stubbed_first_start("404", 70))
       # Owner setup answers 200 with no user for 10 s (n8n mid-migration): not done, retried.
