@@ -445,21 +445,33 @@
   ];
 
   # Narrower than vendorExceptions, keyed by host and scope: a unit is
-  # excluded only while every in-scope Exec* line uses the listed directive,
-  # runs the listed package's program from /nix/store (matched by store
-  # name), and has off-store tokens only at the listed token positions with
-  # exactly the listed values. Anything else (another executable, another
-  # position, directive or path) puts the unit back in scope as UNDECLARED.
-  vendorOperands = {
-    sancta-choir.system = {
-      "getty@" = { directive = "ExecStart"; pname = "util-linux"; operands = { "4" = "/etc/issue:/etc/issue.d:/run/issue:/run/issue.d"; }; };
-      "serial-getty@" = { directive = "ExecStart"; pname = "util-linux"; operands = { "4" = "/etc/issue:/etc/issue.d:/run/issue:/run/issue.d"; }; };
-      "container-getty@" = { directive = "ExecStart"; pname = "util-linux"; operands = { "4" = "/etc/issue:/etc/issue.d:/run/issue:/run/issue.d"; }; };
-      "console-getty" = { directive = "ExecStart"; pname = "util-linux"; operands = { "4" = "/etc/issue:/etc/issue.d:/run/issue:/run/issue.d"; }; };
-      "logrotate" = { directive = "ExecStart"; pname = "logrotate"; operands = { "1" = "/etc/logrotate.conf"; }; };
-      "logrotate-checkconf" = { directive = "ExecStart"; pname = "logrotate"; operands = { "2" = "/etc/logrotate.conf"; }; };
+  # excluded only while every in-scope Exec* line uses the listed directive
+  # and its tokens equal `argv` exactly, one for one. A string must match
+  # literally; { pname, path } must be that program inside that package's
+  # /nix/store path (matched by store name). Anything else (another program,
+  # an extra or missing argument, a changed flag, directive or path) puts
+  # the unit back in scope as UNDECLARED.
+  vendorOperands =
+    let
+      agetty = { pname = "util-linux"; path = "bin/agetty"; };
+      login = { pname = "shadow"; path = "bin/login"; };
+      issue = "/etc/issue:/etc/issue.d:/run/issue:/run/issue.d";
+      getty = tail: {
+        directive = "ExecStart";
+        argv = [ agetty "--login-program" login "--issue-file" issue ] ++ tail;
+      };
+      speeds = "115200,38400,9600";
+    in
+    {
+      sancta-choir.system = {
+        "getty@" = getty [ "--noclear" "--keep-baud" "%I" speeds "$TERM" ];
+        "serial-getty@" = getty [ "%I" "--keep-baud" "$TERM" ];
+        "container-getty@" = getty [ "--noclear" "--keep-baud" "pts/%I" speeds "$TERM" ];
+        "console-getty" = getty [ "--noclear" "--keep-baud" "console" speeds "$TERM" ];
+        "logrotate" = { directive = "ExecStart"; argv = [ { pname = "logrotate"; path = "bin/logrotate"; } "/etc/logrotate.conf" ]; };
+        "logrotate-checkconf" = { directive = "ExecStart"; argv = [ { pname = "logrotate"; path = "sbin/logrotate"; } "--debug" "/etc/logrotate.conf" ]; };
+      };
     };
-  };
 
   # Maintainer-curated map: nixpkgs package `pname` (verified empirically —
   # `nix eval .#nixosConfigurations.sancta-choir.pkgs --apply '...v.pname...'`

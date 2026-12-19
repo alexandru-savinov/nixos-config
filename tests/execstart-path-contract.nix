@@ -279,29 +279,26 @@ let
   # vendorOperands entry for (host, scope, unit), or null.
   vendorOperandsFor = host: scope: n: (((data.vendorOperands or { }).${host} or { }).${scope} or { }).${n} or null;
 
-  # vendorOperands: every in-scope Exec* line uses the listed directive, runs
-  # the listed package's program from /nix/store, and has off-store tokens
-  # only at the listed positions, with exactly the listed values.
+  # vendorOperands: every in-scope Exec* line uses the listed directive and
+  # its tokens equal the listed argv one for one (a string literally; a
+  # { pname, path } spec as that program inside that package's store path).
   operandsOnly =
     entry: text:
     let
-      storeName = prog: lib.elemAt (lib.splitString "/" prog) 3;
+      tokOk =
+        spec: tok:
+        if builtins.isString spec then spec == tok
+        else builtins.match "/nix/store/[a-z0-9]{32}-${lib.escapeRegex spec.pname}-[0-9][^/]*/${lib.escapeRegex spec.path}" tok != null;
       lineOk =
         e:
         let
           t = tokenize e.raw;
           ts = t.tokens;
-          prog = lib.head ts;
-          offStore = lib.filter
-            (i: let tok = lib.elemAt ts i; in lib.hasPrefix "/" tok && !(lib.hasPrefix "/nix/store/" tok))
-            (lib.range 1 (lib.length ts - 1));
         in
-        !t.unterminatedQuote && ts != [ ]
+        !t.unterminatedQuote
         && e.verb == entry.directive
-        && lib.hasPrefix "/nix/store/" prog
-        && builtins.match "[a-z0-9]{32}-${lib.escapeRegex entry.pname}-[0-9].*" (storeName prog) != null
-        && map toString offStore == lib.attrNames entry.operands
-        && lib.all (i: entry.operands.${toString i} == lib.elemAt ts i) offStore;
+        && lib.length ts == lib.length entry.argv
+        && lib.all (i: tokOk (lib.elemAt entry.argv i) (lib.elemAt ts i)) (lib.range 0 (lib.length ts - 1));
     in
     lib.all lineOk (lib.filter (e: tokensInteresting e.raw) (execEntriesOf text));
 
