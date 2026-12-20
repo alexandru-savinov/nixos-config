@@ -138,7 +138,7 @@ nix-env -p /nix/var/nix/profiles/system --switch-generation "$NEWGEN"
 
 After promotion, `/etc/resolv.conf` with both Tailscale lines is the baseline for later checks.
 
-The reboot ends Sancta's zmx backend; recover it as `docs/agterm-zmx-recovery.md` ("Host reboot or missing zmx daemon") says.
+The reboot ends Sancta's zmx backend. Reopen the Sancta row from the Mac with the `sancta` launcher, which resumes the recorded conversation in a new `sancta-open-*` backend (`docs/agterm-zmx-recovery.md`, "Host reboot or missing zmx daemon"). Recovery is complete when `sessions list` shows that backend running, it holds the only `claude` process, its `--resume` id matches the old record, and Sancta completes a new turn.
 
 **Abort** on a route difference, a DNS difference that removes, reorders or replaces a resolver or that `resolvconf -l` does not attribute to Tailscale, or a new failed unit: reboot into 25.11 from the console, with no live repair. If CrowdSec state is unusable after returning to 25.11, use the restore commands above.
 
