@@ -171,20 +171,40 @@ echo passed" </dev/null 2>&1)
         fi
     done
 done
-# On this host /run/current-system is absent (a fresh host), so the scripts
-# themselves pass the guard for sancta-choir.
+# The real scripts for sancta-choir, on whatever host runs this suite. The
+# guard refuses exactly when /run/current-system exists without
+# switch-inhibitors; otherwise each script goes on to its next step, which
+# must be observed (in the build sandbox /run/current-system is absent).
+if [ -e /run/current-system ] && [ ! -e /run/current-system/switch-inhibitors ]; then
+    choir_refused=1
+else
+    choir_refused=0
+fi
+choir_real() { # NAME, then the check for a script that passed the guard
+    local name=$1
+    shift
+    if [ "$choir_refused" -eq 1 ]; then
+        if [ "$RC" -eq 1 ] && printf '%s\n' "$OUT" | grep -qxF -- "$guard_msg" && ! called; then
+            ok "$name: refused by the guard on this host"
+        else
+            bad "$name: refused by the guard on this host (rc=$RC)"
+        fi
+    elif "$@"; then
+        ok "$name: passed the guard and reached the next step"
+    else
+        bad "$name: passed the guard and reached the next step (rc=$RC)"
+    fi
+}
 run deploy.sh sancta-choir .
-if [ -e /run/current-system ] || logged nixos-rebuild build --flake '.#sancta-choir' --max-jobs 1 --cores 1; then
-    ok "deploy.sh passes the guard for sancta-choir on a fresh host"
-else
-    bad "deploy.sh passes the guard for sancta-choir on a fresh host (rc=$RC)"
-fi
-run install.sh test-host feature/x-1.2
-if logged sudo nixos-rebuild build --flake 'github:alexandru-savinov/nixos-config/feature/x-1.2#test-host' --max-jobs 1 --cores 1; then
-    ok "install.sh builds the GitHub ref for a plain branch"
-else
-    bad "install.sh builds the GitHub ref for a plain branch (rc=$RC)"
-fi
+choir_real "deploy.sh sancta-choir" logged nixos-rebuild build --flake '.#sancta-choir' --max-jobs 1 --cores 1
+run install.sh sancta-choir feature/x-1.2
+choir_real "install.sh sancta-choir" logged sudo nixos-rebuild build \
+    --flake 'github:alexandru-savinov/nixos-config/feature/x-1.2#sancta-choir' --max-jobs 1 --cores 1
+run bootstrap.sh sancta-choir main
+bootstrap_root_stop() {
+    [ "$RC" -eq 1 ] && printf '%s\n' "$OUT" | grep -qxF -- '  re-run as root with: sancta-choir main' && ! called
+}
+choir_real "bootstrap.sh sancta-choir" bootstrap_root_stop
 # bootstrap.sh stops at its root check (the harness is never root). The
 # retry hint names only the validated host and branch: a trailing argument
 # never reaches it, even when echo would interpret backslashes.
