@@ -51,9 +51,9 @@ Write `$NEW` and `$NEWGEN` down: the one-shot boot and the promotion need them. 
 
 ## Before the reboot
 
-- Save `ip addr`, `ip route`, `ip -6 route`, `/etc/resolv.conf` and `systemctl --failed` to a file.
+- Save `ip addr`, `ip route`, `ip -6 route`, `/etc/resolv.conf` and `systemctl --failed` to a file. From the Mac, also save the admin listener's host key fingerprints: `ssh-keyscan -p 2222 -t rsa,ed25519 <choir tailnet name> | ssh-keygen -lf -`.
 - Run `"$NEW"/bin/switch-to-configuration dry-activate` and keep the unit list. `sancta-soul-open` and `sancta-soul-mount` must not be in its would-stop, would-restart, would-start or would-reload lists. Listed only under "would NOT stop the following changed units" is expected: every unit embeds store paths, and both carry `X-RestartIfChanged=false` and `X-StopIfChanged=false`.
-- Prove that the new cryptsetup opens the soul volume, read-only: with the device and key-file argument taken from the running `sancta-soul-open` script, `luksDump` with the old and the new binary gives identical output, and the new binary's `open --test-passphrase` exits 0.
+- Prove that the 26.11 cryptsetup reads the soul volume, without activating it. Take the cryptsetup binary from each generation's `sancta-soul-open` script (`systemctl cat sancta-soul-open` for 25.11, `"$NEW"/etc/systemd/system/sancta-soul-open.service` for 26.11), and the device and key-file argument from the running one. Both `luksDump` runs must exit 0 with identical output; save the 26.11 output to `/root/soul-luksdump-new.txt` for the check after the reboot. The 26.11 binary's `open --test-passphrase` (key verification only; no mapper is created) must exit 0. Never print the key.
 - Prove a console login.
 - Take a consistent CrowdSec backup into a root-only directory, with CrowdSec stopped. The block stages both files in a fresh directory and publishes it as the backup only after the integrity check prints exactly `ok`; any failed step aborts it, and CrowdSec is started again either way:
 
@@ -118,32 +118,39 @@ If 26.11 does not come up, the next boot returns to entry 0 (25.11) by itself; f
 
 All of these must hold:
 - the route captures match the saved ones;
-- `/etc/resolv.conf` keeps every saved nameserver, in order, with the same search domain and options. Tailscale on 26.11 adds its IPv6 resolver `fd7a:115c:a1e0::53` after `100.100.100.100`; that line is expected when `resolvconf -l` shows it in the Tailscale record only, `ip -6 route get fd7a:115c:a1e0::53` goes out via `tailscale0`, and both resolvers answer a public and a tailnet name;
+- `/etc/resolv.conf` equals the saved copy, except for exactly one added line, `nameserver fd7a:115c:a1e0::53`, directly after `nameserver 100.100.100.100` (Tailscale 1.104 on 26.11 publishes its IPv6 resolver). That line is accepted only when `resolvconf -l` shows it in the Tailscale record and in no other, `ip -6 route get fd7a:115c:a1e0::53` goes out via `tailscale0`, and `host <name> <server>` against each nameserver answers both a public name and choir's tailnet name;
 - `network-addresses-eth0` and `resolvconf` are active;
 - reachability works by IP and by name, tested separately;
 - Tailscale is up and Tailscale SSH works;
 - `dbus-broker` is active, and `busctl list` and `loginctl` answer;
 - `systemctl --failed` is empty;
-- `ssh-keyscan -t rsa,ed25519 127.0.0.1 | ssh-keygen -lf -` matches `ssh-keygen -lf` of the host key files (`sshd -T` needs `-C` here because of a `Match LocalPort` block);
+- from the Mac, the admin listener's fingerprints (`ssh-keyscan -p 2222 -t rsa,ed25519 <choir tailnet name> | ssh-keygen -lf -`) equal the ones saved before the reboot, and a normal admin login on port 2222 works (`sshd -T` needs `-C` here because of a `Match LocalPort` block);
 - CrowdSec and the SOC alarms run;
-- both soul units are active, `findmnt -no SOURCE /var/lib/sancta/.claude` prints `/dev/mapper/sancta-soul`, and `luksDump` matches the copy saved before the reboot. If the mount is missing, run `ls -A /var/lib/sancta/.claude` before aborting and move anything written there aside, so that 25.11 can mount.
+- both soul units are active, `findmnt -no SOURCE /var/lib/sancta/.claude` prints `/dev/mapper/sancta-soul`, and `luksDump` with the running cryptsetup equals `/root/soul-luksdump-new.txt`. If the mount is missing, run `ls -A /var/lib/sancta/.claude` before aborting and move anything written there aside, so that 25.11 can mount.
 
 **Promote** only then, and only if the booted system is the reviewed build:
 
 ```bash
+set -euo pipefail
+NEW=<the path written down above>
+NEWGEN=<the number written down above>
 [ "$(readlink -f /run/booted-system)" = "$NEW" ] || { echo "abort: booted system is not NEW"; exit 1; }
+[ "$(readlink -f /nix/var/nix/profiles/system-"$NEWGEN"-link)" = "$NEW" ] || { echo "abort: generation $NEWGEN is not NEW"; exit 1; }
 nix-env -p /nix/var/nix/profiles/system --switch-generation "$NEWGEN"
+[ "$(readlink -f /nix/var/nix/profiles/system)" = "$NEW" ] || { echo "abort: profile is not NEW"; exit 1; }
 /nix/var/nix/profiles/system/bin/switch-to-configuration boot   # entry 0 = 26.11
 ```
 
 After promotion, `/etc/resolv.conf` with both Tailscale lines is the baseline for later checks.
 
-The reboot ends Sancta's zmx backend. Reopen the Sancta row from the Mac with the `sancta` launcher, which resumes the recorded conversation in a new `sancta-open-*` backend (`docs/agterm-zmx-recovery.md`, "Host reboot or missing zmx daemon"). Recovery is complete when `sessions list` shows that backend running, it holds the only `claude` process, its `--resume` id matches the old record, and Sancta completes a new turn.
+**Rollback after promotion.** Picking 25.11 once from the GRUB menu leaves the profile and entry 0 on 26.11, so the next unattended reboot returns to 26.11. To make 25.11 the default again, from the console on that 25.11 boot: check that `readlink -f /run/booted-system` is the 25.11 generation's path, run `nix-env -p /nix/var/nix/profiles/system --switch-generation <the 25.11 number>`, check that the profile resolves to the booted path, then run `/nix/var/nix/profiles/system/bin/switch-to-configuration boot`. A retry of this runbook starts only after that, since its first block requires the profile to equal the running 25.11.
 
-**Abort** on a route difference, a DNS difference that removes, reorders or replaces a resolver or that `resolvconf -l` does not attribute to Tailscale, or a new failed unit: reboot into 25.11 from the console, with no live repair. If CrowdSec state is unusable after returning to 25.11, use the restore commands above.
+The reboot ends Sancta's zmx backend. Reopen the Sancta row from the Mac with the `sancta` launcher, which resumes the recorded conversation in a new `sancta-open-*` backend (`docs/agterm-zmx-recovery.md`, "Host reboot or missing zmx daemon"). Recovery is complete when `sudo -iu sancta sessions list` shows that backend running, its `claude --resume` id matches the old record, no other process carries that conversation id (other Claude processes, such as the headless worker, may run), and Sancta completes a new turn.
+
+**Abort** on a route difference, any `/etc/resolv.conf` difference other than the one accepted Tailscale line above, or a new failed unit: reboot into 25.11 from the console, with no live repair. If CrowdSec state is unusable after returning to 25.11, use the restore commands above.
 
 ## Residual
 
-With 26.11 promoted, the switch commands in README.md, SECRETS-ROTATION.md and docs/plans/2026-09-20-vigil-handoff.md apply again; their 25.11 notes are removed. A rollback to the 25.11 generation brings the scripts' switch guard back into force.
+With 26.11 promoted, the switch commands in README.md, SECRETS-ROTATION.md and docs/plans/2026-09-20-vigil-handoff.md apply again. Each keeps a note that they must not run on a 25.11 generation after a rollback: the scripts refuse that switch, but a plain `nixos-rebuild switch` does not.
 
 The scripts' switch guard runs after bash has processed the caller's startup environment (`BASH_ENV`, imported functions). A caller who controls that environment can bypass the guard. It protects against mistakes, not against the operator; this runbook is the control.
