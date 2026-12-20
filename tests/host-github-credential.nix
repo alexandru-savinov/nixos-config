@@ -60,6 +60,7 @@ let
     check test "''${NO_COLOR-}" = 1
     check test "''${LANG-}" = POSIX
     check test "''${GH_PROMPT_DISABLED-}" = 1
+    check test "''${GH_TELEMETRY-}" = 0
     check test "''${GH_PAGER-}" = cat
     check test "''${PAGER-}" = cat
     for var in BASH_ENV ENV GH_DEBUG GH_REPO GITHUB_TOKEN GIT_CONFIG_COUNT HTTPS_PROXY \

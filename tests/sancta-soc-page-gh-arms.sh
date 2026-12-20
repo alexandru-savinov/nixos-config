@@ -22,6 +22,7 @@ cat >> "$work/gh" <<'STUB'
 set -euo pipefail
 printf '%s\0' "$@" > "$CALL_LOG"
 [[ $GH_PAGER == cat && $PAGER == cat && $GH_NO_UPDATE_NOTIFIER == 1 ]]
+[[ ${GH_TELEMETRY-} == 0 ]]
 [[ $GH_HOST == github.com && $GH_CONFIG_DIR == "$EXPECT_CONFIG" ]]
 [[ ! -v GH_DEBUG && ! -v DEBUG && ! -v GH_TOKEN && ! -v GITHUB_TOKEN ]]
 [[ ! -v GH_ENTERPRISE_TOKEN && ! -v GITHUB_ENTERPRISE_TOKEN ]]
@@ -40,10 +41,17 @@ if [[ -e $CALL_LOG.check-environment ]]; then
   [[ $HOME == /run/sancta-soc-page && $LC_ALL == C && -r $SSL_CERT_FILE ]]
 fi
 # Read the synthetic credential through the real CLI's config parser, offline.
-[[ $("$REAL_GH" auth token --hostname github.com) == soc_fixture_token ]]
+# The caller asks for telemetry on stderr (GH_TELEMETRY=log): the real CLI must
+# see telemetry off, so it neither logs nor spawns its upload process.
+[[ $("$REAL_GH" auth token --hostname github.com 2> "$CALL_LOG.gh-stderr") == soc_fixture_token ]]
+if grep -q Telemetry "$CALL_LOG.gh-stderr"; then
+  echo 'FAIL: the real gh has telemetry on' >&2
+  exit 1
+fi
 STUB
 chmod +x "$work/gh"
 export GH_PAGER=fixture-pager PAGER=fixture-pager GH_NO_UPDATE_NOTIFIER=0
+export GH_TELEMETRY=log DO_NOT_TRACK=0
 export GH_DEBUG=api DEBUG=1 GH_CONFIG_DIR="$work/ambient-config" GH_HOST=example.invalid
 export GH_TOKEN=ambient GITHUB_TOKEN=ambient GH_ENTERPRISE_TOKEN=ambient GITHUB_ENTERPRISE_TOKEN=ambient
 export GODEBUG=http2debug=2 GOTRACEBACK=crash
