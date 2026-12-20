@@ -55,28 +55,34 @@ Then reboot. If 26.11 does not come up, the next boot returns to entry 0 (25.11)
 - Save `ip addr`, `ip route`, `ip -6 route`, `/etc/resolv.conf` and `systemctl --failed` to a file.
 - Run `"$NEW"/bin/switch-to-configuration dry-activate` and keep the unit list. `sancta-soul-open` and `sancta-soul-mount` must not be in it.
 - Prove a console login.
-- Take a consistent CrowdSec backup into a root-only directory, with CrowdSec stopped:
+- Take a consistent CrowdSec backup into a root-only directory, with CrowdSec stopped. The block stages both files in a fresh directory and publishes it as the backup only after the integrity check prints exactly `ok`; any failed step aborts it, and CrowdSec is started again either way:
 
   ```bash
-  umask 077
-  B=/root/crowdsec-pre-2611; install -d -m 0700 "$B"
+  ( set -euo pipefail; umask 077
+  B=/root/crowdsec-pre-2611
+  [ ! -e "$B" ] || { echo "abort: $B exists; move it aside first"; exit 1; }
+  T=$(mktemp -d /root/crowdsec-pre-2611.XXXXXX)   # fresh staging directory, mode 0700
+  trap 'systemctl start crowdsec.service' EXIT
   systemctl stop crowdsec.service
-  sqlite3 /var/lib/crowdsec/state/crowdsec.db ".backup '$B/crowdsec.db'"
-  install -m 0600 /var/lib/crowdsec/state/local_api_credentials.yaml "$B/"
-  systemctl start crowdsec.service
-  sqlite3 "$B/crowdsec.db" "PRAGMA integrity_check;"   # must print: ok
-  sha256sum "$B/crowdsec.db" "$B/local_api_credentials.yaml" > "$B/SHA256SUMS"   # by name: a rerun must not hash the manifest
+  sqlite3 /var/lib/crowdsec/state/crowdsec.db ".backup '$T/crowdsec.db'"
+  install -m 0600 /var/lib/crowdsec/state/local_api_credentials.yaml "$T/"
+  systemctl start crowdsec.service; trap - EXIT
+  [ "$(sqlite3 "$T/crowdsec.db" 'PRAGMA integrity_check;')" = ok ] || { echo "abort: integrity check failed; staging left in $T"; exit 1; }
+  ( cd "$T" && sha256sum crowdsec.db local_api_credentials.yaml > SHA256SUMS )
+  mv -T "$T" "$B" )   # the backup exists only once it is complete and verified
   ```
 
   Restore (only on the 25.11 generation, if CrowdSec state is unusable after an abort):
 
   ```bash
-  ( set -e   # stops at the first failure; the backup is verified before anything is stopped
-  sha256sum -c /root/crowdsec-pre-2611/SHA256SUMS
+  ( set -euo pipefail   # stops at the first failure; the backup is verified before anything is stopped
+  cd /root/crowdsec-pre-2611
+  sha256sum -c SHA256SUMS
+  [ "$(sqlite3 crowdsec.db 'PRAGMA integrity_check;')" = ok ]
   systemctl stop crowdsec.service
   rm -f /var/lib/crowdsec/state/crowdsec.db-wal /var/lib/crowdsec/state/crowdsec.db-shm
-  install -m 0600 -o crowdsec -g crowdsec /root/crowdsec-pre-2611/crowdsec.db /var/lib/crowdsec/state/crowdsec.db
-  install -m 0600 -o crowdsec -g crowdsec /root/crowdsec-pre-2611/local_api_credentials.yaml /var/lib/crowdsec/state/
+  install -m 0600 -o crowdsec -g crowdsec crowdsec.db /var/lib/crowdsec/state/crowdsec.db
+  install -m 0600 -o crowdsec -g crowdsec local_api_credentials.yaml /var/lib/crowdsec/state/
   systemctl start crowdsec.service )
   ```
 
