@@ -301,8 +301,12 @@ jobs:
 
             # rpi5-full installs agterm-zmx-host, so realise its aarch64 closure
             # (zmx substitutes from cache.nixos.org; only the wrapper builds under
-            # QEMU) and run one wrapper, instead of trusting eval alone.
+            # QEMU) and run one wrapper, instead of trusting eval alone. Build the
+            # exact derivation rpi5-full installs (from the Pi's nixpkgs), not the
+            # root-nixpkgs flake package.
             - name: Build agterm-zmx-host (aarch64-linux)
               run: |
-                out=$(nix build --no-link --print-out-paths .#packages.aarch64-linux.agterm-zmx-host)
+                drv=$(nix eval --raw .#nixosConfigurations.rpi5-full.config.environment.systemPackages \
+                  --apply 'ps: let m = builtins.filter (p: (p.pname or "") == "agterm-zmx-host") ps; in if builtins.length m == 1 then (builtins.head m).drvPath else throw "rpi5-full: expected one agterm-zmx-host, found ${toString (builtins.length m)}"')
+                out=$(nix build --no-link --print-out-paths "$drv^out")
                 "$out/bin/sessions" --help

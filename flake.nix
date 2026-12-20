@@ -121,9 +121,11 @@
       };
 
       # Agenix CLI package module (shared across all hosts)
+      # Built from the host's own package set, so the Pi gets the CLI from its
+      # vendor nixpkgs (agenix.packages.* would use the root nixpkgs).
       agenixModule = { pkgs, ... }: {
         environment.systemPackages = [
-          agenix.packages.${pkgs.system}.default
+          (pkgs.callPackage "${agenix}/pkgs/agenix.nix" { })
         ];
       };
 
@@ -468,6 +470,26 @@
           host-github-credential-pi = import ./tests/host-github-credential.nix {
             pkgs = nixos-raspberrypi.inputs.nixpkgs.legacyPackages.x86_64-linux;
           };
+          # The Pi's own tools come from the Pi's package set (vendor nixpkgs),
+          # not the root one: a root-nixpkgs build drags a second glibc and
+          # build inputs (shellcheck for agenix) that the 4 GB Pi may have to
+          # compile. Eval-only: compares derivation paths.
+          pi-vendor-packages =
+            let
+              inherit (nixpkgs) lib;
+              pi = self.nixosConfigurations.rpi5-full;
+              piPkgs = pi.pkgs;
+              installed = pi.config.environment.systemPackages;
+              expected = {
+                agenix = piPkgs.callPackage "${agenix}/pkgs/agenix.nix" { };
+                ralphex = piPkgs.callPackage ./pkgs/ralphex.nix { };
+                agterm-zmx-host = piPkgs.callPackage ./pkgs/agterm-zmx-host.nix { zmx = piPkgs.unstable.zmx; bash = piPkgs.unstable.bash; };
+              };
+              found = name: map (p: p.drvPath) (builtins.filter (p: lib.getName p == lib.getName expected.${name}) installed);
+              bad = lib.filter (name: found name != [ expected.${name}.drvPath ]) (lib.attrNames expected);
+            in
+            if bad == [ ] then pkgs.runCommand "pi-vendor-packages" { } "touch $out"
+            else builtins.throw "FAIL: rpi5-full packages not built from the Pi's nixpkgs: ${builtins.toJSON bad}";
           soc-audit-vm = import ./tests/soc-audit-vm.nix { inherit pkgs; };
 
           # The absence guard's clock, driven in BOTH directions against the
