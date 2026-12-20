@@ -420,6 +420,16 @@
   #     ExecReload's `kill "-HUP" $MAINPID` has no off-store token at all
   #     (`$MAINPID` is a systemd-substituted PID, not a path). Same
   #     newly-visible-after-the-tokenizer-fix history as bluetooth above.
+  # Added for NixOS 26.11 (I-32, sancta-choir; verified by evaluating each
+  # unit's Exec* lines at nixpkgs dd3cfcaf) to vendorOperands below, which
+  # allows only these exact operands. In every one the program is a full
+  # /nix/store path; the only off-store tokens are file arguments:
+  #   getty@ / serial-getty@ / container-getty@ / console-getty — nixpkgs'
+  #     getty module; `agetty --issue-file
+  #     /etc/issue:/etc/issue.d:/run/issue:/run/issue.d`, a list of ISSUE
+  #     FILE paths agetty reads, not commands looked up on $PATH.
+  #   logrotate / logrotate-checkconf — nixpkgs' logrotate module; the only
+  #     off-store token is `/etc/logrotate.conf`, a CONFIG FILE argument.
   # Excluding these BY NAME, each with its own reason above, is the honest
   # choice — excluding by a shared pattern (e.g. "not sancta-*") would also
   # silently hide a real future sancta-owned unit that happened to match.
@@ -433,6 +443,35 @@
     "bluetooth"
     "home-assistant"
   ];
+
+  # Narrower than vendorExceptions, keyed by host and scope: a unit is
+  # excluded only while every in-scope Exec* line uses the listed directive
+  # and its tokens equal `argv` exactly, one for one. A string must match
+  # literally; { pname, path } must be that program inside that package's
+  # /nix/store path (matched by store name). Anything else (another program,
+  # an extra or missing argument, a changed flag, directive or path) puts
+  # the unit back in scope as UNDECLARED.
+  vendorOperands =
+    let
+      agetty = { pname = "util-linux"; path = "bin/agetty"; };
+      login = { pname = "shadow"; path = "bin/login"; };
+      issue = "/etc/issue:/etc/issue.d:/run/issue:/run/issue.d";
+      getty = tail: {
+        directive = "ExecStart";
+        argv = [ agetty "--login-program" login "--issue-file" issue ] ++ tail;
+      };
+      speeds = "115200,38400,9600";
+    in
+    {
+      sancta-choir.system = {
+        "getty@" = getty [ "--noclear" "--keep-baud" "%I" speeds "$TERM" ];
+        "serial-getty@" = getty [ "%I" "--keep-baud" "$TERM" ];
+        "container-getty@" = getty [ "--noclear" "--keep-baud" "pts/%I" speeds "$TERM" ];
+        "console-getty" = getty [ "--noclear" "--keep-baud" "console" speeds "$TERM" ];
+        "logrotate" = { directive = "ExecStart"; argv = [{ pname = "logrotate"; path = "bin/logrotate"; } "/etc/logrotate.conf"]; };
+        "logrotate-checkconf" = { directive = "ExecStart"; argv = [{ pname = "logrotate"; path = "sbin/logrotate"; } "--debug" "/etc/logrotate.conf"]; };
+      };
+    };
 
   # Maintainer-curated map: nixpkgs package `pname` (verified empirically —
   # `nix eval .#nixosConfigurations.sancta-choir.pkgs --apply '...v.pname...'`
