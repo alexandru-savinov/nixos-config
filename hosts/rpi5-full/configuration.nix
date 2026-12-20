@@ -166,8 +166,9 @@ in
   # Claude Code agents through multi-step plan files; lives in pkgs/ralphex.nix.
 
   environment.systemPackages = [
-    self.packages.${pkgs.system}.agterm-zmx-host
-    self.packages.${pkgs.system}.ralphex
+    # From the Pi's own package set (self.packages.* uses the root nixpkgs).
+    (pkgs.callPackage ../../pkgs/agterm-zmx-host.nix { zmx = pkgs.unstable.zmx; })
+    (pkgs.callPackage ../../pkgs/ralphex.nix { })
     # hass-cli — CLI agent-control level for Home Assistant
     pkgs.home-assistant-cli
     # websocat — first-class WebSocket client for HA WS-API diagnostics
