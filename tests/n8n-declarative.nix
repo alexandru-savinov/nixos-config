@@ -516,11 +516,16 @@ pkgs.testers.nixosTest {
           stub = f"n8n-route-stub-{mode}"
           stop_n8n()
           machine.succeed(f"rm -f {DB} {DB}-wal {DB}-shm {DB}-journal")
+          # The port must belong to this stub: a listener left over from an earlier run
+          # would answer with the wrong mode while this one dies on EADDRINUSE. So the
+          # port must be free first, and the listener must be this unit's main process.
+          machine.wait_for_closed_port(5699, timeout=30)
           machine.succeed(f"systemd-run --unit={stub} /run/current-system/sw/bin/python3 /etc/n8n-route-stub.py {mode}")
-          machine.wait_for_open_port(5699)
-          # The port must belong to this stub: a stub left over from an earlier run would
-          # answer with the wrong mode while this one dies on EADDRINUSE.
-          machine.succeed(f"systemctl is-active --quiet {stub}.service")
+          machine.wait_until_succeeds(
+              f"pid=$(systemctl show -p MainPID --value {stub}.service) && [ \"$pid\" -gt 0 ] && "
+              f"/run/current-system/sw/bin/ss -Hltnp 'sport = :5699' | grep -q \"pid=$pid,\"",
+              timeout=60,
+          )
           machine.succeed(f"{ipt} {redirect.replace('OUTPUT', '-I OUTPUT')}")
           try:
               machine.succeed("systemctl reset-failed n8n-setup.service n8n.service n8n-admin.service")
