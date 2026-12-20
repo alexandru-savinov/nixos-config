@@ -316,6 +316,8 @@ journalctl -u agenix.service -n 50
 ```
 
 ### Service Won't Start After Rotation
+> **sancta-choir:** never roll back from 26.11 to a 25.11 generation with `switch`; use the console and GRUB procedure in `docs/sancta-choir-2611-boot-transition.md` ("Rollback after promotion").
+
 ```bash
 # Check if secret was decrypted
 ls -la /run/agenix/
@@ -329,8 +331,6 @@ journalctl -u service-name.service -n 50
 # Rollback to previous generation if needed
 nixos-rebuild switch --rollback
 ```
-
-> **sancta-choir:** never roll back from 26.11 to a 25.11 generation with `switch`; use the console and GRUB procedure in `docs/sancta-choir-2611-boot-transition.md` ("Rollback after promotion").
 
 ### Permission Denied Errors
 ```bash

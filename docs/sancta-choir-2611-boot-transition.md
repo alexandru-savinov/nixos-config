@@ -2,7 +2,7 @@
 
 Done on 2026-12-20: sancta-choir boots 26.11 by default. The 25.11 generation stays in the boot menu as the rollback only until the store GC removes it (it keeps the newest ten generations); check that the generation and its GRUB entry still exist before relying on it. This document is kept as the record and for a rollback-and-retry.
 
-The NixOS 26.11 generation changes the D-Bus implementation (classic D-Bus → `dbus-broker`) and moves static routing and DNS setup into separate units. Upstream requires a reboot for the D-Bus change. A live `nixos-rebuild switch` (or `test`) from a 25.11 generation is therefore **never** used for this step:
+The NixOS 26.11 generation changes the D-Bus implementation (classic D-Bus → `dbus-broker`) and changes how static addressing, routes and DNS are set up (on sancta-choir: `network-addresses-eth0` applies the addresses and routes, `resolvconf` writes `/etc/resolv.conf`). Upstream requires a reboot for the D-Bus change. A live `nixos-rebuild switch` (or `test`) from a 25.11 generation is therefore **never** used for this step:
 - `scripts/deploy.sh`, `install.sh` and `bootstrap.sh` refuse it;
 - `NIXOS_NO_CHECK` is never set.
 
@@ -118,7 +118,7 @@ If 26.11 does not come up, the next boot returns to entry 0 (25.11) by itself; f
 
 All of these must hold:
 - the route captures match the saved ones;
-- `/etc/resolv.conf` equals the saved copy, except for exactly one added line, `nameserver fd7a:115c:a1e0::53`, directly after `nameserver 100.100.100.100` (Tailscale 1.104 on 26.11 publishes its IPv6 resolver). That line is accepted only when `resolvconf -l` shows it in the Tailscale record and in no other, `ip -6 route get fd7a:115c:a1e0::53` goes out via `tailscale0`, and on choir `host -W 3 -t A github.com <server>` and `host -W 3 -t A <choir tailnet name> <server>` both answer for each of `100.100.100.100` and `fd7a:115c:a1e0::53` (`host` is in choir's system path on 26.11; check `command -v host` before the reboot);
+- `/etc/resolv.conf` equals the saved copy. The only accepted difference is exactly one added line, `nameserver fd7a:115c:a1e0::53`, directly after `nameserver 100.100.100.100` (Tailscale 1.104 on 26.11 publishes its IPv6 resolver). That line is accepted only when `resolvconf -l` shows it in the Tailscale record and in no other, `ip -6 route get fd7a:115c:a1e0::53` goes out via `tailscale0`, and on choir `host -W 3 -t A github.com <server>` and `host -W 3 -t A <choir tailnet name> <server>` both answer for each of `100.100.100.100` and `fd7a:115c:a1e0::53` (`host` is in choir's system path on 26.11; check `command -v host` before the reboot);
 - `network-addresses-eth0` and `resolvconf` are active;
 - reachability works by IP and by name, tested separately;
 - Tailscale is up and Tailscale SSH works;
