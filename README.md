@@ -38,7 +38,7 @@ See [hosts/rpi5/README.md](./hosts/rpi5/README.md) for detailed RPi5 setup instr
 
 **Option 1: Direct nixos-rebuild (no wrapper)**
 
-> **sancta-choir on 25.11:** do not run this until the host runs 26.11. The 25.11 → 26.11 step is a planned boot transition only (`docs/sancta-choir-2611-boot-transition.md`); a live switch across it is never used.
+> **sancta-choir:** this applies only while the host runs 26.11 (the default since 2026-12-20). If it has been rolled back to a 25.11 generation, do not run it: the 25.11 → 26.11 step is a planned boot transition only (`docs/sancta-choir-2611-boot-transition.md`); a live switch across it is never used.
 
 ```bash
 sudo nixos-rebuild switch --flake github:alexandru-savinov/nixos-config#sancta-choir
@@ -242,6 +242,8 @@ git commit -m "Add missing files"
 ### Rollback
 
 If something goes wrong:
+
+> **sancta-choir:** never roll back from 26.11 to a 25.11 generation with `switch`; use the console and GRUB procedure in `docs/sancta-choir-2611-boot-transition.md` ("Rollback after promotion").
 
 ```bash
 # List generations

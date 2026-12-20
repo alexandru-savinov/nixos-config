@@ -128,7 +128,7 @@ rm /tmp/new-secret.txt
 ```
 
 ### 3. Deploy New Secret
-> **sancta-choir on 25.11:** do not run the `nixos-rebuild switch --flake .#sancta-choir` steps in this file until the host runs 26.11. The 25.11 → 26.11 step is a planned boot transition only (`docs/sancta-choir-2611-boot-transition.md`); a live switch across it is never used.
+> **sancta-choir:** the `nixos-rebuild switch --flake .#sancta-choir` steps in this file apply only while the host runs 26.11 (the default since 2026-12-20). If it has been rolled back to a 25.11 generation, do not run them: the 25.11 → 26.11 step is a planned boot transition only (`docs/sancta-choir-2611-boot-transition.md`); a live switch across it is never used.
 
 ```bash
 cd /root/nixos-config
@@ -316,6 +316,8 @@ journalctl -u agenix.service -n 50
 ```
 
 ### Service Won't Start After Rotation
+> **sancta-choir:** never roll back from 26.11 to a 25.11 generation with `switch`; use the console and GRUB procedure in `docs/sancta-choir-2611-boot-transition.md` ("Rollback after promotion").
+
 ```bash
 # Check if secret was decrypted
 ls -la /run/agenix/
