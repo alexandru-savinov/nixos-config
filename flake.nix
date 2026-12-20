@@ -483,7 +483,7 @@
               expected = {
                 agenix = piPkgs.callPackage "${agenix}/pkgs/agenix.nix" { };
                 ralphex = piPkgs.callPackage ./pkgs/ralphex.nix { };
-                agterm-zmx-host = piPkgs.callPackage ./pkgs/agterm-zmx-host.nix { zmx = piPkgs.unstable.zmx; };
+                agterm-zmx-host = piPkgs.callPackage ./pkgs/agterm-zmx-host.nix { zmx = piPkgs.unstable.zmx; bash = piPkgs.unstable.bash; };
               };
               found = name: map (p: p.drvPath) (builtins.filter (p: lib.getName p == lib.getName expected.${name}) installed);
               bad = lib.filter (name: found name != [ expected.${name}.drvPath ]) (lib.attrNames expected);

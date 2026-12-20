@@ -167,7 +167,11 @@ in
 
   environment.systemPackages = [
     # From the Pi's own package set (self.packages.* uses the root nixpkgs).
-    (pkgs.callPackage ../../pkgs/agterm-zmx-host.nix { zmx = pkgs.unstable.zmx; })
+    # zmx and the remote shell's bash come from unstable, as zmx always did:
+    # the vendor readline (8.3p1) lacks the fix for a crash when reverse
+    # history search is interrupted, and unstable's glibc is already in the
+    # closure through zmx.
+    (pkgs.callPackage ../../pkgs/agterm-zmx-host.nix { zmx = pkgs.unstable.zmx; bash = pkgs.unstable.bash; })
     (pkgs.callPackage ../../pkgs/ralphex.nix { })
     # hass-cli — CLI agent-control level for Home Assistant
     pkgs.home-assistant-cli
