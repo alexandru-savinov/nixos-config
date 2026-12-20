@@ -243,6 +243,8 @@ git commit -m "Add missing files"
 
 If something goes wrong:
 
+> **sancta-choir:** never roll back from 26.11 to a 25.11 generation with `switch`; use the console and GRUB procedure in `docs/sancta-choir-2611-boot-transition.md` ("Rollback after promotion").
+
 ```bash
 # List generations
 sudo nix-env --list-generations --profile /nix/var/nix/profiles/system

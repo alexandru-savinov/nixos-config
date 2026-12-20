@@ -330,6 +330,8 @@ journalctl -u service-name.service -n 50
 nixos-rebuild switch --rollback
 ```
 
+> **sancta-choir:** never roll back from 26.11 to a 25.11 generation with `switch`; use the console and GRUB procedure in `docs/sancta-choir-2611-boot-transition.md` ("Rollback after promotion").
+
 ### Permission Denied Errors
 ```bash
 # Check secret permissions

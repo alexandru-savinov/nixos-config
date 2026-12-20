@@ -1,6 +1,6 @@
 # sancta-choir: 25.11 → 26.11 is a planned boot transition
 
-Done on 2026-12-20: sancta-choir boots 26.11 by default; the 25.11 generation stays in the boot menu as the rollback. This document is kept as the record and for a rollback-and-retry.
+Done on 2026-12-20: sancta-choir boots 26.11 by default. The 25.11 generation stays in the boot menu as the rollback only until the store GC removes it (it keeps the newest ten generations); check that the generation and its GRUB entry still exist before relying on it. This document is kept as the record and for a rollback-and-retry.
 
 The NixOS 26.11 generation changes the D-Bus implementation (classic D-Bus → `dbus-broker`) and moves static routing and DNS setup into separate units. Upstream requires a reboot for the D-Bus change. A live `nixos-rebuild switch` (or `test`) from a 25.11 generation is therefore **never** used for this step:
 - `scripts/deploy.sh`, `install.sh` and `bootstrap.sh` refuse it;
@@ -51,7 +51,7 @@ Write `$NEW` and `$NEWGEN` down: the one-shot boot and the promotion need them. 
 
 ## Before the reboot
 
-- Save `ip addr`, `ip route`, `ip -6 route`, `/etc/resolv.conf` and `systemctl --failed` to a file. From the Mac, also save the admin listener's host key fingerprints: `ssh-keyscan -p 2222 -t rsa,ed25519 <choir tailnet name> | ssh-keygen -lf -`.
+- Save `ip addr`, `ip route`, `ip -6 route`, `/etc/resolv.conf` and `systemctl --failed` to a file. From the Mac, also save the admin listener's host key fingerprints by type: `ssh-keyscan -p 2222 -t rsa,ed25519 <choir tailnet name> 2>/dev/null | ssh-keygen -lf - | awk '{print $NF, $2}' | sort`. It must list exactly one `(ED25519)` and one `(RSA)` line.
 - Run `"$NEW"/bin/switch-to-configuration dry-activate` and keep the unit list. `sancta-soul-open` and `sancta-soul-mount` must not be in its would-stop, would-restart, would-start or would-reload lists. Listed only under "would NOT stop the following changed units" is expected: every unit embeds store paths, and both carry `X-RestartIfChanged=false` and `X-StopIfChanged=false`.
 - Prove that the 26.11 cryptsetup reads the soul volume, without activating it. Take the cryptsetup binary from each generation's `sancta-soul-open` script (`systemctl cat sancta-soul-open` for 25.11, `"$NEW"/etc/systemd/system/sancta-soul-open.service` for 26.11), and the device and key-file argument from the running one. Both `luksDump` runs must exit 0 with identical output; save the 26.11 output to `/root/soul-luksdump-new.txt` for the check after the reboot. The 26.11 binary's `open --test-passphrase` (key verification only; no mapper is created) must exit 0. Never print the key.
 - Prove a console login.
@@ -118,13 +118,13 @@ If 26.11 does not come up, the next boot returns to entry 0 (25.11) by itself; f
 
 All of these must hold:
 - the route captures match the saved ones;
-- `/etc/resolv.conf` equals the saved copy, except for exactly one added line, `nameserver fd7a:115c:a1e0::53`, directly after `nameserver 100.100.100.100` (Tailscale 1.104 on 26.11 publishes its IPv6 resolver). That line is accepted only when `resolvconf -l` shows it in the Tailscale record and in no other, `ip -6 route get fd7a:115c:a1e0::53` goes out via `tailscale0`, and `host <name> <server>` against each nameserver answers both a public name and choir's tailnet name;
+- `/etc/resolv.conf` equals the saved copy, except for exactly one added line, `nameserver fd7a:115c:a1e0::53`, directly after `nameserver 100.100.100.100` (Tailscale 1.104 on 26.11 publishes its IPv6 resolver). That line is accepted only when `resolvconf -l` shows it in the Tailscale record and in no other, `ip -6 route get fd7a:115c:a1e0::53` goes out via `tailscale0`, and on choir `host -W 3 -t A github.com <server>` and `host -W 3 -t A <choir tailnet name> <server>` both answer for each of `100.100.100.100` and `fd7a:115c:a1e0::53` (`host` is in choir's system path on 26.11; check `command -v host` before the reboot);
 - `network-addresses-eth0` and `resolvconf` are active;
 - reachability works by IP and by name, tested separately;
 - Tailscale is up and Tailscale SSH works;
 - `dbus-broker` is active, and `busctl list` and `loginctl` answer;
 - `systemctl --failed` is empty;
-- from the Mac, the admin listener's fingerprints (`ssh-keyscan -p 2222 -t rsa,ed25519 <choir tailnet name> | ssh-keygen -lf -`) equal the ones saved before the reboot, and a normal admin login on port 2222 works (`sshd -T` needs `-C` here because of a `Match LocalPort` block);
+- from the Mac, the same by-type fingerprint command lists exactly one `(ED25519)` and one `(RSA)` line, equal to the saved ones, and a normal admin login on port 2222 works (`sshd -T` needs `-C` here because of a `Match LocalPort` block);
 - CrowdSec and the SOC alarms run;
 - both soul units are active, `findmnt -no SOURCE /var/lib/sancta/.claude` prints `/dev/mapper/sancta-soul`, and `luksDump` with the running cryptsetup equals `/root/soul-luksdump-new.txt`. If the mount is missing, run `ls -A /var/lib/sancta/.claude` before aborting and move anything written there aside, so that 25.11 can mount.
 
@@ -145,7 +145,7 @@ After promotion, `/etc/resolv.conf` with both Tailscale lines is the baseline fo
 
 **Rollback after promotion.** Picking 25.11 once from the GRUB menu leaves the profile and entry 0 on 26.11, so the next unattended reboot returns to 26.11. To make 25.11 the default again, from the console on that 25.11 boot: check that `readlink -f /run/booted-system` is the 25.11 generation's path, run `nix-env -p /nix/var/nix/profiles/system --switch-generation <the 25.11 number>`, check that the profile resolves to the booted path, then run `/nix/var/nix/profiles/system/bin/switch-to-configuration boot`. A retry of this runbook starts only after that, since its first block requires the profile to equal the running 25.11.
 
-The reboot ends Sancta's zmx backend. Reopen the Sancta row from the Mac with the `sancta` launcher, which resumes the recorded conversation in a new `sancta-open-*` backend (`docs/agterm-zmx-recovery.md`, "Host reboot or missing zmx daemon"). Recovery is complete when `sudo -iu sancta sessions list` shows that backend running, its `claude --resume` id matches the old record, no other process carries that conversation id (other Claude processes, such as the headless worker, may run), and Sancta completes a new turn.
+The reboot ends Sancta's zmx backend. Reopen the Sancta row from the Mac with the `sancta` launcher, which resumes the recorded conversation in a new `sancta-open-*` backend (`docs/agterm-zmx-recovery.md`, "Host reboot or missing zmx daemon"). Recovery is complete when `sudo -iu sancta sessions list` shows that backend running, its `claude --resume` id matches the old record, exactly one `claude` process runs with that id (its own `bash` and `zmx` wrappers also carry it; other Claude processes, such as the headless worker, may run), and Sancta completes a new turn.
 
 **Abort** on a route difference, any `/etc/resolv.conf` difference other than the one accepted Tailscale line above, or a new failed unit: reboot into 25.11 from the console, with no live repair. If CrowdSec state is unusable after returning to 25.11, use the restore commands above.
 
