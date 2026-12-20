@@ -1,5 +1,7 @@
 # sancta-choir: 25.11 → 26.11 is a planned boot transition
 
+Done on 2026-12-20: sancta-choir boots 26.11 by default; the 25.11 generation stays in the boot menu as the rollback. This document is kept as the record and for a rollback-and-retry.
+
 The NixOS 26.11 generation changes the D-Bus implementation (classic D-Bus → `dbus-broker`) and moves static routing and DNS setup into separate units. Upstream requires a reboot for the D-Bus change. A live `nixos-rebuild switch` (or `test`) from a 25.11 generation is therefore **never** used for this step:
 - `scripts/deploy.sh`, `install.sh` and `bootstrap.sh` refuse it;
 - `NIXOS_NO_CHECK` is never set.
@@ -50,7 +52,8 @@ Write `$NEW` and `$NEWGEN` down: the one-shot boot and the promotion need them. 
 ## Before the reboot
 
 - Save `ip addr`, `ip route`, `ip -6 route`, `/etc/resolv.conf` and `systemctl --failed` to a file.
-- Run `"$NEW"/bin/switch-to-configuration dry-activate` and keep the unit list. `sancta-soul-open` and `sancta-soul-mount` must not be in it.
+- Run `"$NEW"/bin/switch-to-configuration dry-activate` and keep the unit list. `sancta-soul-open` and `sancta-soul-mount` must not be in its would-stop, would-restart, would-start or would-reload lists. Listed only under "would NOT stop the following changed units" is expected: every unit embeds store paths, and both carry `X-RestartIfChanged=false` and `X-StopIfChanged=false`.
+- Prove that the new cryptsetup opens the soul volume, read-only: with the device and key-file argument taken from the running `sancta-soul-open` script, `luksDump` with the old and the new binary gives identical output, and the new binary's `open --test-passphrase` exits 0.
 - Prove a console login.
 - Take a consistent CrowdSec backup into a root-only directory, with CrowdSec stopped. The block stages both files in a fresh directory and publishes it as the backup only after the integrity check prints exactly `ok`; any failed step aborts it, and CrowdSec is started again either way:
 
@@ -114,15 +117,16 @@ If 26.11 does not come up, the next boot returns to entry 0 (25.11) by itself; f
 ## After booting 26.11
 
 All of these must hold:
-- the route and DNS captures match the saved ones;
-- the 26.11 network route and DNS units are active;
+- the route captures match the saved ones;
+- `/etc/resolv.conf` keeps every saved nameserver, in order, with the same search domain and options. Tailscale on 26.11 adds its IPv6 resolver `fd7a:115c:a1e0::53` after `100.100.100.100`; that line is expected when `resolvconf -l` shows it in the Tailscale record only, `ip -6 route get fd7a:115c:a1e0::53` goes out via `tailscale0`, and both resolvers answer a public and a tailnet name;
+- `network-addresses-eth0` and `resolvconf` are active;
 - reachability works by IP and by name, tested separately;
 - Tailscale is up and Tailscale SSH works;
 - `dbus-broker` is active, and `busctl list` and `loginctl` answer;
 - `systemctl --failed` is empty;
-- `sshd -T` and `ssh-keyscan` show the expected host keys (rsa and ed25519);
+- `ssh-keyscan -t rsa,ed25519 127.0.0.1 | ssh-keygen -lf -` matches `ssh-keygen -lf` of the host key files (`sshd -T` needs `-C` here because of a `Match LocalPort` block);
 - CrowdSec and the SOC alarms run;
-- `mountpoint /var/lib/sancta/.claude` holds.
+- both soul units are active, `findmnt -no SOURCE /var/lib/sancta/.claude` prints `/dev/mapper/sancta-soul`, and `luksDump` matches the copy saved before the reboot. If the mount is missing, run `ls -A /var/lib/sancta/.claude` before aborting and move anything written there aside, so that 25.11 can mount.
 
 **Promote** only then, and only if the booted system is the reviewed build:
 
@@ -132,10 +136,14 @@ nix-env -p /nix/var/nix/profiles/system --switch-generation "$NEWGEN"
 /nix/var/nix/profiles/system/bin/switch-to-configuration boot   # entry 0 = 26.11
 ```
 
-**Abort** on any route or DNS difference or a new failed unit: reboot into 25.11 from the console, with no live repair. If CrowdSec state is unusable after returning to 25.11, use the restore commands above.
+After promotion, `/etc/resolv.conf` with both Tailscale lines is the baseline for later checks.
+
+The reboot ends Sancta's zmx backend; recover it as `docs/agterm-zmx-recovery.md` ("Host reboot or missing zmx daemon") says.
+
+**Abort** on a route difference, a DNS difference that removes, reorders or replaces a resolver or that `resolvconf -l` does not attribute to Tailscale, or a new failed unit: reboot into 25.11 from the console, with no live repair. If CrowdSec state is unusable after returning to 25.11, use the restore commands above.
 
 ## Residual
 
-Other documents still show a direct `nixos-rebuild switch` for sancta-choir (README.md, SECRETS-ROTATION.md, docs/plans/2026-09-20-vigil-handoff.md). Each carries a note pointing here; none of them is run on the 25.11 host before the boot transition is accepted.
+With 26.11 promoted, the switch commands in README.md, SECRETS-ROTATION.md and docs/plans/2026-09-20-vigil-handoff.md apply again; their 25.11 notes are removed. A rollback to the 25.11 generation brings the scripts' switch guard back into force.
 
 The scripts' switch guard runs after bash has processed the caller's startup environment (`BASH_ENV`, imported functions). A caller who controls that environment can bypass the guard. It protects against mistakes, not against the operator; this runbook is the control.

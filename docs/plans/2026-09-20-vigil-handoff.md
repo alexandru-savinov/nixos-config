@@ -184,8 +184,6 @@ sudo jq -e '(.verde + .picat + .necitit) == 10 and .necitit == 0' /var/lib/vigil
 After the choir row-only PR is merged and CI is green, use a clean owner
 checkout on choir. Build successfully before switching, with one build job:
 
-> **sancta-choir on 25.11:** do not run this until the host runs 26.11. The 25.11 → 26.11 step is a planned boot transition only (`docs/sancta-choir-2611-boot-transition.md`); a live switch across it is never used.
-
 ```sh
 test -z "$(git status --porcelain)"
 git switch main
