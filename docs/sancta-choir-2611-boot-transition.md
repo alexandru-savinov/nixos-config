@@ -42,13 +42,10 @@ nix-env -p /nix/var/nix/profiles/system --switch-generation "$CURGEN"
 [ "$(readlink -f /nix/var/nix/profiles/system)" = "$CUR" ] || { echo "abort: profile is not 25.11"; exit 1; }
 trap - EXIT
 /nix/var/nix/profiles/system/bin/switch-to-configuration boot   # entry 0 = 25.11
-# Take the 26.11 entry's title verbatim from grub.cfg (exactly one match).
-mapfile -t titles < <(sed -n "s/^ *menuentry \"\(NixOS - Configuration $NEWGEN (.*)\)\" .*/\1/p" /boot/grub/grub.cfg)
-[ "${#titles[@]}" -eq 1 ] || { echo "abort: ${#titles[@]} menu entries for generation $NEWGEN"; exit 1; }
-grub-reboot "NixOS - All configurations>${titles[0]}"
+echo "NEW=$NEW NEWGEN=$NEWGEN"
 ```
 
-Then reboot. If 26.11 does not come up, the next boot returns to entry 0 (25.11) by itself; from the console, pick entry 0. Keep `$NEW` and `$NEWGEN` written down for promotion.
+Write `$NEW` and `$NEWGEN` down: the one-shot boot and the promotion need them. Nothing is armed yet, so an unplanned reboot still comes up on 25.11. **Do not reboot yet**: first complete every step under "Before the reboot".
 
 ## Before the reboot
 
@@ -72,19 +69,47 @@ Then reboot. If 26.11 does not come up, the next boot returns to entry 0 (25.11)
   mv -T "$T" "$B" )   # the backup exists only once it is complete and verified
   ```
 
-  Restore (only on the 25.11 generation, if CrowdSec state is unusable after an abort):
+  Restore (only on the 25.11 generation, if CrowdSec state is unusable after an abort). Both files are verified and staged next to the live ones before CrowdSec is stopped; the swap is then two renames on the same filesystem. The replaced files are kept as `*.pre-restore` (a second run refuses while they exist), and CrowdSec is started again on every path. If the swap stops part-way, the staged files are still there as `*.restore` and the old ones as `*.pre-restore`: put the pair back by hand from those before starting again.
 
   ```bash
-  ( set -euo pipefail   # stops at the first failure; the backup is verified before anything is stopped
+  ( set -euo pipefail   # stops at the first failure
+  S=/var/lib/crowdsec/state
   cd /root/crowdsec-pre-2611
   sha256sum -c SHA256SUMS
   [ "$(sqlite3 crowdsec.db 'PRAGMA integrity_check;')" = ok ]
+  for f in crowdsec.db crowdsec.db-wal crowdsec.db-shm local_api_credentials.yaml; do
+    [ ! -e "$S/$f.pre-restore" ] || { echo "abort: $S/$f.pre-restore exists (an earlier restore)"; exit 1; }
+  done
+  install -m 0600 -o crowdsec -g crowdsec crowdsec.db "$S/crowdsec.db.restore"
+  install -m 0600 -o crowdsec -g crowdsec local_api_credentials.yaml "$S/local_api_credentials.yaml.restore"
+  cmp crowdsec.db "$S/crowdsec.db.restore"
+  cmp local_api_credentials.yaml "$S/local_api_credentials.yaml.restore"
+  trap 'systemctl start crowdsec.service' EXIT
   systemctl stop crowdsec.service
-  rm -f /var/lib/crowdsec/state/crowdsec.db-wal /var/lib/crowdsec/state/crowdsec.db-shm
-  install -m 0600 -o crowdsec -g crowdsec crowdsec.db /var/lib/crowdsec/state/crowdsec.db
-  install -m 0600 -o crowdsec -g crowdsec local_api_credentials.yaml /var/lib/crowdsec/state/
-  systemctl start crowdsec.service )
+  for f in crowdsec.db crowdsec.db-wal crowdsec.db-shm local_api_credentials.yaml; do
+    [ ! -e "$S/$f" ] || mv "$S/$f" "$S/$f.pre-restore"
+  done
+  mv "$S/crowdsec.db.restore" "$S/crowdsec.db"
+  mv "$S/local_api_credentials.yaml.restore" "$S/local_api_credentials.yaml" )
   ```
+
+## Boot 26.11 once
+
+Only after every step above holds. This arms the one-shot entry and reboots; it refuses without a verified CrowdSec backup or with the profile off the running 25.11:
+
+```bash
+set -euo pipefail
+NEWGEN=<the number written down above>
+[ "$(readlink -f /nix/var/nix/profiles/system)" = "$(readlink -f /run/current-system)" ] || { echo "abort: profile is not the running 25.11"; exit 1; }
+( cd /root/crowdsec-pre-2611 && sha256sum -c SHA256SUMS ) || { echo "abort: no verified CrowdSec backup"; exit 1; }
+# Take the 26.11 entry's title verbatim from grub.cfg (exactly one match).
+mapfile -t titles < <(sed -n "s/^ *menuentry \"\(NixOS - Configuration $NEWGEN (.*)\)\" .*/\1/p" /boot/grub/grub.cfg)
+[ "${#titles[@]}" -eq 1 ] || { echo "abort: ${#titles[@]} menu entries for generation $NEWGEN"; exit 1; }
+grub-reboot "NixOS - All configurations>${titles[0]}"
+systemctl reboot
+```
+
+If 26.11 does not come up, the next boot returns to entry 0 (25.11) by itself; from the console, pick entry 0.
 
 ## After booting 26.11
 
