@@ -44,7 +44,8 @@ fi
 # The caller asks for telemetry on stderr (GH_TELEMETRY=log): the real CLI must
 # see telemetry off, so it neither logs nor spawns its upload process.
 [[ $("$REAL_GH" auth token --hostname github.com 2> "$CALL_LOG.gh-stderr") == soc_fixture_token ]]
-if grep -q Telemetry "$CALL_LOG.gh-stderr"; then
+# Bash only: the production launcher's PATH holds coreutils, not grep.
+if [[ $(< "$CALL_LOG.gh-stderr") == *Telemetry* ]]; then
   echo 'FAIL: the real gh has telemetry on' >&2
   exit 1
 fi
