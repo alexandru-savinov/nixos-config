@@ -462,6 +462,12 @@
           soc-vigil-alarms = import ./tests/soc-vigil-alarms.nix { inherit pkgs; };
           unifi-syslog = import ./tests/unifi-syslog.nix { inherit pkgs; };
           host-github-credential = import ./tests/host-github-credential.nix { inherit pkgs; };
+          # The same suite against the Pi's package set (vendor nixpkgs, gh
+          # 2.83): rpi5-full runs the pre-2.106 launcher variant (its own git
+          # patch and validator), which the root-nixpkgs instance never builds.
+          host-github-credential-pi = import ./tests/host-github-credential.nix {
+            pkgs = nixos-raspberrypi.inputs.nixpkgs.legacyPackages.x86_64-linux;
+          };
           soc-audit-vm = import ./tests/soc-audit-vm.nix { inherit pkgs; };
 
           # The absence guard's clock, driven in BOTH directions against the
