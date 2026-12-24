@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests for scripts/ci/gitleaks-commits.sh using throwaway repos and invented
 # canaries assembled at runtime (no full canary string exists in this repo).
-# Needs gitleaks, git, coreutils on PATH.
+# Needs gitleaks, git, coreutils and python3 (3.11+, for tomllib) on PATH.
 set -uo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -309,25 +309,33 @@ make_update_repo() {
         git -C "$1" add -A
     fi
     git -C "$1" commit -q -m update
+    # A fast-forward or a failed merge would leave nothing for the cases to test.
+    if [ "$(git -C "$1" rev-list --count --min-parents=2 main..feature)" -ne 1 ]; then
+        echo "error: the update fixture has no merge commit in main..feature" >&2
+        return 1
+    fi
 }
 
 echo "== (u) a clean update merge from main is not a new value"
 emit openrouter
 r=$(newrepo) || exit 1
-make_update_repo "$r"
+made=0; make_update_repo "$r" || made=$?
 scan "$script" "$r" main feature
 rc=$?
-if [ "$rc" -eq 0 ] && ! grep -q "finding:" "$work/out"; then ok "u/clean update merge scans green"; else bad "u/clean update merge (exit $rc)"; fi
+if [ "$made" -ne 0 ]; then bad "u/update fixture"
+elif [ "$rc" -eq 0 ] && ! grep -q "finding:" "$work/out"; then ok "u/clean update merge scans green"; else bad "u/clean update merge (exit $rc)"; fi
 
 echo "== (v) a value planted in an update merge is caught"
 emit openrouter
 r=$(newrepo) || exit 1
 planted=$LINE
 emit telegram
-make_update_repo "$r" "$planted"
+made=0; make_update_repo "$r" "$planted" || made=$?
 emit openrouter
 scan "$script" "$r" main feature
-expect_caught "v/value planted in the update merge" "$RULE" "$VALUE" $?
+rc=$?
+if [ "$made" -ne 0 ]; then bad "v/update fixture"
+else expect_caught "v/value planted in the update merge" "$RULE" "$VALUE" "$rc"; fi
 
 # conflict repo: feature and main both change the same line of shared.conf, and
 # main is merged into feature with a conflict. $2: what the resolution writes to
@@ -383,22 +391,81 @@ if make_conflict_repo "$r" "resolved text" "$LINE"; then
     if grep -Fq "file=$(file_id older.conf) " "$work/out"; then ok "c2/finding names older.conf"; else bad "c2/finding does not name older.conf"; fi
 else bad "c2/conflict fixture"; fi
 
+# A rule whose own path regex is anchored at the start does not match the name
+# "b/<path>" of the remerge view. The passes against the parents use the real
+# name, so the rule still fires there and needs no b/-tolerant form (#770).
+# make_anchored_config FILE: CONFIG plus such a rule for shared.conf.
+make_anchored_config() {
+    cat "$config" - >"$1" <<'TOML'
+
+[[rules]]
+id = "anchored-path"
+path = '''^shared\.conf$'''
+regex = '''anchored-canary-[0-9]{6}'''
+TOML
+}
+
+echo "== (c3) a rule with a start-anchored path fires on a conflicted file"
+make_anchored_config "$work/anchored.toml"
+anchored_value="anchored-canary-$(printf '%s' 481516)"
+r=$(newrepo) || exit 1
+if make_conflict_repo "$r" "$anchored_value"; then
+    scan "$script" "$r" main feature "$work/empty-policy" "$work/anchored.toml"
+    expect_caught "c3/start-anchored path rule" anchored-path "$anchored_value" $?
+else bad "c3/conflict fixture"; fi
+
 # Path allowlists and the b/ prefix: a conflicted remerge names a file
 # "b/<path>" (see (c)), so a path regex that matches "b/X" but not "X" would
-# allowlist a root path X there. For every paths/path regex in CONFIG and a
-# sample of paths, match("b/"+X) must imply match(X). PCRE approximates Go RE2
-# for these patterns.
-# path_regexes CFG: every paths/path regex, one per line.
+# allowlist a root path X there. For every paths/path regex in CONFIG,
+# match("b/"+X) must imply match(X). Two checks, both on the regexes of a real
+# TOML parse: a sample of paths (PCRE approximates Go RE2 for these patterns),
+# and the regex text itself, because samples only show what they contain.
+# path_regexes CFG: every paths/path regex, one per line; fails when the file
+# does not parse or extends another config, whose regexes are not visible here.
+# Gitleaks reads keys without regard to case.
 path_regexes() {
-    awk '/^[[:space:]]*paths[[:space:]]*=[[:space:]]*\[/{f=1} f{print} f && /\]/{f=0} /^[[:space:]]*path[[:space:]]*=/{print}' "$1" |
-        grep -oP "'''.*?'''" | sed "s/^'''//; s/'''\$//"
+    python3 -I - "$1" <<'PY'
+import sys
+import tomllib
+
+
+def walk(node):
+    if isinstance(node, list):
+        for item in node:
+            yield from walk(item)
+    elif isinstance(node, dict):
+        for key, value in node.items():
+            if key.lower() == "path":
+                yield value
+            elif key.lower() == "paths":
+                yield from value
+            else:
+                yield from walk(value)
+
+
+with open(sys.argv[1], "rb") as f:
+    config = tomllib.load(f)
+if "extend" in map(str.lower, config):
+    sys.exit("error: [extend] adds path regexes this check cannot see")
+found = list(walk(config))
+if any("\n" in regex for regex in found):
+    sys.exit("error: a path regex spans lines")
+for regex in found:
+    print(regex)
+PY
 }
-# path_regex_count CFG: the same count by another route (sed ranges, quote pairs).
-path_regex_count() {
-    local in_lists single
-    in_lists=$(sed -n '/^[[:space:]]*paths[[:space:]]*=[[:space:]]*\[/,/\]/p' "$1" | grep -o "'''" | wc -l)
-    single=$(grep -cE "^[[:space:]]*path[[:space:]]*=[[:space:]]*'''" "$1" || true)
-    echo $((in_lists / 2 + single))
+# safe_form RE: true when the text of RE proves the rule above for every X.
+# Accepted: an optional (?i); an optional start "^" or "(?:^|/)"; an optional
+# "[^/]+"; then one required literal other than "b" and "/"; then anything
+# without a top-level "|" or a special group. Such a match cannot use the added
+# "b/": the literal is neither of its characters, "[^/]+" cannot cross the "/",
+# and a "/" matched by "(?:^|/)" becomes the start of X. Anything else is
+# reported, even if harmless: rewrite the regex or extend the proof.
+safe_form() {
+    local head tail
+    head='(\(\?i\))?(\^|\((\?:)?\^\|\\?/\))?(\[\^\\?/\]\+)?(\\\.|[ac-zAC-Z0-9_])(?![?*{])'
+    tail='(?<atom>[^\\()\[|]|\\[^Q]|\[\^?\]?([^\]\\]|\\[^Q])*\]|\((\?:|(?!\?))((?&atom)|\|)*\))*'
+    printf '%s\n' "$1" | grep -qP -- "^$head$tail\$"
 }
 # rx_match RE STRING: 0 match, 1 no match; a matcher error (exit > 1) prints an
 # error line, which the callers treat as a failure.
@@ -408,43 +475,80 @@ rx_match() {
     if [ "$rc" -gt 1 ]; then echo "error: grep -P exited $rc on /$1/" >&2; echo "matcher-error: $1"; return 2; fi
     return "$rc"
 }
-# b_prefix_violations CFG: one line per violation or matcher error; empty means none.
+# b_prefix_violations CFG: one line per violation, unproven regex, matcher error
+# or parse error; empty means none.
 b_prefix_violations() {
-    local cfg=$1 re x rb rx
+    local cfg=$1 regexes re x rb rx
     local samples=(vendor/x.go README docs/a.md app.conf tests/fixtures/f.json a.bb x.inc
         main.tf infra/a.hcl ci.yml .github/workflows/check.yml nuget.config cert.p12 sub/cert.pfx
         index.php go.sum package-lock.json node_modules/m/i.js shared.conf)
-    path_regexes "$cfg" | while IFS= read -r re; do
+    if ! regexes=$(path_regexes "$cfg"); then echo "parse-error: $cfg"; return; fi
+    [ -n "$regexes" ] || return 0
+    while IFS= read -r re; do
+        safe_form "$re" || echo "unproven: $re"
         for x in "${samples[@]}"; do
             rb=0; rx_match "$re" "b/$x" || rb=$?
             rx=0; rx_match "$re" "$x" || rx=$?
             if [ "$rb" -eq 0 ] && [ "$rx" -eq 1 ]; then echo "violation: $re matches b/$x but not $x"; fi
         done
-    done
+    done <<<"$regexes"
+}
+# reports CFG GREP_ARGS...: true when the check's output for CFG matches. The
+# output is captured first: grep -q on a pipe can end the writer early.
+reports() {
+    local out
+    out=$(b_prefix_violations "$1" 2>/dev/null)
+    shift
+    grep "$@" <<<"$out"
+}
+# plant_paths FILE REST: CONFIG plus one rule with the TOML text REST appended.
+plant_paths() {
+    { cat "$config"; printf "\n[[rules]]\nid = 'planted'\nregex = 'planted-never-matches'\n%s\n" "$2"; } >"$1"
 }
 
 echo "== (p2) path allowlists cannot be widened by the b/ prefix"
-# The Nix check copies the config from the read-only store: write a fresh file.
-cat "$config" >"$work/planted.toml"
-cat >>"$work/planted.toml" <<'TOML'
-
-[[rules]]
-id = "planted"
-regex = '''planted-never-matches'''
-[[rules.allowlists]]
+plant_paths "$work/planted.toml" "[[rules.allowlists]]
 paths = [
     '''^b/vendor/''',
-]
-TOML
-grep -qF "'''^b/vendor/'''" "$work/planted.toml" && ok "p2/planted copy carries the control" || bad "p2/planted copy carries the control"
-n_real=$(path_regexes "$config" | wc -l)
-n_count=$(path_regex_count "$config")
-if [ "$n_real" -gt 0 ] && [ "$n_real" -eq "$n_count" ]; then ok "p2/every path regex is extracted ($n_real)"; else bad "p2/extracted $n_real path regexes, the file has $n_count"; fi
-if [ "$(path_regexes "$work/planted.toml" | wc -l)" -eq $((n_real + 1)) ]; then ok "p2/the planted regex is extracted"; else bad "p2/the planted regex is not extracted"; fi
-if b_prefix_violations "$work/planted.toml" | grep -q "^violation: \^b/vendor/ "; then ok "p2/a planted ^b/vendor/ allowlist is flagged"; else bad "p2/a planted ^b/vendor/ allowlist was not flagged"; fi
+]"
+if real_regexes=$(path_regexes "$config") && [ -n "$real_regexes" ]; then ok "p2/path regexes are read from the config ($(wc -l <<<"$real_regexes"))"; else bad "p2/no path regex read from the config"; fi
+if reports "$work/planted.toml" -q "^violation: \^b/vendor/ "; then ok "p2/a planted ^b/vendor/ allowlist is flagged"; else bad "p2/a planted ^b/vendor/ allowlist was not flagged"; fi
+
+# Every way TOML can write a path regex must reach the check, not only the
+# ones the current file uses.
+plant_paths "$work/forms.toml" "path = \"^b/basic/\"
+allowlists = [ { paths = ['^b/inline/', \"^b/inline2/\"] } ]
+[[rules]]
+id = 'planted2'
+regex = 'planted-never-matches'
+\"Path\" = '^b/quoted-key/'
+[[rules.allowlists]]
+paths = [
+    '''^b/[]x]/''', # ] in a class and in a comment
+    '^b/after-bracket/',
+]"
+want=$(printf '%s\n' "$real_regexes" '^b/basic/' '^b/inline/' '^b/inline2/' '^b/quoted-key/' '^b/[]x]/' '^b/after-bracket/')
+if [ "$(path_regexes "$work/forms.toml")" = "$want" ]; then ok "p2/every TOML form of a path regex is read"; else bad "p2/a TOML form of a path regex is missed"; fi
+printf 'paths = [\n' >"$work/broken.toml"
+if reports "$work/broken.toml" -q '^parse-error: '; then ok "p2/an unreadable config is an error"; else bad "p2/an unreadable config passes"; fi
+printf '[extend]\nuseDefault = true\n' >"$work/extend.toml"
+if reports "$work/extend.toml" -q '^parse-error: '; then ok "p2/an extended config is an error"; else bad "p2/an extended config passes"; fi
+
+# No sample starts with secrets/, so only the regex text can show this one.
+plant_paths "$work/unsampled.toml" "path = '^b/secrets/'"
+if [ "$(b_prefix_violations "$work/unsampled.toml")" = 'unproven: ^b/secrets/' ]; then ok "p2/a path outside the samples is flagged"; else bad "p2/a path outside the samples is not flagged"; fi
+for re in 'b/x' '/x/' 'a?b/x' '^a*b/x' '^../x' '^[a-z]/x' '(?:^|/)b/x' 'x|^b/y' '(?:x|^b/y)' '(?<=b/)x' '\bx' '^(?:b/)?x' '[^/]+/x' '\Qx\E|^b/y' 'x(?i)' ''; do
+    if safe_form "$re"; then bad "p2/unsafe form accepted: $re"; else ok "p2/unproven form refused: $re"; fi
+done
+for re in '^vendor/' '(^|/)x/(?:a|b)$' '[^/]+\.p12$' '^shared\.conf$' '\.[jt]sx?$'; do
+    if safe_form "$re"; then ok "p2/safe form accepted: $re"; else bad "p2/safe form refused: $re"; fi
+done
+
 rx_match '(' x >/dev/null 2>&1; [ "$?" -eq 2 ] && ok "p2/a matcher error is not read as no match" || bad "p2/a matcher error is read as no match"
+plant_paths "$work/matcher.toml" "path = '''('''"
+if reports "$work/matcher.toml" -qFx 'matcher-error: ('; then ok "p2/a matcher error in a config is reported"; else bad "p2/a matcher error in a config is not reported"; fi
 real=$(b_prefix_violations "$config")
-if [ -z "$real" ]; then ok "p2/no path allowlist in .gitleaks.toml matches b/X without X"; else bad "p2/path allowlist widened by b/ or matcher error: $real"; fi
+if [ -z "$real" ]; then ok "p2/no path allowlist in .gitleaks.toml matches b/X without X"; else bad "p2/path allowlist widened by b/, unproven or unreadable: $real"; fi
 
 # shape repo: a feature branch with a value in an older commit (older.conf),
 # then main is merged in with a conflict of shape $2, resolved by keeping the
@@ -916,6 +1020,18 @@ if [ "$rc" -eq 0 ] && grep -q '^::warning::' "$work/out" && grep -q 'commits to 
     && grep -q '.gitleaksignore' "$work/summary" && grep -qF -- "- 2026-01-02" "$work/summary"; then
     ok "t: warning, commit count and summary present"
 else bad "t: tripwire (rc=$rc)"; fi
+for wf in check.yml secret-scan.yml; do
+    w=$(newrepo) || exit 1
+    mkdir -p "$w/.github/workflows"
+    printf 'name: changed\n' >"$w/.github/workflows/$wf"
+    git -C "$w" add -A && git -C "$w" commit -q -m workflow
+    GITHUB_STEP_SUMMARY=$work/wf-summary-$wf scan "$script" "$w" HEAD~1 HEAD
+    rc=$?
+    if [ "$rc" -eq 0 ] && grep '^::warning::' "$work/out" | grep -qF ".github/workflows/$wf" \
+        && grep -qF -- "- \`.github/workflows/$wf\`" "$work/wf-summary-$wf"; then
+        ok "t: a change to $wf warns"
+    else bad "t: a change to $wf does not warn (rc=$rc)"; fi
+done
 scan "$script" "$r" HEAD HEAD
 [ "$?" -eq 2 ] && ok "t: empty range exits 2" || bad "t: empty range"
 
@@ -1137,6 +1253,17 @@ else
     scan "$mut4" "$r" main feature
     rc=$?
     if [ "$rc" -eq 0 ]; then ok "q2: no-remerge mutant misses the clean re-add (real miss); test detects it"; else bad "q2: no-remerge mutant exited $rc"; fi
+fi
+
+mut5=$work/mutant-nosecondpass.sh
+sed 's|^    second_merges+=("\$m")$|    :|' "$script" >"$mut5"
+r=$(newrepo) || exit 1
+if cmp -s "$script" "$mut5"; then bad "c3: no-second-pass mutant did not apply"
+elif ! make_conflict_repo "$r" "$anchored_value"; then bad "c3: mutant fixture"
+else
+    scan "$mut5" "$r" main feature "$work/empty-policy" "$work/anchored.toml"
+    rc=$?
+    if [ "$rc" -eq 0 ]; then ok "c3: no-second-pass mutant misses the anchored rule (real miss); test detects it"; else bad "c3: no-second-pass mutant exited $rc"; fi
 fi
 
 mut2=$work/mutant-nomerge.sh
