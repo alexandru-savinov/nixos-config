@@ -4,7 +4,13 @@ Run this on the Pi **before any command that can build a Pi system** (`<target>`
 
 Whoever deploys, whether an agent or the owner, runs it on the Pi and reads the result before running anything else.
 
-Every Pi build or switch line anywhere in this repo is subject to this gate; none is a standalone instruction. The bootstrap, install and deploy scripts refuse Pi targets, so a Pi is switched by hand from this runbook only.
+Every Pi build or switch line anywhere in this repo is subject to this gate; none is a standalone instruction. The bootstrap, install and deploy scripts refuse Pi targets. A Pi is switched only by `scripts/rpi5-gate.sh` from this checkout, or by the owner's override below.
+
+**Hard gate 2, as ruled (Mythos, 2026-12-11):**
+
+> Hard gate 2 forbids the bootstrap, install and deploy scripts, and any tool that selects a source other than the local checkout at the recorded HEAD. It does not forbid `scripts/rpi5-gate.sh`, which evaluates only `git+file://<checkout>?rev=<HEAD>`, refuses a dirty tree and takes no ref argument.
+
+`scripts/rpi5-gate.sh` is not in the repository yet. Until it lands, a Pi switch is the owner's override in "Known warnings" below.
 
 **NixOS 26.11 upgrade:** do not switch `rpi5-full` to 26.11 until at least 48 hours after `sancta-choir` has actually switched to it.
 
@@ -19,7 +25,7 @@ A dry run on the Pi itself shows the real plan, for this store and these caches,
 From the checkout you are about to deploy, on the Pi, with `<target>` set to the configuration you will switch (`rpi5` or `rpi5-full`):
 
 ```bash
-sudo nix build --dry-run --no-update-lock-file \
+nix build --dry-run --no-update-lock-file \
   --option narinfo-cache-positive-ttl 0 \
   --option narinfo-cache-negative-ttl 0 \
   --option allow-import-from-derivation false \
@@ -30,8 +36,8 @@ echo "exit: $?"
 **Same checkout, same revision, same target.** Gate and switch run in the same local checkout, with a clean tree (`git status --porcelain` empty), the same `git rev-parse HEAD` and the same `<target>`. Never switch a Pi from a `github:` ref. Record `git rev-parse HEAD` before the gate and check it again just before the switch.
 
 What each part does:
-- **`sudo`** uses the same privilege as the switch, and makes the Nix daemon honour the options.
-- **The two TTL options** make Nix ask the caches again instead of reusing remembered answers, so a recent eviction shows up.
+- **No `sudo`:** on the Pi, `sudo nix build` fails on the checkout, which `nixos` owns (libgit2 ownership), so the dry run runs as `nixos`. The Nix daemon then ignores the two TTL options and says so; see "Dry run without `sudo`" below.
+- **The two TTL options** would make Nix ask the caches again instead of reusing remembered answers, so that a recent eviction shows up. They take effect only for a trusted user. On the Pi, as `nixos`, the daemon ignores them and prints the two warnings below: those warnings show the overrides were ignored, so cached answers stay eligible for reuse.
 - **`allow-import-from-derivation false`** stops evaluation from building anything.
 - **`--no-update-lock-file`** stops Nix from changing the `flake.lock` you reviewed. If Nix reports that it needs to update the lock file, stop: the checkout is not the one you reviewed.
 
@@ -44,7 +50,7 @@ Nix prints up to three lists:
 
 **Stop and do not switch** if any of these happens:
 1. The exit code is not 0, or Nix prints any `error:` line.
-2. Nix prints any `warning:` line that is not exactly identical to a line in the known-warnings list below, for example an unreachable substituter or an ignored setting.
+2. Nix prints any `warning:` line that is not exactly identical to a line in the known-warnings list below, for example an unreachable substituter. The two "not a trusted user" TTL lines are known only under the condition in "Dry run without `sudo`" below.
 3. A "don't know how to build these paths" list appears.
 4. The "will be built" list has **any kernel, firmware or device-tree derivation**. The names below are examples only, not a complete list:
    - kernel: `linux_rpi`, `linux-rpi`, `linux-config-`, `linux-6.`;
@@ -53,10 +59,11 @@ Nix prints up to three lists:
 
    The packaging steps in "Packaging of fetched kernel and firmware" below are the only exception, and only under the condition stated there. The kernel derivation itself (for example `linux_rpi-bcm2712-6.12.47-stable_20250916`, with no `-modules` suffix) and every vendor firmware package are never an exception.
 5. The "will be built" list has **any entry not on the expected list below**, including any entry you cannot classify.
+6. The two "not a trusted user" TTL lines were printed: the gate is not cleared. An agent stops; only the owner proceeds, through the Owner override.
 
 ### Known warnings
 
-**Status: confirm on first run.** This line was seen when the same command was evaluated off the Pi for the current pin; it has not yet been captured on the Pi itself. On the first run on the Pi, check that each warning printed is this line, character for character. If the Pi prints a different line, it is a STOP; add it here only through a reviewed PR.
+**Status: captured on the Pi.** The first gate run on the Pi was on 2026-12-11, at `23e954d`, as the `nixos` user. It printed the evaluation warning below and the two "not a trusted user" lines in the next subsection, and no other `warning:` line.
 
 A warning line may be ignored only if it is **exactly identical** to this line. Nothing in it is a pattern or a placeholder:
 
@@ -64,7 +71,39 @@ A warning line may be ignored only if it is **exactly identical** to this line. 
 evaluation warning: 'system' has been renamed to/replaced by 'stdenv.hostPlatform.system'
 ```
 
-Every other `warning:` line is a STOP, including any substituter warning and this message with any character changed. Record the Pi's exact output on the first run; a line not listed here is added only through a reviewed PR.
+Every other `warning:` line is a STOP, including any substituter warning and this message with any character changed. The two lines in the next subsection are the only exception, and only under the condition stated there. A line not listed here is added only through a reviewed PR.
+
+#### Dry run without `sudo`: the TTL options are ignored
+
+The dry run runs as `nixos`, which is not in `trusted-users` (only `root` is). The Nix daemon then ignores the two TTL options and prints these two lines, each possibly several times. They are known only when the dry run runs without `sudo`, and only if each line is **exactly identical** to one of these:
+
+```text
+warning: ignoring the client-specified setting 'narinfo-cache-negative-ttl', because it is a restricted setting and you are not a trusted user
+warning: ignoring the client-specified setting 'narinfo-cache-positive-ttl', because it is a restricted setting and you are not a trusted user
+```
+
+With `sudo`, these two lines must not appear; if they appear on a `sudo` run, it is a STOP.
+
+**A dry run that prints them does not clear the gate on its own.** They show the TTL overrides were ignored, so the daemon's remembered cache answers stay eligible for reuse: a "present" answer is kept for up to 30 days (`narinfo-cache-positive-ttl` 2592000 on the Pi). A path evicted from the cache since then can still show as "will be fetched". `fallback false` does not stop Nix from then building that path from source. So:
+- **An agent** that sees these two lines stops. It may gather evidence for the owner only by dry runs and reads: it never builds or pre-builds anything, because a build can turn a stale cache entry into a local build, the kernel included. It does not switch the Pi.
+- **The owner** switches through the override below, until `scripts/rpi5-gate.sh` lands.
+
+**Owner override (until `scripts/rpi5-gate.sh` lands).** Only the owner runs this, once per switch:
+1. Clean tree; record `git rev-parse HEAD`.
+2. Dry run as `nixos`; read the plan against rules 1 to 5.
+3. Pre-build the toplevel as `nixos`; record its store path.
+4. Dry run again: nothing to build or fetch.
+5. Save a copy of `/boot/firmware/config.txt`.
+6. `nixos-rebuild switch --flake .#<target> --sudo`.
+7. `/run/current-system` equals the path from step 3; `HEAD` is unchanged; diff `config.txt` against the copy.
+
+Known residual: `nixos-rebuild` evaluates again and may build its own helper (Codex r1, finding 2). The owner accepts this per switch. Step 3 can turn a stale cache entry into a local build, the kernel included; the owner watches the build output and interrupts it if a `building` line names a derivation not in the step-2 plan.
+
+Gate 3 is unchanged: the 48-hour rule for 26.11 stands, and an aggregate-only `firmware` build is an owner question.
+
+#### `scripts/rpi5-gate.sh` (planned): what it will not cover
+
+Not covered: a session that runs `nixos-rebuild`, `nix-env` on the system profile or a garbage collection by hand while the script runs; anyone who already has `nixos` or root; the cache signing keys. The script's lock excludes only other runs of the script.
 
 ### Expected local builds
 

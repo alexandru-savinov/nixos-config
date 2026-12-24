@@ -34,7 +34,7 @@ launch() {
   env BASH_ENV="$work/startup" ENV="$work/startup" PATH="$work/ambient" HOME="$work/ambient" \
     GH_CONFIG_DIR="$work/ambient" GH_TOKEN=ambient-token GH_HOST=other.example \
     GITHUB_TOKEN=ambient-token GH_DEBUG=api GH_REPO=other.example/owner/repo \
-    GH_PROMPT_DISABLED=0 GH_PAGER="$work/ambient/program" PAGER="$work/ambient/program" \
+    GH_PROMPT_DISABLED=0 GH_TELEMETRY=log DO_NOT_TRACK=0 GH_PAGER="$work/ambient/program" PAGER="$work/ambient/program" \
     GH_EDITOR="$work/ambient/program" GIT_EDITOR="$work/ambient/program" \
     VISUAL="$work/ambient/program" EDITOR="$work/ambient/program" \
     GH_BROWSER="$work/ambient/program" BROWSER="$work/ambient/program" \

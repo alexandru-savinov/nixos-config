@@ -40,6 +40,8 @@ int main(int argc, char *argv[])
         "GH_NO_UPDATE_NOTIFIER=1",
         "GH_NO_EXTENSION_UPDATE_NOTIFIER=1",
         "GH_PROMPT_DISABLED=1",
+        /* Telemetry off: gh would spawn an upload process that inherits GH_TOKEN. */
+        "GH_TELEMETRY=0",
         "GH_PAGER=cat",
         "PAGER=cat",
         "GH_EDITOR=" REFUSE_COMMAND,

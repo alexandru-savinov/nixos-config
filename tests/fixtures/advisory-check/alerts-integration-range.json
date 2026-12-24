@@ -1,0 +1,18 @@
+[
+  {
+    "id": "core_dependency",
+    "title": "Core dependency advisory",
+    "created": "2026-12-11T00:06:59.000Z",
+    "integrations": [{ "package": "homeassistant" }],
+    "homeassistant": { "package": "homeassistant", "resolved_in_version": "2026.12.2", "max": "2026.12.2" },
+    "alert_url": "https://alerts.home-assistant.io/alerts/core_dependency/"
+  },
+  {
+    "id": "cloud_service_shutdown",
+    "title": "Integration cloud service shut down",
+    "created": "2026-10-01T00:00:00.000Z",
+    "integrations": [{ "package": "example_cloud" }],
+    "homeassistant": { "package": "homeassistant", "min": "2024.1.0" },
+    "alert_url": "https://alerts.home-assistant.io/alerts/cloud_service_shutdown/"
+  }
+]

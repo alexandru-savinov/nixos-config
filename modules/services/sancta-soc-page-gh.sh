@@ -89,6 +89,8 @@ unset HTTPS_PROXY HTTP_PROXY ALL_PROXY NO_PROXY https_proxy http_proxy all_proxy
 unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
 export GH_CONFIG_DIR="$gh_config" GH_HOST=github.com
 export GH_PAGER=cat PAGER=cat GH_NO_UPDATE_NOTIFIER=1
+# Telemetry off: gh would otherwise spawn an upload process with this environment.
+export GH_TELEMETRY=0
 
 # hosts.yml points to this pipe in gh's process. Keep the token out of argv,
 # credential files created by gh, and the crash environment systemd journals.

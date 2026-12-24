@@ -1,0 +1,26 @@
+[
+  {
+    "id": "live_shape",
+    "title": "Live-feed shape: min and affected_from_version both present and equal",
+    "created": "2026-12-01T00:00:00.000Z",
+    "integrations": [{ "package": "bmw_connected_drive" }],
+    "homeassistant": { "package": "homeassistant", "affected_from_version": "2024.1.0", "min": "2024.1.0" },
+    "alert_url": "https://alerts.home-assistant.io/alerts/live_shape/"
+  },
+  {
+    "id": "affected_only_open",
+    "title": "Only affected_from_version, no upper bound",
+    "created": "2026-12-02T00:00:00.000Z",
+    "integrations": [{ "package": "homeassistant" }],
+    "homeassistant": { "package": "homeassistant", "affected_from_version": "2025.3.0" },
+    "alert_url": "https://alerts.home-assistant.io/alerts/affected_only_open/"
+  },
+  {
+    "id": "affected_only_ranged",
+    "title": "Only affected_from_version as the lower bound, with a fix version",
+    "created": "2026-12-03T00:00:00.000Z",
+    "integrations": [{ "package": "homeassistant" }],
+    "homeassistant": { "package": "homeassistant", "affected_from_version": "2025.3.0", "resolved_in_version": "2025.6.0" },
+    "alert_url": "https://alerts.home-assistant.io/alerts/affected_only_ranged/"
+  }
+]

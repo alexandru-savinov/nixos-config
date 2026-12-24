@@ -516,8 +516,16 @@ pkgs.testers.nixosTest {
           stub = f"n8n-route-stub-{mode}"
           stop_n8n()
           machine.succeed(f"rm -f {DB} {DB}-wal {DB}-shm {DB}-journal")
+          # The port must belong to this stub: a listener left over from an earlier run
+          # would answer with the wrong mode while this one dies on EADDRINUSE. So the
+          # port must be free first, and the listener must be this unit's main process.
+          machine.wait_for_closed_port(5699, timeout=30)
           machine.succeed(f"systemd-run --unit={stub} /run/current-system/sw/bin/python3 /etc/n8n-route-stub.py {mode}")
-          machine.wait_for_open_port(5699)
+          machine.wait_until_succeeds(
+              f"pid=$(systemctl show -p MainPID --value {stub}.service) && [ \"$pid\" -gt 0 ] && "
+              f"/run/current-system/sw/bin/ss -Hltnp 'sport = :5699' | grep -q \"pid=$pid,\"",
+              timeout=60,
+          )
           machine.succeed(f"{ipt} {redirect.replace('OUTPUT', '-I OUTPUT')}")
           try:
               machine.succeed("systemctl reset-failed n8n-setup.service n8n.service n8n-admin.service")
@@ -537,7 +545,14 @@ pkgs.testers.nixosTest {
               assert login_eventually("/etc/n8n-admin-password"), "no login after the stubbed first start"
           finally:
               machine.execute(f"{ipt} {redirect.replace('OUTPUT', '-D OUTPUT')}")
-              machine.execute(f"systemctl stop {stub}-restore.timer {stub}.service; systemctl reset-failed {stub}.service {stub}-restore.service")
+              # One unit per call: the restore timer is gone once it has fired, and a
+              # stop that names a unit that is not loaded enqueues nothing, so the
+              # stub would keep the port.
+              for unit in (f"{stub}.service", f"{stub}-restore.timer"):
+                  machine.execute(f"systemctl stop {unit}")
+              for unit in (f"{stub}.service", f"{stub}-restore.service"):
+                  machine.execute(f"systemctl reset-failed {unit}")
+              machine.wait_for_closed_port(5699, timeout=30)
       # Routes 404 for 70 s after the first owner-setup request (the old 60 s retry gave up).
       check("slow first start keeps n8n", lambda: stubbed_first_start("404", 70))
       # Owner setup answers 200 with no user for 10 s (n8n mid-migration): not done, retried.

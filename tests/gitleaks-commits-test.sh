@@ -292,6 +292,433 @@ make_merge_repo "$r"
 scan "$script" "$r" "$b" HEAD
 expect_caught "m/merge-only" "$RULE" "$VALUE" $?
 
+# update repo: the value lands on main; a feature branch is then updated from
+# main by a merge. The PR range is main..feature, so the value itself is outside
+# it and only the merge commit is scanned. $2: extra content added in the merge.
+make_update_repo() {
+    git -C "$1" checkout -q -b feature
+    printf 'f\n' >"$1/feature.txt"
+    git -C "$1" add -A && git -C "$1" commit -q -m feature
+    git -C "$1" checkout -q main
+    printf '%s\n' "$LINE" >"$1/main.conf"
+    git -C "$1" add -A && git -C "$1" commit -q -m "msg-sentinel main"
+    git -C "$1" checkout -q feature
+    git -C "$1" merge -q --no-ff --no-commit main >/dev/null 2>&1
+    if [ -n "${2:-}" ]; then
+        printf '%s\n' "$2" >"$1/planted.conf"
+        git -C "$1" add -A
+    fi
+    git -C "$1" commit -q -m update
+}
+
+echo "== (u) a clean update merge from main is not a new value"
+emit openrouter
+r=$(newrepo) || exit 1
+make_update_repo "$r"
+scan "$script" "$r" main feature
+rc=$?
+if [ "$rc" -eq 0 ] && ! grep -q "finding:" "$work/out"; then ok "u/clean update merge scans green"; else bad "u/clean update merge (exit $rc)"; fi
+
+echo "== (v) a value planted in an update merge is caught"
+emit openrouter
+r=$(newrepo) || exit 1
+planted=$LINE
+emit telegram
+make_update_repo "$r" "$planted"
+emit openrouter
+scan "$script" "$r" main feature
+expect_caught "v/value planted in the update merge" "$RULE" "$VALUE" $?
+
+# conflict repo: feature and main both change the same line of shared.conf, and
+# main is merged into feature with a conflict. $2: what the resolution writes to
+# shared.conf. $3 (optional): a line committed earlier on feature in older.conf.
+make_conflict_repo() {
+    printf 'base\n' >"$1/shared.conf"
+    git -C "$1" add -A && git -C "$1" commit -q -m shared
+    git -C "$1" checkout -q -b feature
+    if [ -n "${3:-}" ]; then
+        printf '%s\n' "$3" >"$1/older.conf"
+        git -C "$1" add -A && git -C "$1" commit -q -m "msg-sentinel older"
+    fi
+    printf 'feature side\n' >"$1/shared.conf"
+    git -C "$1" add -A && git -C "$1" commit -q -m feature
+    git -C "$1" checkout -q main
+    printf 'main side\n' >"$1/shared.conf"
+    git -C "$1" add -A && git -C "$1" commit -q -m mainline
+    git -C "$1" checkout -q feature
+    if git -C "$1" merge -q --no-ff --no-commit main >/dev/null 2>&1; then
+        echo "error: the conflict fixture merged cleanly" >&2
+        return 1
+    fi
+    printf '%s\n' "$2" >"$1/shared.conf"
+    git -C "$1" add -A
+    git -C "$1" commit -q -m "msg-sentinel resolve"
+}
+
+echo "== (c) a value planted in a conflict resolution is caught"
+emit openrouter
+r=$(newrepo) || exit 1
+if make_conflict_repo "$r" "$LINE"; then
+    scan "$script" "$r" main feature
+    rc=$?
+    expect_caught "c/value planted in a conflict resolution" "$RULE" "$VALUE" "$rc"
+    # In the remerge view Gitleaks names a conflicted file "b/<path>" (a
+    # "remerge CONFLICT (...)" line ends the diff header and the name comes from
+    # "diff --git"); the conflicted-file pass names it "<path>". The scanner maps
+    # the "b/" name back to the conflicted path of that merge, so the finding,
+    # its key and any exception use "shared.conf", and it is reported once.
+    if grep -Fq "file=$(file_id shared.conf) " "$work/out" && ! grep -Fq "file=$(file_id b/shared.conf) " "$work/out"; then
+        ok "c/finding names shared.conf (normalised key)"
+    else bad "c/finding is not normalised to shared.conf"; fi
+    if [ "$(grep -c "finding:" "$work/out")" -eq 1 ]; then ok "c/reported once"; else bad "c/reported $(grep -c "finding:" "$work/out") times"; fi
+else bad "c/conflict fixture"; fi
+
+echo "== (c2) the scan continues past a conflicted merge"
+emit openrouter
+r=$(newrepo) || exit 1
+if make_conflict_repo "$r" "resolved text" "$LINE"; then
+    scan "$script" "$r" main feature
+    rc=$?
+    expect_caught "c2/value in an older commit after a conflicted merge" "$RULE" "$VALUE" "$rc"
+    if grep -Fq "file=$(file_id older.conf) " "$work/out"; then ok "c2/finding names older.conf"; else bad "c2/finding does not name older.conf"; fi
+else bad "c2/conflict fixture"; fi
+
+# Path allowlists and the b/ prefix: a conflicted remerge names a file
+# "b/<path>" (see (c)), so a path regex that matches "b/X" but not "X" would
+# allowlist a root path X there. For every paths/path regex in CONFIG and a
+# sample of paths, match("b/"+X) must imply match(X). PCRE approximates Go RE2
+# for these patterns.
+# path_regexes CFG: every paths/path regex, one per line.
+path_regexes() {
+    awk '/^[[:space:]]*paths[[:space:]]*=[[:space:]]*\[/{f=1} f{print} f && /\]/{f=0} /^[[:space:]]*path[[:space:]]*=/{print}' "$1" |
+        grep -oP "'''.*?'''" | sed "s/^'''//; s/'''\$//"
+}
+# path_regex_count CFG: the same count by another route (sed ranges, quote pairs).
+path_regex_count() {
+    local in_lists single
+    in_lists=$(sed -n '/^[[:space:]]*paths[[:space:]]*=[[:space:]]*\[/,/\]/p' "$1" | grep -o "'''" | wc -l)
+    single=$(grep -cE "^[[:space:]]*path[[:space:]]*=[[:space:]]*'''" "$1" || true)
+    echo $((in_lists / 2 + single))
+}
+# rx_match RE STRING: 0 match, 1 no match; a matcher error (exit > 1) prints an
+# error line, which the callers treat as a failure.
+rx_match() {
+    local rc=0
+    printf '%s\n' "$2" | grep -qP -- "$1" || rc=$?
+    if [ "$rc" -gt 1 ]; then echo "error: grep -P exited $rc on /$1/" >&2; echo "matcher-error: $1"; return 2; fi
+    return "$rc"
+}
+# b_prefix_violations CFG: one line per violation or matcher error; empty means none.
+b_prefix_violations() {
+    local cfg=$1 re x rb rx
+    local samples=(vendor/x.go README docs/a.md app.conf tests/fixtures/f.json a.bb x.inc
+        main.tf infra/a.hcl ci.yml .github/workflows/check.yml nuget.config cert.p12 sub/cert.pfx
+        index.php go.sum package-lock.json node_modules/m/i.js shared.conf)
+    path_regexes "$cfg" | while IFS= read -r re; do
+        for x in "${samples[@]}"; do
+            rb=0; rx_match "$re" "b/$x" || rb=$?
+            rx=0; rx_match "$re" "$x" || rx=$?
+            if [ "$rb" -eq 0 ] && [ "$rx" -eq 1 ]; then echo "violation: $re matches b/$x but not $x"; fi
+        done
+    done
+}
+
+echo "== (p2) path allowlists cannot be widened by the b/ prefix"
+# The Nix check copies the config from the read-only store: write a fresh file.
+cat "$config" >"$work/planted.toml"
+cat >>"$work/planted.toml" <<'TOML'
+
+[[rules]]
+id = "planted"
+regex = '''planted-never-matches'''
+[[rules.allowlists]]
+paths = [
+    '''^b/vendor/''',
+]
+TOML
+grep -qF "'''^b/vendor/'''" "$work/planted.toml" && ok "p2/planted copy carries the control" || bad "p2/planted copy carries the control"
+n_real=$(path_regexes "$config" | wc -l)
+n_count=$(path_regex_count "$config")
+if [ "$n_real" -gt 0 ] && [ "$n_real" -eq "$n_count" ]; then ok "p2/every path regex is extracted ($n_real)"; else bad "p2/extracted $n_real path regexes, the file has $n_count"; fi
+if [ "$(path_regexes "$work/planted.toml" | wc -l)" -eq $((n_real + 1)) ]; then ok "p2/the planted regex is extracted"; else bad "p2/the planted regex is not extracted"; fi
+if b_prefix_violations "$work/planted.toml" | grep -q "^violation: \^b/vendor/ "; then ok "p2/a planted ^b/vendor/ allowlist is flagged"; else bad "p2/a planted ^b/vendor/ allowlist was not flagged"; fi
+rx_match '(' x >/dev/null 2>&1; [ "$?" -eq 2 ] && ok "p2/a matcher error is not read as no match" || bad "p2/a matcher error is read as no match"
+real=$(b_prefix_violations "$config")
+if [ -z "$real" ]; then ok "p2/no path allowlist in .gitleaks.toml matches b/X without X"; else bad "p2/path allowlist widened by b/ or matcher error: $real"; fi
+
+# shape repo: a feature branch with a value in an older commit (older.conf),
+# then main is merged in with a conflict of shape $2, resolved by keeping the
+# feature side, and the same merge adds zlater.conf with $3. Header-only remerge
+# entries (no ---/+++ pair) must not hide later files or older commits.
+make_shape_repo() {
+    local d=$1 shape=$2 value=$3
+    case $shape in
+    modify-delete) printf 'base\n' >"$d/gone.conf" ;;
+    rename-delete) printf 'base\nmore\nlines\n' >"$d/r.conf" ;;
+    file-dir) : ;;
+    esac
+    git -C "$d" add -A && git -C "$d" commit -q --allow-empty -m shape-base
+    git -C "$d" checkout -q -b feature
+    printf '%s\n' "$value" >"$d/older.conf"
+    git -C "$d" add -A && git -C "$d" commit -q -m "msg-sentinel older"
+    case $shape in
+    modify-delete) printf 'feature edit\n' >"$d/gone.conf" ;;
+    rename-delete) git -C "$d" mv r.conf r2.conf ;;
+    file-dir) printf 'file\n' >"$d/fd" ;;
+    esac
+    git -C "$d" add -A && git -C "$d" commit -q -m feature-side
+    git -C "$d" checkout -q main
+    case $shape in
+    modify-delete) git -C "$d" rm -q gone.conf ;;
+    rename-delete) git -C "$d" rm -q r.conf ;;
+    file-dir) mkdir "$d/fd" && printf 'dir\n' >"$d/fd/x" && git -C "$d" add -A ;;
+    esac
+    git -C "$d" commit -q -m main-side
+    git -C "$d" checkout -q feature
+    if git -C "$d" merge -q --no-ff --no-commit main >/dev/null 2>&1; then
+        echo "error: the $shape fixture merged cleanly" >&2
+        return 1
+    fi
+    git -C "$d" add -A
+    printf '%s\n' "$value" >"$d/zlater.conf"
+    git -C "$d" add -A
+    git -C "$d" commit -q -m "msg-sentinel resolve"
+    git -C "$d" rev-list --min-parents=2 main..feature | grep -q . || { echo "error: no merge in $shape" >&2; return 1; }
+}
+
+echo "== (h) header-only conflict entries do not hide later files or older commits"
+for shape in modify-delete rename-delete file-dir; do
+    emit openrouter
+    r=$(newrepo) || exit 1
+    if make_shape_repo "$r" "$shape" "$LINE"; then
+        scan "$script" "$r" main feature
+        rc=$?
+        expect_caught "h/$shape: caught" "$RULE" "$VALUE" "$rc"
+        for f in zlater.conf older.conf; do
+            if grep -Fq "file=$(file_id "$f") " "$work/out"; then ok "h/$shape: $f scanned"; else bad "h/$shape: $f not scanned"; fi
+        done
+    else bad "h/$shape fixture"; fi
+done
+
+# restore repo (review P1): the value is in the base, main removes it, a feature
+# branch from before the removal edits an adjacent line, and a merge with main as
+# the FIRST parent resolves the conflict by keeping the value. The value comes back
+# to main through that merge and must be reported.
+echo "== (r) a value restored by a conflict resolution is caught"
+emit openrouter
+r=$(newrepo) || exit 1
+printf '%s\nline2\n' "$LINE" >"$r/tok.conf"
+git -C "$r" add -A && git -C "$r" commit -q -m "msg-sentinel base"
+git -C "$r" checkout -q -b old
+printf '%s\nline2 old side\n' "$LINE" >"$r/tok.conf"
+git -C "$r" add -A && git -C "$r" commit -q -m old-side
+git -C "$r" checkout -q main
+printf 'line2 main side\n' >"$r/tok.conf"
+git -C "$r" add -A && git -C "$r" commit -q -m remove
+git -C "$r" checkout -q -b restore
+if git -C "$r" merge -q --no-ff --no-commit old >/dev/null 2>&1; then
+    bad "r/fixture merged cleanly"
+else
+    printf '%s\nline2 main side\n' "$LINE" >"$r/tok.conf"
+    git -C "$r" add -A && git -C "$r" commit -q -m "msg-sentinel restore"
+    scan "$script" "$r" main restore
+    expect_caught "r/value restored by a conflict resolution" "$RULE" "$VALUE" $?
+fi
+
+# restore-by-shape repo: the value is in s.conf on the base; main deletes the
+# file; an `old` branch from before the deletion edits (or renames) it; a
+# `restore` branch off main merges `old` with main as the FIRST parent and keeps
+# old's file. The remerge view has a header-only entry for it, so the value must
+# come from the conflicted-file pass.
+make_restore_shape() {
+    local d=$1 shape=$2
+    printf 'keep\n%s\nmore\n' "$LINE" >"$d/s.conf"
+    git -C "$d" add -A && git -C "$d" commit -q -m "msg-sentinel base"
+    git -C "$d" checkout -q -b old
+    case $shape in
+    modify-delete) printf 'keep old\n%s\nmore\n' "$LINE" >"$d/s.conf" ;;
+    rename-delete) git -C "$d" mv s.conf s2.conf ;;
+    esac
+    git -C "$d" add -A && git -C "$d" commit -q -m old-side
+    git -C "$d" checkout -q main
+    git -C "$d" rm -q s.conf && git -C "$d" commit -q -m remove
+    git -C "$d" checkout -q -b restore
+    if git -C "$d" merge -q --no-ff --no-commit old >/dev/null 2>&1; then
+        echo "error: the $shape restore merged cleanly" >&2
+        return 1
+    fi
+    git -C "$d" add -A && git -C "$d" commit -q -m "msg-sentinel restore"
+}
+for shape in modify-delete rename-delete; do
+    echo "== (r-$shape) a value restored through a $shape conflict is caught"
+    emit openrouter
+    r=$(newrepo) || exit 1
+    if make_restore_shape "$r" "$shape"; then
+        scan "$script" "$r" main restore
+        expect_caught "r-$shape/value restored through a header-only conflict" "$RULE" "$VALUE" $?
+    else bad "r-$shape/fixture"; fi
+done
+
+echo "== (r-diff3) a base line restored under conflictStyle=diff3 is caught"
+emit openrouter
+r=$(newrepo) || exit 1
+git -C "$r" config merge.conflictStyle diff3
+printf 'top\n%s\nbottom\n' "$LINE" >"$r/t.conf"
+git -C "$r" add -A && git -C "$r" commit -q -m "msg-sentinel base"
+git -C "$r" checkout -q -b old
+printf 'top old\nbottom\n' >"$r/t.conf"
+git -C "$r" add -A && git -C "$r" commit -q -m old-side
+git -C "$r" checkout -q main
+printf 'top main\nbottom\n' >"$r/t.conf"
+git -C "$r" add -A && git -C "$r" commit -q -m remove
+git -C "$r" checkout -q -b restore
+if git -C "$r" merge -q --no-ff --no-commit old >/dev/null 2>&1; then
+    bad "r-diff3/fixture merged cleanly"
+else
+    printf 'top main\n%s\nbottom\n' "$LINE" >"$r/t.conf"
+    git -C "$r" add -A && git -C "$r" commit -q -m "msg-sentinel restore"
+    scan "$script" "$r" main restore
+    expect_caught "r-diff3/base line restored by the resolution" "$RULE" "$VALUE" $?
+fi
+
+# guard repo: an update merge from main conflicts in a.conf, while main also
+# gained a value in the clean file b.conf. Only conflicted files get the
+# first-parent pass, so b.conf (main's own content) must not be reported.
+make_guard_repo() {
+    local d=$1
+    printf 'base\n' >"$d/a.conf"
+    git -C "$d" add -A && git -C "$d" commit -q -m guard-base
+    git -C "$d" checkout -q -b feature
+    printf 'feature side\n' >"$d/a.conf"
+    git -C "$d" add -A && git -C "$d" commit -q -m feature
+    git -C "$d" checkout -q main
+    printf 'main side\n' >"$d/a.conf"
+    printf '%s\n' "$LINE" >"$d/b.conf"
+    git -C "$d" add -A && git -C "$d" commit -q -m "msg-sentinel main"
+    git -C "$d" checkout -q feature
+    if git -C "$d" merge -q --no-ff --no-commit main >/dev/null 2>&1; then
+        echo "error: the guard fixture merged cleanly" >&2
+        return 1
+    fi
+    printf 'resolved\n' >"$d/a.conf"
+    git -C "$d" add -A && git -C "$d" commit -q -m update
+}
+echo "== (g) an update merge with a conflict elsewhere does not re-report main's values"
+emit openrouter
+r=$(newrepo) || exit 1
+if make_guard_repo "$r"; then
+    scan "$script" "$r" main feature
+    rc=$?
+    if [ "$rc" -eq 0 ] && ! grep -q "finding:" "$work/out"; then ok "g/conflicting update merge scans green"; else bad "g/conflicting update merge (exit $rc)"; fi
+else bad "g/fixture"; fi
+
+# A git shim for the fail-closed cases: it changes only `git merge-tree`.
+shim=$work/shim-bin
+mkdir -p "$shim"
+real_git=$(command -v git)
+make_shim() { # MODE: fail (exit 128) or clean (print a tree id, exit 0)
+    {
+        printf '#!%s\n' "$BASH"
+        printf 'if [ "${1:-}" = merge-tree ]; then\n'
+        if [ "$1" = fail ]; then printf '    exit 128\n'; else printf '    printf "%%s\\0" 4b825dc642cb6eb9a060e54bf8d69288fbee4904; exit 0\n'; fi
+        printf 'fi\nexec %s "$@"\n' "$real_git"
+    } >"$shim/git"
+    chmod +x "$shim/git"
+}
+echo "== (z) the conflicted-file pass fails closed"
+emit openrouter
+r=$(newrepo) || exit 1
+make_conflict_repo "$r" "resolved text" >/dev/null 2>&1
+make_shim fail
+(cd "$r" && PATH="$shim:$PATH" "$BASH" "$script" main feature "$config" "$work/empty-policy") >"$work/out" 2>&1
+rc=$?
+if [ "$rc" -eq 2 ] && grep -q "merge-tree failed" "$work/out"; then ok "z/a failing merge-tree stops the scan"; else bad "z/a failing merge-tree (exit $rc)"; fi
+make_shim clean
+(cd "$r" && PATH="$shim:$PATH" "$BASH" "$script" main feature "$config" "$work/empty-policy") >"$work/out" 2>&1
+rc=$?
+if [ "$rc" -eq 2 ] && grep -q "conflict but no conflicted files" "$work/out"; then ok "z/a conflicted merge with an empty file list stops the scan"; else bad "z/empty conflicted list (exit $rc)"; fi
+emit openrouter
+r=$(newrepo) || exit 1
+printf 'base\n' >"$r/x y.conf"
+git -C "$r" add -A && git -C "$r" commit -q -m spaced
+git -C "$r" checkout -q -b feature
+printf 'feature\n' >"$r/x y.conf"; git -C "$r" add -A && git -C "$r" commit -q -m f
+git -C "$r" checkout -q main
+printf 'main\n' >"$r/x y.conf"; git -C "$r" add -A && git -C "$r" commit -q -m m
+git -C "$r" checkout -q feature
+git -C "$r" merge -q --no-ff --no-commit main >/dev/null 2>&1
+printf 'resolved\n' >"$r/x y.conf"; git -C "$r" add -A && git -C "$r" commit -q -m update
+scan "$script" "$r" main feature
+rc=$?
+if [ "$rc" -eq 2 ] && grep -q "unsafe conflicted file name" "$work/out"; then ok "z/an unsafe conflicted file name stops the scan"; else bad "z/unsafe conflicted name (exit $rc)"; fi
+
+echo "== (r-mirror) a value kept by the first parent through a conflict is caught"
+# (r) with the parents swapped: the value is in the base, main removes it and
+# edits the next line, the feature branch edits that line too, then merges main
+# (feature first) and keeps its own side, value included. The value is
+# unchanged against the first parent, so only the second parent shows it.
+emit openrouter
+r=$(newrepo) || exit 1
+printf '%s\nline2\n' "$LINE" >"$r/tok.conf"
+git -C "$r" add -A && git -C "$r" commit -q -m "msg-sentinel base"
+git -C "$r" checkout -q -b feature
+printf '%s\nline2 feature\n' "$LINE" >"$r/tok.conf"
+git -C "$r" add -A && git -C "$r" commit -q -m feature-side
+git -C "$r" checkout -q main
+printf 'line2 main\n' >"$r/tok.conf"
+git -C "$r" add -A && git -C "$r" commit -q -m remove
+git -C "$r" checkout -q feature
+if git -C "$r" merge -q --no-ff --no-commit main >/dev/null 2>&1; then
+    bad "r-mirror/fixture merged cleanly"
+else
+    printf '%s\nline2 feature\n' "$LINE" >"$r/tok.conf"
+    git -C "$r" add -A && git -C "$r" commit -q -m "msg-sentinel update"
+    scan "$script" "$r" main feature
+    expect_caught "r-mirror/value kept by the first parent through a conflict" "$RULE" "$VALUE" $?
+fi
+
+# clean re-add repo: the value is in clean.conf on the base, main removes it, the
+# feature branch never touches the file, and the update merge from main (clean)
+# is edited to put the value back. Only the remerge view shows that: the value
+# is unchanged against the first parent and the file has no conflict.
+make_clean_readd_repo() {
+    local d=$1
+    printf '%s\n' "$LINE" >"$d/clean.conf"
+    git -C "$d" add -A && git -C "$d" commit -q -m "msg-sentinel base"
+    git -C "$d" checkout -q -b feature
+    printf 'f\n' >"$d/feature.txt"
+    git -C "$d" add -A && git -C "$d" commit -q -m feature
+    git -C "$d" checkout -q main
+    git -C "$d" rm -q clean.conf && git -C "$d" commit -q -m remove
+    git -C "$d" checkout -q feature
+    git -C "$d" merge -q --no-ff --no-commit main >/dev/null 2>&1 || { echo "error: the clean re-add fixture conflicted" >&2; return 1; }
+    printf '%s\n' "$LINE" >"$d/clean.conf"
+    git -C "$d" add -A && git -C "$d" commit -q -m "msg-sentinel update"
+}
+echo "== (q2) a value put back into a clean file by an update merge is caught"
+emit openrouter
+r=$(newrepo) || exit 1
+if make_clean_readd_repo "$r"; then
+    scan "$script" "$r" main feature
+    expect_caught "q2/value put back into a clean file by an update merge" "$RULE" "$VALUE" $?
+else bad "q2/fixture"; fi
+
+echo "== (o) a merge with more than two parents fails closed"
+r=$(newrepo) || exit 1
+b=$(git -C "$r" rev-parse HEAD)
+for x in one two; do
+    git -C "$r" checkout -q -b "$x" "$b"
+    printf '%s\n' "$x" >"$r/$x.txt"
+    git -C "$r" add -A && git -C "$r" commit -q -m "$x"
+done
+git -C "$r" checkout -q main
+printf 'm\n' >"$r/m.txt"
+git -C "$r" add -A && git -C "$r" commit -q -m mainline
+git -C "$r" merge -q --no-ff one two -m octopus >/dev/null 2>&1
+scan "$script" "$r" "$b" HEAD
+rc=$?
+if [ "$rc" -eq 1 ] && grep -q "more than two parents" "$work/out"; then ok "o/octopus merge fails closed"; else bad "o/octopus merge (exit $rc)"; fi
+
 echo "== (b) clean range"
 r=$(newrepo) || exit 1
 b=$(git -C "$r" rev-parse HEAD)
@@ -682,14 +1109,38 @@ done
 
 echo "== (e) mutants"
 mut=$work/mutant-tree.sh
-sed -e 's|git --log-opts="\$log_opts"|dir .|' -e 's| --no-banner "\$tmp/source"| --no-banner|' "$script" >"$mut"
+sed -e 's|git --log-opts="\$\*"|dir .|' -e 's| --no-banner "\$tmp/source"| --no-banner|' "$script" >"$mut"
 if cmp -s "$script" "$mut"; then bad "e: tree-only mutant did not apply"
 elif ! all_exit "$script" 1; then bad "e: real script misses a shape"
 elif all_exit "$mut" 0; then ok "e: tree-only mutant exits 0 on a removed canary (real miss); test detects it"
 else bad "e: tree-only mutant did not exit 0 everywhere"; fi
 
+mut3=$work/mutant-nopathspec.sh
+sed 's|"${conflict_specs\[@\]}"||' "$script" >"$mut3"
+emit openrouter
+r=$(newrepo) || exit 1
+if cmp -s "$script" "$mut3"; then bad "g: no-pathspec mutant did not apply"
+elif ! make_guard_repo "$r"; then bad "g: mutant fixture"
+else
+    scan "$mut3" "$r" main feature
+    rc=$?
+    if [ "$rc" -eq 1 ]; then ok "g: no-pathspec mutant re-reports main's value; test detects it"; else bad "g: no-pathspec mutant exited $rc"; fi
+fi
+
+mut4=$work/mutant-noremerge.sh
+sed 's|--diff-merges=remerge --no-renames "\$base..\$head"|--no-renames "$base..$head"|' "$script" >"$mut4"
+emit openrouter
+r=$(newrepo) || exit 1
+if cmp -s "$script" "$mut4"; then bad "q2: no-remerge mutant did not apply"
+elif ! make_clean_readd_repo "$r"; then bad "q2: mutant fixture"
+else
+    scan "$mut4" "$r" main feature
+    rc=$?
+    if [ "$rc" -eq 0 ]; then ok "q2: no-remerge mutant misses the clean re-add (real miss); test detects it"; else bad "q2: no-remerge mutant exited $rc"; fi
+fi
+
 mut2=$work/mutant-nomerge.sh
-sed 's| --diff-merges=first-parent||' "$script" >"$mut2"
+sed -e 's| --diff-merges=remerge||' -e 's| --diff-merges=first-parent||' "$script" >"$mut2"
 if cmp -s "$script" "$mut2"; then bad "e: no-merge mutant did not apply"
 elif ! merge_exit "$script" 1; then bad "e: real script misses merge case"
 elif merge_exit "$mut2" 0; then ok "e: no-merge mutant exits 0 on a merge-only value (real miss); test detects it"

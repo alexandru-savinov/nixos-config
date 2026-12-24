@@ -90,6 +90,7 @@ in
     ../../modules/services/sancta-self-backup.nix # Durable weekly self-backup (dual-recipient age, off-device)
     ./soul-mirror-pull.nix # pulls choir's encrypted soul vault over tailnet TCP 2222
     ../../modules/services/home-assistant.nix # Home Assistant with Tailscale Serve
+    ../../modules/services/advisory-check.nix # daily check against published advisories
     ../../modules/services/home-assistant-mcp-claude.nix # hass-mcp for Claude Code
     ../../modules/system/nix-ld.nix # runtime loader so uvx-spawned hass-mcp interpreter can run
     ../../modules/system/ssh-hardened.nix
@@ -165,8 +166,13 @@ in
   # Claude Code agents through multi-step plan files; lives in pkgs/ralphex.nix.
 
   environment.systemPackages = [
-    self.packages.${pkgs.system}.agterm-zmx-host
-    self.packages.${pkgs.system}.ralphex
+    # From the Pi's own package set (self.packages.* uses the root nixpkgs).
+    # zmx and the remote shell's bash come from unstable, as zmx always did:
+    # the vendor readline (8.3p1) lacks the fix for a crash when reverse
+    # history search is interrupted, and unstable's glibc is already in the
+    # closure through zmx.
+    (pkgs.callPackage ../../pkgs/agterm-zmx-host.nix { zmx = pkgs.unstable.zmx; bash = pkgs.unstable.bash; })
+    (pkgs.callPackage ../../pkgs/ralphex.nix { })
     # hass-cli — CLI agent-control level for Home Assistant
     pkgs.home-assistant-cli
     # websocat — first-class WebSocket client for HA WS-API diagnostics
@@ -643,6 +649,9 @@ in
   # Local IoT appliance integrations. `tplink` (python-kasa) controls the Tapo
   # P110 smart plug + energy sensors over the local KLAP protocol (cache-hit,
   # pure-python).
+  # Daily check of the running Home Assistant against its published security alerts.
+  services.advisory-check.enable = true;
+
   services.home-assistant.extraComponents = [
     "default_config"
     "met"
