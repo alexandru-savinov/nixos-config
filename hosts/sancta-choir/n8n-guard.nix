@@ -24,7 +24,7 @@ let
   modelVendors = "OPENROUTER|OPENAI|ANTHROPIC|CLAUDE|GEMINI|GOOGLE|VERTEX|MISTRAL|GROQ|COHERE|DEEPSEEK|XAI|GROK|PERPLEXITY|TOGETHER|FIREWORKS|HUGGINGFACE|HF|REPLICATE|OLLAMA|AZURE_OPENAI|BEDROCK|JEV";
   # Fail closed for vendors not in the list: any credential-shaped name is
   # refused too. n8n's own secret (N8N_ENCRYPTION_KEY) never passes through
-  # these attrsets; the wrapper writes it into /run/n8n/env from the file.
+  # these attrsets; the wrapper writes it into /run/n8n-setup/env from the file.
   # The credential word may sit anywhere in the name (FOO_API_KEY_ID,
   # FOO_SECRET_ARN, FOO_TOKEN_V2 are all refused), not only at its end.
   credentialShaped = ".*(API_?KEY|TOKEN|SECRET|PASSWORD|CREDENTIALS?).*";
@@ -36,12 +36,25 @@ let
   envNames = builtins.attrNames cfg.extraEnvironment ++ builtins.attrNames unitEnv;
   modelKeyEnvNames = builtins.filter isModelKeyName envNames;
 
-  # The wrapper's only EnvironmentFile is the one its root ExecStartPre
+  # The wrapper's only EnvironmentFile is the one n8n-setup.service (root)
   # writes from the typed options above; anything else is a side door.
   envFiles = lib.toList (serviceConfig.EnvironmentFile or [ ]);
-  extraEnvFiles = builtins.filter (f: f != "-/run/n8n/env") envFiles;
-  credentialKeys = builtins.filter (k: serviceConfig ? ${k})
-    [ "LoadCredential" "LoadCredentialEncrypted" "SetCredential" "SetCredentialEncrypted" ];
+  extraEnvFiles = builtins.filter (f: f != "-/run/n8n-setup/env") envFiles;
+  # Fail closed: a credential key is absent only when its value is exactly
+  # [ ] or null. The 26.11 n8n module always declares LoadCredential = [ ]
+  # when no *_FILE variable is set. Anything else, including "" and [ "" ],
+  # counts as present.
+  credentialKeys = builtins.filter
+    (k: serviceConfig ? ${k} && serviceConfig.${k} != [ ] && serviceConfig.${k} != null)
+    [ "LoadCredential" "LoadCredentialEncrypted" "SetCredential" "SetCredentialEncrypted" "ImportCredential" ];
+  # The message names each set credential directive and the SHAPE of its
+  # value (list of N entries, string or null), never the content: a value can
+  # carry a plaintext secret (SetCredential=) or a credential ID.
+  credentialShapes = lib.genAttrs credentialKeys (k:
+    let v = serviceConfig.${k}; in
+    if builtins.isList v then "list(${toString (builtins.length v)})"
+    else if v == null then "null"
+    else "string");
 
   # Ports that would put n8n (or its serve front) on a non-tailnet interface.
   n8nPorts = lib.unique [ cfg.port cfg.tailscaleServe.httpsPort ];
@@ -82,7 +95,7 @@ in
           credentialsFile      = ${toString cfg.credentialsFile}
           model-key or credential-shaped env names = ${builtins.toJSON modelKeyEnvNames}
           extra EnvironmentFile = ${builtins.toJSON extraEnvFiles}
-          systemd credentials  = ${builtins.toJSON credentialKeys}
+          systemd credentials  = ${builtins.toJSON credentialShapes}
         n8n is the conductor, never a model caller; see hosts/sancta-choir/n8n-guard.nix.
       '';
     }

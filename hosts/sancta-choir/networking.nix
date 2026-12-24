@@ -84,6 +84,13 @@ in
   services.openssh = {
     enable = true;
     openFirewall = false; # The OpenSSH module otherwise adds TCP 22 to the public allowlist.
+    # Keep the host identity unchanged across the 26.11 upgrade: OpenSSH 10.6
+    # would add an mldsa44-ed25519 host key. Adopting it is a separate change.
+    # agenix derives age.identityPaths from these keys.
+    hostKeys = [
+      { type = "rsa"; bits = 4096; path = "/etc/ssh/ssh_host_rsa_key"; }
+      { type = "ed25519"; path = "/etc/ssh/ssh_host_ed25519_key"; }
+    ];
     settings = {
       # Root never logs in over OpenSSH (any port); see ssh-admin.nix.
       PermitRootLogin = "no";
