@@ -25,15 +25,21 @@
 
 let
   system = pkgs.system;
+  # n8n runs on the Pi; its fixtures evaluate against the Pi's nixpkgs
+  # (nixos-raspberrypi) as well as the root one.
+  n8nNixpkgs = [ nixpkgs self.inputs.nixos-raspberrypi.inputs.nixpkgs ];
 
   # Evaluate a NixOS config with the given modules and specialArgs.
   # Returns the fully-merged config attrset.
   evalConfig =
     { modules
     , specialArgs ? { }
+      # A module that only runs on the Pi is evaluated against the Pi's
+      # nixpkgs (the nixos-raspberrypi base), not this flake's root nixpkgs.
+    , nixpkgsFor ? nixpkgs
     ,
     }:
-    (nixpkgs.lib.nixosSystem {
+    (nixpkgsFor.lib.nixosSystem {
       inherit system;
       specialArgs = {
         inherit self;
@@ -453,198 +459,390 @@ let
       ];
     };
 
-    # The state directory is private to the service user (Mythos G 12-08 item 5,
-    # SOC 12-11 item 3). Shape only: tests/n8n-declarative.nix checks the modes
-    # on a fresh VM, with community packages on (the .n8n/nodes handoff).
-    n8n-state-dir-private =
+    # Daily advisory check: hardened unit, daily persistent timer, and the running HA
+    # version and declared components wired in from config.
+    advisory-check =
       let
         inherit (nixpkgs) lib;
-        cfg = evalConfig {
+        # advisory-check runs only on rpi5-full, whose Home Assistant comes from
+        # the nixos-raspberrypi nixpkgs; the version assertion is about that one.
+        mk = extra: evalConfig {
+          nixpkgsFor = self.inputs.nixos-raspberrypi.inputs.nixpkgs;
           modules = [
-            ../modules/services/n8n.nix
-            {
-              services.n8n-tailscale = {
-                enable = true;
-                encryptionKeyFile = "/run/secrets/n8n-encryption-key";
-                tailscaleServe.enable = false;
-                communityPackages = [ "n8n-nodes-example" ];
-                adminPasswordFile = "/run/secrets/n8n-admin-password";
-                workflows = [ "/etc/n8n-test-workflow.json" ];
-              };
-            }
+            ../modules/services/advisory-check.nix
+            { networking.hostName = "advisory-test"; services.advisory-check.enable = true; }
+            extra
           ];
         };
-        sc = cfg.systemd.services.n8n.serviceConfig;
-        # The root setup script (n8n-setup.service ExecStart), exposed as setupScript.
-        setup = cfg.services.n8n-tailscale.setupScript or null;
-        pre = if setup == null then "" else setup.text or "";
-        preWired = setup != null && builtins.elem (toString setup) (map toString (lib.toList (cfg.systemd.services.n8n-setup.serviceConfig.ExecStart or [ ])));
-        rules = cfg.systemd.tmpfiles.rules or [ ];
-        # Every line that opens the database: sqlite3 on "$DB_PATH".
-        sqlitePre = builtins.filter (l: lib.hasInfix "sqlite3" l && !(lib.hasPrefix "#" (lib.trim l))) (lib.splitString "\n" pre);
-        syncScript = cfg.systemd.services.n8n-workflow-sync.script or "";
-        adminScript = cfg.systemd.services.n8n-admin.script or "";
-        sqliteAdmin = builtins.filter (l: lib.hasInfix "sqlite3" l && !(lib.hasPrefix "#" (lib.trim l))) (lib.splitString "\n" adminScript);
-        sqliteSync = builtins.filter (l: lib.hasInfix "sqlite3" l && !(lib.hasPrefix "#" (lib.trim l)))
-          (lib.splitString "\n" (cfg.systemd.services.n8n-workflow-sync.script or ""));
+        withHa = mk { services.home-assistant = { enable = true; extraComponents = [ "roborock" ]; config = { }; }; };
+        noHa = mk { };
+        # default_config is expanded to the integrations it loads; custom components count.
+        withDefault = mk { services.home-assistant = { enable = true; extraComponents = [ "default_config" ]; config = { }; }; };
+        withCustom = mk {
+          services.home-assistant = {
+            enable = true;
+            config = { };
+            customComponents = [ pkgs.home-assistant-custom-components.adaptive_lighting ];
+          };
+        };
+        # HA enabled with no version: an assertion, never "HA disabled".
+        noVersion = mk {
+          services.home-assistant = {
+            enable = true;
+            config = { };
+            package = withHa.services.home-assistant.package // { version = ""; };
+          };
+        };
+        # A HA version other than the one defaultConfigComponents was derived from.
+        bumped = mk {
+          services.home-assistant = {
+            enable = true;
+            config = { };
+            package = withHa.services.home-assistant.package // { version = "2099.1.0"; };
+          };
+        };
+        advisoryAssertFails = c: builtins.filter (a: !a.assertion && lib.hasInfix "advisory-check" a.message) c.assertions;
+        # ExecStart words with shell (') or systemd (") quoting removed; no argument
+        # in these configs contains a space.
+        argsOf = c:
+          map (w: lib.removePrefix "'" (lib.removeSuffix "'" (lib.removePrefix "\"" (lib.removeSuffix "\"" w))))
+            (lib.splitString " " (toString c.systemd.services.advisory-check.serviceConfig.ExecStart));
+        argAfter = flag: c:
+          let
+            ws = argsOf c;
+            i = lib.lists.findFirstIndex (w: w == flag) null ws;
+          in
+          if i == null then null else builtins.elemAt ws (i + 1);
+        componentsOf = c: let v = argAfter "--components" c; in if v == null then [ ] else lib.splitString "," v;
+        # Integrations HA loads at bootstrap whatever the config, and the transitive
+        # manifest dependencies of declared ones.
+        withDeps = mk { services.home-assistant = { enable = true; extraComponents = [ "tplink" "zha" ]; config = { }; }; };
+        withRest = mk {
+          services.home-assistant = {
+            enable = true;
+            config.sensor = [{ platform = "rest"; resource = "https://example.invalid/"; }];
+            config.switch = [{ platform = "command_line"; }];
+          };
+        };
+        # systemd expands % and $ in ExecStart; the URL must reach the script verbatim.
+        withOddUrl = mk {
+          services.advisory-check.feedUrl = "https://alerts.home-assistant.io/a%20b$c";
+          services.home-assistant = { enable = true; config = { }; };
+        };
+        svc = withHa.systemd.services.advisory-check;
+        sc = svc.serviceConfig;
+        tc = withHa.systemd.timers.advisory-check.timerConfig;
+        exec = toString sc.ExecStart;
         checks = {
-          stateDirMode = (sc.StateDirectoryMode or null) == "0700";
-          umask = (sc.UMask or null) == "0077";
-          # No tmpfiles z rule under the n8n-owned state dir: tmpfiles refuses the unsafe
-          # path transition to a root-owned child, so the setup hands such children back.
-          noTmpfilesInState = !(builtins.any (r: lib.hasInfix "/var/lib/n8n/" r) rules);
-          # Root hands a root-owned managed directory back without following links:
-          # find -P discovers it, -execdir chown -h changes it from inside its parent.
-          rootHandback = lib.hasInfix "-type d -user root -execdir chown -h n8n:n8n {} +" pre;
-          configModeAsN8n = lib.hasInfix "as_n8n chmod 0600 /var/lib/n8n/.n8n/config" pre;
-          # Every command run as n8n goes through as_n8n, which closes the env writer's fd 3.
-          fdClosedForN8n = lib.hasInfix ''runuser -u n8n -- "$@" 3>&-; }'' pre
-            && builtins.length (lib.splitString "runuser" pre) == 2;
-          # The credentials copy is removed before any step that can fail.
-          credsRemovedFirst =
-            let parts = lib.splitString ''rm -f "$SETUP_DIR/credentials.json"'' pre; in
-            builtins.length parts > 1
-            && !(lib.hasInfix "is not a directory" (builtins.head parts))
-            && !(lib.hasInfix "sqlite3" (builtins.head parts)) && !(lib.hasInfix "/var/lib/n8n/.n8n" (builtins.head parts));
-          # A fresh install: root creates only /var/lib/n8n, owned by n8n.
-          coldBoot = lib.hasInfix "install -d -m 0700 -o n8n -g n8n /var/lib/n8n" pre;
-          # A missing admin claims n8n's owner placeholder; nothing is inserted.
-          # A fresh install completes n8n's own owner setup (which marks the owner set up);
-          # nothing is inserted.
-          adminClaimsPlaceholder = lib.hasInfix "/rest/owner/setup" adminScript && !(lib.hasInfix "INSERT INTO user" adminScript);
-          # A failed admin step stops n8n.
-          adminFailureStopsN8n = lib.hasInfix "systemctl stop --no-block n8n.service"
-            (cfg.services.n8n-tailscale.adminFailedScript.text or "")
-          && (cfg.systemd.services.n8n-admin.serviceConfig.ExecStopPost or "") == "${cfg.services.n8n-tailscale.adminFailedScript}";
-          # A stop requested by systemd mid-run (Result=signal, status TERM) is not a failure;
-          # any other result still stops n8n.
-          adminStopCleanOnTerm = let t = cfg.services.n8n-tailscale.adminFailedScript.text or ""; in
-            lib.hasInfix "[[ \"$SERVICE_RESULT\" == signal && \"\${EXIT_STATUS:-}\" == TERM ]]; then exit 0; fi" t
-            && lib.hasInfix "[[ \"$SERVICE_RESULT\" == success ]]; then exit 0; fi" t;
-          # Every admin sqlite3 call waits out a short write lock.
-          adminSqliteTimeout = sqliteAdmin != [ ] && builtins.all (l: lib.hasInfix "-cmd '.timeout 15000'" l) sqliteAdmin;
-          # The admin password is trimmed once, by the shared reader; owner setup and the
-          # hash both use that value.
-          adminPasswordTrimmedOnce =
-            let reader = builtins.unsafeDiscardStringContext "${cfg.services.n8n-tailscale.readSecretScript}"; in
-            lib.hasInfix "ADMIN_PASSWORD=$(${reader} " adminScript
-            && !(lib.hasInfix ".strip()" adminScript)
-            && lib.hasInfix "printf '%s' \"$ADMIN_PASSWORD\" | jq" adminScript
-            && lib.hasInfix "ADMIN_HASH=$(printf '%s' \"$ADMIN_PASSWORD\" |" adminScript;
-          # One deadline for every wait in the admin step, and a time limit on every request.
-          adminOneDeadline =
-            let curls = builtins.filter (l: lib.hasInfix "curl " l && !(lib.hasPrefix "#" (lib.trim l))) (lib.splitString "\n" adminScript); in
-            lib.hasInfix "deadline=$((SECONDS + 270))" adminScript
-            && !(lib.hasInfix "seq 1 30" adminScript) && !(lib.hasInfix "seq 1 90" adminScript)
-            && curls != [ ] && builtins.all (l: lib.hasInfix "--max-time" l) curls;
-          # Upgrade-path modes: .n8n and the database files are tightened on every start, as n8n.
-          upgradeModes = lib.hasInfix "as_n8n chmod 0700 /var/lib/n8n/.n8n\n" pre
-            && lib.hasInfix "-name 'database.sqlite*' -type f -exec chmod 0600 {} +" pre;
-          # Sync refuses an empty key before exporting it.
-          syncKeyGuard = lib.hasInfix "if [[ -z \"$N8N_ENCRYPTION_KEY\" ]]; then" syncScript
-            && lib.hasInfix "export N8N_ENCRYPTION_KEY" syncScript;
-          # The reader fails on an unreadable input and on an empty value.
-          readerFailsClosed = let t = cfg.services.n8n-tailscale.readSecretScript.text or ""; in
-            lib.hasInfix "set -euo pipefail" t && lib.hasInfix "if [[ -z \"$value\" ]]; then" t;
-          # Sync's CLI keeps the service's privacy settings (it loads no env file).
-          syncPrivacyEnv = let e = cfg.systemd.services.n8n-workflow-sync.environment or { }; in
-            (e.N8N_DIAGNOSTICS_ENABLED or null) == "false" && (e.N8N_VERSION_NOTIFICATIONS_ENABLED or null) == "false";
-          # Workflow sync takes the key from the key file, trimmed like the service's. The
-          # VM test (untrimmed key fixture, sync must import) is the runtime check.
-          syncKeyFromFile =
-            let reader = builtins.unsafeDiscardStringContext "${cfg.services.n8n-tailscale.readSecretScript}"; in
-            lib.hasInfix "N8N_ENCRYPTION_KEY=$(${reader} /run/secrets/n8n-encryption-key)" syncScript
-            && lib.hasInfix "read_secret() { ${reader} \"$1\"; }" pre
-            && !(lib.hasInfix "/run/n8n-setup/env" syncScript);
-          # The setup runs as root under the same umask: every directory it makes is
-          # created owned by n8n, parent before child, never by a bare mkdir -p.
-          # The root setup never creates, chowns or writes inside the state directory as
-          # root: directories are made by n8n itself (runuser), after refusing a symlink,
-          # and the admin-password update runs as n8n too.
-          handoffParentFirst = lib.hasInfix "as_n8n install -d -m 0700 /var/lib/n8n/.n8n /var/lib/n8n/.n8n/nodes" pre;
-          dataDirsHandoff = lib.hasInfix ''as_n8n install -d -m 0700 "$dir"'' pre;
-          refusesSymlinks = lib.hasInfix ''[[ -L "$p" ]]'' pre;
-          noRootChownInstall = !(lib.hasInfix "install -d -o" pre);
-          preRead = lib.hasInfix "ENV_FILE" pre;
-          inherit preWired;
-          noMkdir = !(lib.hasInfix "mkdir" pre);
-          # The admin user is set after n8n starts (n8n-admin.service), as n8n.
-          adminSqliteAsN8n = sqliteAdmin != [ ] && builtins.all (l: lib.hasInfix "as_n8n" l) sqliteAdmin
-            && !(lib.hasInfix "sqlite3" pre);
-          # The admin unit needs a successful setup and a running n8n.
-          adminRequiresSetup = builtins.all (u: builtins.elem u (cfg.systemd.services.n8n-admin.requires or [ ]) && builtins.elem u (cfg.systemd.services.n8n-admin.after or [ ]))
-            [ "n8n-setup.service" "n8n.service" ];
-          # A missing or empty admin password file stops the setup, so n8n does not start.
-          setupChecksAdminPassword = lib.hasInfix "Admin password file not found" pre && lib.hasInfix "Admin password file is empty" pre;
-          adminUnit = (cfg.systemd.services.n8n-admin.serviceConfig.User or null) == "root"
-            && builtins.elem "n8n.service" (cfg.systemd.services.n8n-admin.after or [ ])
-            && builtins.elem "n8n.service" (cfg.systemd.services.n8n-admin.wantedBy or [ ]);
-          # A change to the setup (n8n's env) restarts n8n.
-          restartOnSetupChange = builtins.elem setup (cfg.systemd.services.n8n.restartTriggers or [ ]);
-          # No sqlite3 call reads an rc file (n8n's home is its state dir), and the
-          # root setup takes the admin count only as a plain number, never as arithmetic.
-          noSqliteRc = sqliteSync != [ ] && builtins.all (l: lib.hasInfix "-init /dev/null" l) (sqliteAdmin ++ sqliteSync);
-          adminCountChecked = lib.hasInfix ''[[ ! "$ADMIN_EXISTS" =~ ^[0-9]+$ ]]'' adminScript && !(lib.hasInfix ''"$ADMIN_EXISTS" -eq'' adminScript);
-          # The workflow diagnostic is not installed by this module (it has its own PR).
-          noDiagnostic = !(builtins.any (p: (p.name or "") == "n8n-diagnose-workflow") cfg.environment.systemPackages);
+          evalsWithHa = forceEval withHa;
+          evalsWithoutHa = forceEval noHa;
+          hardened = sc.Type == "oneshot" && sc.StateDirectory == "advisory-check"
+            && sc.ProtectSystem == "strict" && sc.ProtectHome == true && sc.PrivateTmp == true
+            && sc.NoNewPrivileges == true && sc.RestrictAddressFamilies == "AF_INET AF_INET6"
+            && (sc ? TimeoutStartSec) && !(sc ? EnvironmentFile);
+          # The stamps and status.json are read by vigil (a non-root user), so the state
+          # must not sit under /var/lib/private: a static system user, no DynamicUser,
+          # and a world-readable state directory (public alert data only).
+          staticUser = !(sc.DynamicUser or false) && (sc.User or null) == "advisory-check"
+            && (sc.Group or null) == "advisory-check"
+            && (withHa.users.users ? advisory-check) && withHa.users.users.advisory-check.isSystemUser
+            && withHa.users.users.advisory-check.group == "advisory-check"
+            && (withHa.users.groups ? advisory-check);
+          stateDirReadable = (sc.StateDirectoryMode or null) == "0755";
+          timer = builtins.elem "timers.target" withHa.systemd.timers.advisory-check.wantedBy
+            && tc.Persistent == true && (tc ? OnCalendar) && (tc ? RandomizedDelaySec);
+          haVersionWired = argAfter "--ha-version" withHa == withHa.services.home-assistant.package.version;
+          componentsWired = lib.hasInfix "roborock" exec;
+          noHaNoVersion = !(lib.hasInfix "--ha-version" (toString noHa.systemd.services.advisory-check.serviceConfig.ExecStart));
+          # An alert for mobile_app (a default_config integration) applies when
+          # default_config is declared: the expanded set reaches --components.
+          defaultConfigExpanded = builtins.all (c: builtins.elem c (componentsOf withDefault))
+            [ "default_config" "mobile_app" "cloud" "bluetooth" "http" "stream" "webhook" "zeroconf" "recorder" ];
+          # A HA bump breaks eval until the default_config list is re-derived.
+          haVersionPinned = builtins.any (a: lib.hasInfix "2025.11.3" a.message) (advisoryAssertFails bumped)
+            && advisoryAssertFails withHa == [ ] && advisoryAssertFails withDefault == [ ];
+          # An alert for backup (loaded at bootstrap, not via default_config) applies.
+          bootstrapIncluded = builtins.all (c: builtins.elem c (componentsOf withHa))
+            [
+              "homeassistant"
+              "persistent_notification"
+              "backup"
+              "automation"
+              "script"
+              "scene"
+              "logger"
+              "system_health"
+              "application_credentials"
+              "hardware"
+              "input_boolean"
+              "input_text"
+              "timer"
+            ];
+          extraComponentDepsExpanded = builtins.all (c: builtins.elem c (componentsOf withDeps))
+            [ "tplink" "zha" "network" "ffmpeg" "stream" "http" "file_upload" "homeassistant_hardware" ];
+          systemdEscaped = lib.hasInfix "%%20" (toString withOddUrl.systemd.services.advisory-check.serviceConfig.ExecStart)
+            && lib.hasInfix "$$c" (toString withOddUrl.systemd.services.advisory-check.serviceConfig.ExecStart);
+          # Findings (exit 10, a code no bash fatal error produces) are reported via
+          # status.json and the stamps, not as a failed unit; 1 and 2 stay failures.
+          findingNotFailure = toString (sc.SuccessExitStatus or "") == "10";
+          # Entity platforms (homeassistant/const.py Platform) count: tplink forwards
+          # to switch/sensor/light, met to weather.
+          platformsIncluded = builtins.all (c: builtins.elem c (componentsOf withHa))
+            [ "switch" "sensor" "light" "weather" "binary_sensor" "climate" ];
+          # Integrations used as `platform = "...";` anywhere in the config count.
+          nestedPlatformsIncluded = builtins.all (c: builtins.elem c (componentsOf withRest)) [ "rest" "command_line" ];
+          memoryBounded = (sc.MemoryMax or null) == "256M";
+          restartsOnFailure = (sc.Restart or null) == "on-failure" && (sc ? RestartSec)
+            && (svc.startLimitBurst or null) != null && (svc.startLimitIntervalSec or null) != null;
+          customComponentsDeclared = builtins.elem "adaptive_lighting" (componentsOf withCustom);
+          emptyVersionAsserts = builtins.any (a: !a.assertion && lib.hasInfix "advisory-check" a.message) noVersion.assertions;
+          extraHardening = (sc.SystemCallFilter or null) == [ "@system-service" "~@privileged" "~@resources" ]
+            && (sc.MemoryDenyWriteExecute or null) == true && (sc.ProtectKernelLogs or null) == true
+            && (sc.ProtectClock or null) == true && (sc.ProtectHostname or null) == true
+            && (sc.ProtectProc or null) == "invisible";
         };
         failed = builtins.attrNames (lib.filterAttrs (_: v: !v) checks);
       in
       if failed == [ ] then true
-      else builtins.throw "FAIL: n8n state directory — failed checks: ${builtins.toJSON failed}";
+      else builtins.throw "FAIL: advisory-check — failed checks: ${builtins.toJSON failed}";
+
+    # A failed or stopped SOC page rebuild reaches vigil: the unit's ExecStopPost writes a
+    # stamp outside /var/lib/sancta, and the soc-page contract ages it.
+    sancta-soc-page-stamp-contract =
+      let
+        choir = self.nixosConfigurations.sancta-choir.config;
+        stampPath = choir.services.sancta-soc-page.stampPath;
+        sc = choir.systemd.services.sancta-soc-page.serviceConfig;
+        # First deploy: no stamp exists until the page has run once, and the
+        # timer's first OnCalendar can be a day away. The trigger starts one
+        # real run (never a seeded stamp) only while the stamp is absent.
+        first = choir.systemd.services.sancta-soc-page-first-run or { };
+        contract = builtins.fromTOML (builtins.readFile ../hosts/sancta-choir/vigil-contracts/soc-page.toml);
+        checks = {
+          firstRunWanted = builtins.elem "multi-user.target" (first.wantedBy or [ ]);
+          firstRunCondition = (first.unitConfig.ConditionPathExists or null) == "!${stampPath}";
+          firstRunStartsPage = (first.serviceConfig.Type or null) == "oneshot"
+            && builtins.match "/nix/store/[^ ]+/bin/systemctl start --no-block sancta-soc-page[.]service"
+            (toString (first.serviceConfig.ExecStart or "")) != null;
+          # The page itself stays timer-only: wanted by multi-user.target it
+          # would rerun on every switch and boot, not once.
+          pageTimerOnly = !(builtins.elem "multi-user.target" (choir.systemd.services.sancta-soc-page.wantedBy or [ ]));
+          stampPathOption = stampPath == "/var/lib/sancta-soc-page/last-success";
+          stateDir = (sc.StateDirectory or null) == "sancta-soc-page" && (sc.StateDirectoryMode or null) == "0755";
+          execStopPost = builtins.any (e: nixpkgs.lib.hasSuffix "sancta-soc-page-stamp.sh" (toString e)) (nixpkgs.lib.toList (sc.ExecStopPost or [ ]));
+          stampEnv = builtins.elem "SANCTA_SOC_STAMP=${stampPath}" (sc.Environment or [ ]);
+          contractAge = contract.contract.verifica == "age" && contract.contract.prag == "26h";
+          contractTinta = contract.contract.tinta == stampPath;
+        };
+        failed = builtins.attrNames (nixpkgs.lib.filterAttrs (_: v: !v) checks);
+      in
+      if failed == [ ] then true
+      else builtins.throw "FAIL: sancta-soc-page stamp contract — failed checks: ${builtins.toJSON failed}";
+
+    # The state directory is private to the service user (Mythos G 12-08 item 5,
+    # SOC 12-11 item 3). Shape only: tests/n8n-declarative.nix checks the modes
+    # on a fresh VM, with community packages on (the .n8n/nodes handoff).
+    n8n-state-dir-private =
+      # n8n runs on the Pi (vendor nixpkgs); choir's gated n8n uses the root one.
+      builtins.all
+        (nixpkgsFor:
+          let
+            inherit (nixpkgs) lib;
+            cfg = evalConfig {
+              inherit nixpkgsFor;
+              modules = [
+                ../modules/services/n8n.nix
+                {
+                  services.n8n-tailscale = {
+                    enable = true;
+                    encryptionKeyFile = "/run/secrets/n8n-encryption-key";
+                    tailscaleServe.enable = false;
+                    communityPackages = [ "n8n-nodes-example" ];
+                    adminPasswordFile = "/run/secrets/n8n-admin-password";
+                    workflows = [ "/etc/n8n-test-workflow.json" ];
+                  };
+                }
+              ];
+            };
+            sc = cfg.systemd.services.n8n.serviceConfig;
+            # The root setup script (n8n-setup.service ExecStart), exposed as setupScript.
+            setup = cfg.services.n8n-tailscale.setupScript or null;
+            pre = if setup == null then "" else setup.text or "";
+            preWired = setup != null && builtins.elem (toString setup) (map toString (lib.toList (cfg.systemd.services.n8n-setup.serviceConfig.ExecStart or [ ])));
+            rules = cfg.systemd.tmpfiles.rules or [ ];
+            # Every line that opens the database: sqlite3 on "$DB_PATH".
+            sqlitePre = builtins.filter (l: lib.hasInfix "sqlite3" l && !(lib.hasPrefix "#" (lib.trim l))) (lib.splitString "\n" pre);
+            syncScript = cfg.systemd.services.n8n-workflow-sync.script or "";
+            adminScript = cfg.systemd.services.n8n-admin.script or "";
+            sqliteAdmin = builtins.filter (l: lib.hasInfix "sqlite3" l && !(lib.hasPrefix "#" (lib.trim l))) (lib.splitString "\n" adminScript);
+            sqliteSync = builtins.filter (l: lib.hasInfix "sqlite3" l && !(lib.hasPrefix "#" (lib.trim l)))
+              (lib.splitString "\n" (cfg.systemd.services.n8n-workflow-sync.script or ""));
+            checks = {
+              stateDirMode = (sc.StateDirectoryMode or null) == "0700";
+              umask = (sc.UMask or null) == "0077";
+              # No tmpfiles z rule under the n8n-owned state dir: tmpfiles refuses the unsafe
+              # path transition to a root-owned child, so the setup hands such children back.
+              noTmpfilesInState = !(builtins.any (r: lib.hasInfix "/var/lib/n8n/" r) rules);
+              # Root hands a root-owned managed directory back without following links:
+              # find -P discovers it, -execdir chown -h changes it from inside its parent.
+              rootHandback = lib.hasInfix "-type d -user root -execdir chown -h n8n:n8n {} +" pre;
+              configModeAsN8n = lib.hasInfix "as_n8n chmod 0600 /var/lib/n8n/.n8n/config" pre;
+              # Every command run as n8n goes through as_n8n, which closes the env writer's fd 3.
+              fdClosedForN8n = lib.hasInfix ''runuser -u n8n -- "$@" 3>&-; }'' pre
+                && builtins.length (lib.splitString "runuser" pre) == 2;
+              # The credentials copy is removed before any step that can fail.
+              credsRemovedFirst =
+                let parts = lib.splitString ''rm -f "$SETUP_DIR/credentials.json"'' pre; in
+                builtins.length parts > 1
+                && !(lib.hasInfix "is not a directory" (builtins.head parts))
+                && !(lib.hasInfix "sqlite3" (builtins.head parts)) && !(lib.hasInfix "/var/lib/n8n/.n8n" (builtins.head parts));
+              # A fresh install: root creates only /var/lib/n8n, owned by n8n.
+              coldBoot = lib.hasInfix "install -d -m 0700 -o n8n -g n8n /var/lib/n8n" pre;
+              # A missing admin claims n8n's owner placeholder; nothing is inserted.
+              # A fresh install completes n8n's own owner setup (which marks the owner set up);
+              # nothing is inserted.
+              adminClaimsPlaceholder = lib.hasInfix "/rest/owner/setup" adminScript && !(lib.hasInfix "INSERT INTO user" adminScript);
+              # A failed admin step stops n8n.
+              adminFailureStopsN8n = lib.hasInfix "systemctl stop --no-block n8n.service"
+                (cfg.services.n8n-tailscale.adminFailedScript.text or "")
+              && (cfg.systemd.services.n8n-admin.serviceConfig.ExecStopPost or "") == "${cfg.services.n8n-tailscale.adminFailedScript}";
+              # A stop requested by systemd mid-run (Result=signal, status TERM) is not a failure;
+              # any other result still stops n8n.
+              adminStopCleanOnTerm = let t = cfg.services.n8n-tailscale.adminFailedScript.text or ""; in
+                lib.hasInfix "[[ \"$SERVICE_RESULT\" == signal && \"\${EXIT_STATUS:-}\" == TERM ]]; then exit 0; fi" t
+                && lib.hasInfix "[[ \"$SERVICE_RESULT\" == success ]]; then exit 0; fi" t;
+              # Every admin sqlite3 call waits out a short write lock.
+              adminSqliteTimeout = sqliteAdmin != [ ] && builtins.all (l: lib.hasInfix "-cmd '.timeout 15000'" l) sqliteAdmin;
+              # The admin password is trimmed once, by the shared reader; owner setup and the
+              # hash both use that value.
+              adminPasswordTrimmedOnce =
+                let reader = builtins.unsafeDiscardStringContext "${cfg.services.n8n-tailscale.readSecretScript}"; in
+                lib.hasInfix "ADMIN_PASSWORD=$(${reader} " adminScript
+                && !(lib.hasInfix ".strip()" adminScript)
+                && lib.hasInfix "printf '%s' \"$ADMIN_PASSWORD\" | jq" adminScript
+                && lib.hasInfix "ADMIN_HASH=$(printf '%s' \"$ADMIN_PASSWORD\" |" adminScript;
+              # One deadline for every wait in the admin step, and a time limit on every request.
+              adminOneDeadline =
+                let curls = builtins.filter (l: lib.hasInfix "curl " l && !(lib.hasPrefix "#" (lib.trim l))) (lib.splitString "\n" adminScript); in
+                lib.hasInfix "deadline=$((SECONDS + 270))" adminScript
+                && !(lib.hasInfix "seq 1 30" adminScript) && !(lib.hasInfix "seq 1 90" adminScript)
+                && curls != [ ] && builtins.all (l: lib.hasInfix "--max-time" l) curls;
+              # Upgrade-path modes: .n8n and the database files are tightened on every start, as n8n.
+              upgradeModes = lib.hasInfix "as_n8n chmod 0700 /var/lib/n8n/.n8n\n" pre
+                && lib.hasInfix "as_n8n ${builtins.unsafeDiscardStringContext "${cfg.services.n8n-tailscale.tightenDbScript}"} /var/lib/n8n/.n8n" pre;
+              # Sync refuses an empty key before exporting it.
+              syncKeyGuard = lib.hasInfix "if [[ -z \"$N8N_ENCRYPTION_KEY\" ]]; then" syncScript
+                && lib.hasInfix "export N8N_ENCRYPTION_KEY" syncScript;
+              # The reader fails on an unreadable input and on an empty value.
+              readerFailsClosed = let t = cfg.services.n8n-tailscale.readSecretScript.text or ""; in
+                lib.hasInfix "set -euo pipefail" t && lib.hasInfix "if [[ -z \"$value\" ]]; then" t;
+              # Sync's CLI keeps the service's privacy settings (it loads no env file).
+              syncPrivacyEnv = let e = cfg.systemd.services.n8n-workflow-sync.environment or { }; in
+                (e.N8N_DIAGNOSTICS_ENABLED or null) == "false" && (e.N8N_VERSION_NOTIFICATIONS_ENABLED or null) == "false";
+              # Workflow sync takes the key from the key file, trimmed like the service's. The
+              # VM test (untrimmed key fixture, sync must import) is the runtime check.
+              syncKeyFromFile =
+                let reader = builtins.unsafeDiscardStringContext "${cfg.services.n8n-tailscale.readSecretScript}"; in
+                lib.hasInfix "N8N_ENCRYPTION_KEY=$(${reader} /run/secrets/n8n-encryption-key)" syncScript
+                && lib.hasInfix "read_secret() { ${reader} \"$1\"; }" pre
+                && !(lib.hasInfix "/run/n8n-setup/env" syncScript);
+              # The setup runs as root under the same umask: every directory it makes is
+              # created owned by n8n, parent before child, never by a bare mkdir -p.
+              # The root setup never creates, chowns or writes inside the state directory as
+              # root: directories are made by n8n itself (runuser), after refusing a symlink,
+              # and the admin-password update runs as n8n too.
+              handoffParentFirst = lib.hasInfix "as_n8n install -d -m 0700 /var/lib/n8n/.n8n /var/lib/n8n/.n8n/nodes" pre;
+              dataDirsHandoff = lib.hasInfix ''as_n8n install -d -m 0700 "$dir"'' pre;
+              refusesSymlinks = lib.hasInfix ''[[ -L "$p" ]]'' pre;
+              noRootChownInstall = !(lib.hasInfix "install -d -o" pre);
+              preRead = lib.hasInfix "ENV_FILE" pre;
+              inherit preWired;
+              noMkdir = !(lib.hasInfix "mkdir" pre);
+              # The admin user is set after n8n starts (n8n-admin.service), as n8n.
+              adminSqliteAsN8n = sqliteAdmin != [ ] && builtins.all (l: lib.hasInfix "as_n8n" l) sqliteAdmin
+                && !(lib.hasInfix "sqlite3" pre);
+              # The admin unit needs a successful setup and a running n8n.
+              adminRequiresSetup = builtins.all (u: builtins.elem u (cfg.systemd.services.n8n-admin.requires or [ ]) && builtins.elem u (cfg.systemd.services.n8n-admin.after or [ ]))
+                [ "n8n-setup.service" "n8n.service" ];
+              # A missing or empty admin password file stops the setup, so n8n does not start.
+              setupChecksAdminPassword = lib.hasInfix "Admin password file not found" pre && lib.hasInfix "Admin password file is empty" pre;
+              adminUnit = (cfg.systemd.services.n8n-admin.serviceConfig.User or null) == "root"
+                && builtins.elem "n8n.service" (cfg.systemd.services.n8n-admin.after or [ ])
+                && builtins.elem "n8n.service" (cfg.systemd.services.n8n-admin.wantedBy or [ ]);
+              # A change to the setup (n8n's env) restarts n8n.
+              restartOnSetupChange = builtins.elem setup (cfg.systemd.services.n8n.restartTriggers or [ ]);
+              # No sqlite3 call reads an rc file (n8n's home is its state dir), and the
+              # root setup takes the admin count only as a plain number, never as arithmetic.
+              noSqliteRc = sqliteSync != [ ] && builtins.all (l: lib.hasInfix "-init /dev/null" l) (sqliteAdmin ++ sqliteSync);
+              adminCountChecked = lib.hasInfix ''[[ ! "$ADMIN_EXISTS" =~ ^[0-9]+$ ]]'' adminScript && !(lib.hasInfix ''"$ADMIN_EXISTS" -eq'' adminScript);
+              # The workflow diagnostic is not installed by this module (it has its own PR).
+              noDiagnostic = !(builtins.any (p: (p.name or "") == "n8n-diagnose-workflow") cfg.environment.systemPackages);
+            };
+            failed = builtins.attrNames (lib.filterAttrs (_: v: !v) checks);
+          in
+          if failed == [ ] then true
+          else builtins.throw "FAIL: n8n state directory — failed checks (nixpkgs ${nixpkgsFor.lib.version}): ${builtins.toJSON failed}"
+        )
+        n8nNixpkgs;
 
     # The root setup is its own unit with nothing n8n writes in its environment; the env
     # file systemd loads for n8n, and the copied credentials, live in a root-owned
     # directory; no root unit loads that env file.
     n8n-runtime-env-root =
-      let
-        inherit (nixpkgs) lib;
-        mk = extra: evalConfig {
-          modules = [
-            ../modules/services/n8n.nix
-            {
-              services.n8n-tailscale = {
-                enable = true;
-                encryptionKeyFile = "/run/secrets/n8n-encryption-key";
-                tailscaleServe.enable = false;
-                workflows = [ "/etc/n8n-test-workflow.json" ];
-                communityPackages = [ "n8n-nodes-example" ];
-                adminPasswordFile = "/run/secrets/n8n-admin-password";
-              } // extra;
-            }
-          ];
-        };
-        cfg = mk { credentialsFile = "/run/secrets/n8n-credentials.json"; };
-        noCreds = mk { };
-        svcs = cfg.systemd.services;
-        envOf = u: lib.toList (svcs.${u}.serviceConfig.EnvironmentFile or [ ]);
-        allEnvFiles = lib.concatMap (u: lib.toList (u.serviceConfig.EnvironmentFile or [ ])) (builtins.attrValues svcs);
-        execs = u: lib.concatMap (k: map toString (lib.toList (svcs.${u}.serviceConfig.${k} or [ ])))
-          [ "ExecStartPre" "ExecStart" "ExecStartPost" "ExecStop" "ExecStopPost" "ExecReload" ];
-        elevated = u: builtins.any (e: lib.hasPrefix "+" e || lib.hasPrefix "!" e) (execs u);
-        isRoot = u: (svcs.${u}.serviceConfig.User or "root") == "root";
-        n8nUnits = builtins.filter (n: lib.hasPrefix "n8n" n) (builtins.attrNames svcs);
-        setupText = s: s.services.n8n-tailscale.setupScript.text or "";
-        st = svcs.n8n-setup.serviceConfig;
-        checks = {
-          n8nEnv = envOf "n8n" == [ "-/run/n8n-setup/env" ];
-          noElevatedSteps = !(builtins.any elevated n8nUnits);
-          rootUnitsLoadNoEnvFile = builtins.all (u: !(isRoot u) || envOf u == [ ]) n8nUnits;
-          setupUnit = (st.Type or null) == "oneshot" && (st.User or null) == "root" && (st.UMask or null) == "0077"
-            && (svcs.n8n-setup.environment.HOME or null) == "/root" && envOf "n8n-setup" == [ ]
-            && !(st.RemainAfterExit or false);
-          n8nRequiresSetup = builtins.elem "n8n-setup.service" (svcs.n8n.requires or [ ])
-            && builtins.elem "n8n-setup.service" (svcs.n8n.after or [ ]);
-          tmpfilesDir = builtins.elem "d /run/n8n-setup 0750 root n8n -" (cfg.systemd.tmpfiles.rules or [ ]);
-          setupDirFirst = lib.hasInfix "install -d -m 0750 -o root -g n8n \"$SETUP_DIR\"" (setupText cfg);
-          noServiceUserDir = builtins.all (f: !(lib.hasInfix "/run/n8n/" (toString f))) allEnvFiles;
-          credsInstalled = lib.hasInfix "install -m 0640 -o root -g n8n" (setupText cfg);
-          staleCredsRemoved = lib.hasInfix "rm -f \"$SETUP_DIR/credentials.json\"" (setupText noCreds);
-        };
-        failed = builtins.attrNames (lib.filterAttrs (_: v: !v) checks);
-      in
-      if failed == [ ] then true
-      else builtins.throw "FAIL: n8n runtime env — failed checks: ${builtins.toJSON failed}";
+      # n8n runs on the Pi (vendor nixpkgs); choir's gated n8n uses the root one.
+      builtins.all
+        (nixpkgsFor:
+          let
+            inherit (nixpkgs) lib;
+            mk = extra: evalConfig {
+              inherit nixpkgsFor;
+              modules = [
+                ../modules/services/n8n.nix
+                {
+                  services.n8n-tailscale = {
+                    enable = true;
+                    encryptionKeyFile = "/run/secrets/n8n-encryption-key";
+                    tailscaleServe.enable = false;
+                    workflows = [ "/etc/n8n-test-workflow.json" ];
+                    communityPackages = [ "n8n-nodes-example" ];
+                    adminPasswordFile = "/run/secrets/n8n-admin-password";
+                  } // extra;
+                }
+              ];
+            };
+            cfg = mk { credentialsFile = "/run/secrets/n8n-credentials.json"; };
+            noCreds = mk { };
+            svcs = cfg.systemd.services;
+            envOf = u: lib.toList (svcs.${u}.serviceConfig.EnvironmentFile or [ ]);
+            allEnvFiles = lib.concatMap (u: lib.toList (u.serviceConfig.EnvironmentFile or [ ])) (builtins.attrValues svcs);
+            execs = u: lib.concatMap (k: map toString (lib.toList (svcs.${u}.serviceConfig.${k} or [ ])))
+              [ "ExecStartPre" "ExecStart" "ExecStartPost" "ExecStop" "ExecStopPost" "ExecReload" ];
+            elevated = u: builtins.any (e: lib.hasPrefix "+" e || lib.hasPrefix "!" e) (execs u);
+            isRoot = u: (svcs.${u}.serviceConfig.User or "root") == "root";
+            n8nUnits = builtins.filter (n: lib.hasPrefix "n8n" n) (builtins.attrNames svcs);
+            setupText = s: s.services.n8n-tailscale.setupScript.text or "";
+            st = svcs.n8n-setup.serviceConfig;
+            checks = {
+              n8nEnv = envOf "n8n" == [ "-/run/n8n-setup/env" ];
+              noElevatedSteps = !(builtins.any elevated n8nUnits);
+              rootUnitsLoadNoEnvFile = builtins.all (u: !(isRoot u) || envOf u == [ ]) n8nUnits;
+              setupUnit = (st.Type or null) == "oneshot" && (st.User or null) == "root" && (st.UMask or null) == "0077"
+                && (svcs.n8n-setup.environment.HOME or null) == "/root" && envOf "n8n-setup" == [ ]
+                && !(st.RemainAfterExit or false);
+              n8nRequiresSetup = builtins.elem "n8n-setup.service" (svcs.n8n.requires or [ ])
+                && builtins.elem "n8n-setup.service" (svcs.n8n.after or [ ]);
+              tmpfilesDir = builtins.elem "d /run/n8n-setup 0750 root n8n -" (cfg.systemd.tmpfiles.rules or [ ]);
+              setupDirFirst = lib.hasInfix "install -d -m 0750 -o root -g n8n \"$SETUP_DIR\"" (setupText cfg);
+              noServiceUserDir = builtins.all (f: !(lib.hasInfix "/run/n8n/" (toString f))) allEnvFiles;
+              credsInstalled = lib.hasInfix "install -m 0640 -o root -g n8n" (setupText cfg);
+              staleCredsRemoved = lib.hasInfix "rm -f \"$SETUP_DIR/credentials.json\"" (setupText noCreds);
+            };
+            failed = builtins.attrNames (lib.filterAttrs (_: v: !v) checks);
+          in
+          if failed == [ ] then true
+          else builtins.throw "FAIL: n8n runtime env — failed checks (nixpkgs ${nixpkgsFor.lib.version}): ${builtins.toJSON failed}"
+        )
+        n8nNixpkgs;
 
     n8n-disabled = shouldEval "n8n: disabled" {
       modules = [
@@ -666,6 +864,38 @@ let
         }
       ];
     };
+
+    # The secrets env that systemd loads into the root ExecStartPre (and the main
+    # process), and that the helper units source, lives in a root-owned runtime
+    # directory the service user can read but not write.
+    open-webui-runtime-env-root =
+      let
+        inherit (nixpkgs) lib;
+        cfg = evalConfig {
+          modules = [
+            ../modules/services/open-webui.nix
+            {
+              services.open-webui-tailscale = {
+                enable = true;
+                secretKeyFile = "/run/secrets/webui-secret";
+                tailscaleServe.enable = false;
+              };
+            }
+          ];
+        };
+        svcs = cfg.systemd.services;
+        allEnvFiles = lib.concatMap (u: lib.toList (u.serviceConfig.EnvironmentFile or [ ])) (builtins.attrValues svcs);
+        scripts = lib.concatMapStringsSep "\n" (u: u.script or "") (builtins.attrValues svcs);
+        checks = {
+          mainEnv = lib.toList (svcs.open-webui.serviceConfig.EnvironmentFile or [ ]) == [ "-/run/open-webui-setup/secrets.env" ];
+          tmpfilesDir = builtins.elem "d /run/open-webui-setup 0750 root open-webui -" (cfg.systemd.tmpfiles.rules or [ ]);
+          noServiceUserDir = builtins.all (f: !(lib.hasInfix "/run/open-webui/" (toString f))) allEnvFiles;
+          helpersReadNewPath = !(lib.hasInfix "/run/open-webui/secrets.env" scripts);
+        };
+        failed = builtins.attrNames (lib.filterAttrs (_: v: !v) checks);
+      in
+      if failed == [ ] then true
+      else builtins.throw "FAIL: open-webui runtime env — failed checks: ${builtins.toJSON failed}";
 
     open-webui-missing-secret-key-rejected = shouldFail "open-webui: missing secret key rejected" {
       modules = [
@@ -1055,6 +1285,26 @@ let
       then true
       else builtins.throw "FAIL: sancta-choir has a crowdsec-firewall-bouncer unit (or crowdsec is off); bans wait for a council-gated step";
 
+    sancta-choir-firewall-ports =
+      let
+        firewall = self.nixosConfigurations.sancta-choir.config.networking.firewall;
+        actual = {
+          inherit (firewall) allowedTCPPorts allowedTCPPortRanges allowedUDPPorts allowedUDPPortRanges interfaces;
+        };
+        # origin/main (ed7bed8): OpenSSH and CrowdSec opt out. Tailscale
+        # opens UDP 41641, and no module adds per-interface port rules.
+        expected = {
+          allowedTCPPorts = [ ];
+          allowedTCPPortRanges = [ ];
+          allowedUDPPorts = [ 41641 ];
+          allowedUDPPortRanges = [ ];
+          interfaces = { };
+        };
+      in
+      if actual == expected
+      then true
+      else builtins.throw "FAIL: sancta-choir firewall ports: expected ${builtins.toJSON expected}, got ${builtins.toJSON actual}";
+
     # Disk-pressure policy on sancta-choir: generation-count GC (not nix.gc),
     # min/max-free, weekly optimise, journald caps, auditd margin.
     choir-disk-policy =
@@ -1077,8 +1327,8 @@ let
           minFree = cfg.nix.settings.min-free == gib 5;
           maxFree = cfg.nix.settings.max-free == gib 15;
           optimiseOn = cfg.nix.optimise.automatic == true;
-          journaldMax = nixpkgs.lib.hasInfix "SystemMaxUse=2G" cfg.services.journald.extraConfig;
-          journaldFree = nixpkgs.lib.hasInfix "SystemKeepFree=4G" cfg.services.journald.extraConfig;
+          journaldMax = cfg.services.journald.settings.Journal.SystemMaxUse == "2G";
+          journaldFree = cfg.services.journald.settings.Journal.SystemKeepFree == "4G";
           auditSpaceLeft = cfg.security.auditd.settings.space_left == 4096;
           auditSpaceLeftAction = cfg.security.auditd.settings.space_left_action == "syslog";
           auditAdminSuspend = cfg.security.auditd.settings.admin_space_left_action == "suspend";
@@ -1722,8 +1972,9 @@ let
         bSvc = choir.systemd.services.soc-alarm-bans;
         argv = svc: svc.serviceConfig.ExecStart;
         chattr = builtins.unsafeDiscardStringContext "${self.nixosConfigurations.sancta-choir.pkgs.e2fsprogs}/bin/chattr";
+        cscli = builtins.unsafeDiscardStringContext (lib.getExe' choir.services.crowdsec.package "cscli");
         envOf = svc: svc.serviceConfig.Environment or [ ];
-        whitelist = (builtins.head choir.services.crowdsec.localConfig.parsers.s02Enrich).whitelist.cidr;
+        whitelist = (builtins.head choir.services.crowdsec.settings.parsers.s02Enrich).whitelist.cidr;
         ignoreIP = choir.services.fail2ban.ignoreIP;
         shape = c: path: c.verifica == "age" && c.tinta == path && c.nivel == "incident"
           && c.picat_dupa == 2 && c.prag == "20m";
@@ -1844,8 +2095,9 @@ let
           bansSandbox = bSvc.serviceConfig.IPAddressDeny == "any"
             && bSvc.serviceConfig.IPAddressAllow == "localhost"
             && bSvc.serviceConfig.CapabilityBoundingSet == [ "CAP_DAC_READ_SEARCH" ]
-            && bSvc.serviceConfig.ProtectSystem == "strict"
-            && builtins.elem "USER=${choir.services.crowdsec.user}" (envOf bSvc);
+            && bSvc.serviceConfig.ProtectSystem == "strict";
+          bansCscli = lib.hasInfix "--cscli ${cscli} " (argv bSvc)
+            && builtins.match ".*--cscli-config /nix/store/[a-z0-9]{32}-soc-alarm-cscli-config/config\\.yaml .*" (argv bSvc) != null;
 
           # Zero other notifications: vigil is the only voice.
           noOnFailure = (aSvc.onFailure or [ ]) == [ ] && (bSvc.onFailure or [ ]) == [ ]
@@ -2919,6 +3171,29 @@ let
       else
         builtins.throw "FAIL: sancta-soul-open and sancta-soul-mount must set restartIfChanged = false and stopIfChanged = false";
 
+    # CrowdSec on choir keeps the 25.11 unit restrictions and fails visibly
+    # when hub setup fails (26.11 split setup into its own unit).
+    crowdsec-choir-hardening =
+      let
+        services = self.nixosConfigurations.sancta-choir.config.systemd.services;
+        svc = services.crowdsec;
+        setup = services.crowdsec-setup;
+        lib = nixpkgs.lib;
+        hardened = s: (s.serviceConfig.PrivateUsers or false) == true
+          && (s.serviceConfig.ProtectKernelLogs or false) == true
+          && (s.serviceConfig.DynamicUser or false) == true;
+        # No command runs outside the sandbox: no "+" (or "!") prefixed Exec*.
+        privileged = s: lib.any
+          (v: lib.any (c: lib.hasPrefix "+" (toString c) || lib.hasPrefix "!" (toString c)) (lib.toList v))
+          (lib.attrValues (lib.filterAttrs (k: _: lib.hasPrefix "Exec" k) s.serviceConfig));
+      in
+      if hardened svc && hardened setup
+        && !(privileged setup)
+        && builtins.elem "crowdsec-setup.service" (svc.requires or [ ])
+        && builtins.elem "crowdsec-setup.service" (svc.after or [ ])
+      then true
+      else builtins.throw "FAIL: crowdsec and crowdsec-setup on sancta-choir must keep PrivateUsers, ProtectKernelLogs and DynamicUser, setup must run no privileged command, and the daemon must Require crowdsec-setup";
+
     studio-n8n-choir =
       let
         lib = nixpkgs.lib;
@@ -2951,7 +3226,7 @@ let
             !off.sancta.studio.n8n.enable
             && !off.services.n8n-tailscale.enable
             && !off.services.n8n.enable
-            && off.services.vigil.expectedContracts == 16
+            && off.services.vigil.expectedContracts == 17
             && !(builtins.elem "n8n" (builtins.fromJSON off.systemd.services.vigil.environment.VIGIL_PUBLIC_NAMES));
           wallsPresentWhileOff = holds off modelWall && holds off bindWall;
 
@@ -2968,7 +3243,7 @@ let
             && n8nCfg.communityPackages == [ ]
             && n8nCfg.allowBuiltinModules == [ ]
             && n8nCfg.blockEnvAccessInCode
-            && onCfg.services.vigil.expectedContracts == 17
+            && onCfg.services.vigil.expectedContracts == 18
             && builtins.elem "n8n" (builtins.fromJSON onCfg.systemd.services.vigil.environment.VIGIL_PUBLIC_NAMES)
             && holds onCfg modelWall && holds onCfg bindWall && holds onCfg keyGate;
 
@@ -3010,6 +3285,48 @@ let
           unitEnvFileRejected = fires
             (extend (on ++ [{ systemd.services.n8n.serviceConfig.EnvironmentFile = lib.mkForce [ "-/run/n8n-setup/env" "/run/agenix/openrouter-api-key" ]; }]))
             modelWall;
+          # systemd credentials fail closed: only exactly [ ] or null is
+          # absent. A list, a string, "" and [ "" ] are all refused.
+          loadCredentialRejected =
+            let cfg = extend (on ++ [{ systemd.services.n8n.serviceConfig.LoadCredential = [ "openrouter:/run/agenix/openrouter-api-key" ]; }]);
+            in fires cfg modelWall && toplevelFails cfg;
+          loadCredentialStringRejected = fires
+            (extend (on ++ [{ systemd.services.n8n.serviceConfig.LoadCredential = lib.mkForce "x:/path"; }]))
+            modelWall;
+          loadCredentialEmptyStringRejected = fires
+            (extend (on ++ [{ systemd.services.n8n.serviceConfig.LoadCredential = lib.mkForce ""; }]))
+            modelWall;
+          loadCredentialEmptyEntryRejected = fires
+            (extend (on ++ [{ systemd.services.n8n.serviceConfig.LoadCredential = lib.mkForce [ "" ]; }]))
+            modelWall;
+          loadCredentialEncryptedRejected = fires
+            (extend (on ++ [{ systemd.services.n8n.serviceConfig.LoadCredentialEncrypted = [ "openrouter:/run/agenix/openrouter-api-key.cred" ]; }]))
+            modelWall;
+          setCredentialRejected = fires
+            (extend (on ++ [{ systemd.services.n8n.serviceConfig.SetCredential = [ "openrouter:placeholder" ]; }]))
+            modelWall;
+          # The message names the directive and the shape of its value, never
+          # the content: no secret and no credential ID reaches a log.
+          credentialValueNotPrinted =
+            let
+              firingMessage = cfg: lib.concatMapStrings (a: a.message)
+                (lib.filter (a: !a.assertion && lib.hasPrefix modelWall a.message) cfg.assertions);
+              listMsg = firingMessage (extend (on ++ [{ systemd.services.n8n.serviceConfig.SetCredential = [ "probeid:probevalue" ]; }]));
+              stringMsg = firingMessage (extend (on ++ [{ systemd.services.n8n.serviceConfig.LoadCredential = lib.mkForce "probeid:/run/probepath"; }]));
+            in
+            listMsg != "" && stringMsg != ""
+            && lib.all (m: !(lib.hasInfix "probeid" m) && !(lib.hasInfix "probevalue" m) && !(lib.hasInfix "probepath" m)) [ listMsg stringMsg ]
+            && lib.hasInfix ''"SetCredential":"list(1)"'' listMsg
+            && lib.hasInfix ''"LoadCredential":"string"'' stringMsg;
+          importCredentialRejected = fires
+            (extend (on ++ [{ systemd.services.n8n.serviceConfig.ImportCredential = [ "openrouter" ]; }]))
+            modelWall;
+          # The stock choir config (gate on, no overrides) evaluates clean,
+          # including the empty LoadCredential the 26.11 n8n module declares.
+          stockConfigClean =
+            builtins.seq onCfg.system.build.toplevel.drvPath true
+            && holds onCfg modelWall
+            && (onCfg.systemd.services.n8n.serviceConfig.LoadCredential or [ ]) == [ ];
           modelKeyRejectedWhileOff = fires
             (extend [{ services.n8n-tailscale.openrouterApiKeyFile = "/run/agenix/openrouter-api-key"; }])
             modelWall;
@@ -3841,7 +4158,11 @@ let
         disabledWithKey = extend false key addresses { };
         # Choir's rendered extraConfig on origin/main at bbcf96a3c, with only the
         # SFTP server's package path normalized so OpenSSH upgrades can change it.
-        inactiveSshHash = "d1868f36392f90c630025cb09c665f7e4428ab675610045f663069a85320e41a";
+        # NixOS 26.11 (OpenSSH 10.6p2): the rendered config drops "Banner none"
+        # (now the default). Host keys stay pinned to rsa and ed25519
+        # (networking.nix), so no new HostKey line. No other line changed
+        # against 25.11 (hash d1868f36...).
+        inactiveSshHash = "ba927647c56f3bd71a67c10b855c8926ce8aba081d526e9610a15071665fe5f1";
         sameInactiveSsh = c:
           let
             ssh = c.services.openssh;

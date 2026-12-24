@@ -49,6 +49,13 @@ in
       # provides one for this user.
       home.stateVersion = lib.mkDefault "24.05";
 
+      # Upstream Home Manager also declares programs.claude-code in 26.11.
+      # worktrunk sets programs.claude-code.settings, which only the upstream
+      # module declares; it is unused here, so it goes too.
+      disabledModules = [
+        "programs/claude-code"
+        "programs/worktrunk.nix"
+      ];
       imports = [ claude-shared.homeManagerModules.default ];
 
       programs.claude-code = {
