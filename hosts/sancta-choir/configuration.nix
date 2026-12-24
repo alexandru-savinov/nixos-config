@@ -133,13 +133,6 @@
   # registry across both layers additionally makes the user-side half depend
   # on an unresolved merge-vs-replace question. tests/module-eval.nix's
   # `noHooksInUserSettings` check fails the build if a hooks key appears here.
-  # home-manager moves a file it would replace aside instead of aborting the
-  # activation. The extension carries this generation's flake revision, so a
-  # later deploy never collides with a backup an earlier one left behind.
-  home-manager.backupFileExtension =
-    let rev = config.system.configurationRevision; in
-    "hm-backup-" + (if rev == null then "norev" else builtins.substring 0 12 rev);
-
   home-manager.users.sancta.programs.claude-code.extraSettings = {
     model = "opus[1m]";
     verbose = true;
@@ -177,6 +170,16 @@
   # Mac-side writer key for the acknowledged inbox (public half only; the private
   # half stays on the owner's Mac, ~/.ssh/id_ed25519_sancta_inbox). Owner yes 2026-11-29.
   services.sancta-inbox.publicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIH36oXo/Bn12KP7vrQRvnoARzL10wRCy22peSwyg+10w sancta-inbox@mac";
+
+  # home-manager moves a file it would replace aside, to <file>.hm-backup,
+  # instead of aborting the activation. An earlier backup is kept under a number
+  # (<file>.hm-backup.~1~), so nothing is overwritten and a second collision
+  # does not abort either. The value is the same for every revision: one that
+  # changed would restart the activation units, and with them rewrite
+  # settings.json, on every deploy. Backups are not cleaned up.
+  home-manager.backupCommand = toString (pkgs.writeShellScript "hm-backup" ''
+    exec ${pkgs.coreutils}/bin/mv --backup=numbered -T -- "$1" "$1.hm-backup"
+  '');
 
   # At boot, per-user HM activation must not run before the encrypted soul
   # volume is mounted at ~/.claude — otherwise its symlinks land on the bare

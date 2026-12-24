@@ -422,6 +422,11 @@
             rpiSrc = self.nixosConfigurations.rpi5-full.config.services.home-assistant.package.src;
           };
 
+          # Choir's home-manager backup command: moves aside, replaces no backup.
+          choir-hm-backup = import ./tests/choir-hm-backup.nix {
+            inherit pkgs;
+            inherit (self.nixosConfigurations.sancta-choir.config.home-manager) backupCommand;
+          };
           # Read-only diag account dispatcher: fixed verbs, validated args, no eval.
           choir-diag = import ./tests/choir-diag.nix { inherit pkgs; };
           errorflow-alert-vm = import ./tests/errorflow-alert-vm.nix { inherit pkgs; };

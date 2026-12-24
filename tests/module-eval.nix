@@ -990,27 +990,6 @@ let
     # EADDRNOTAVAIL, burn Restart=always/startLimitBurst in ~25s and stay
     # permanently failed. Assert the ordering AND the probe on the real host
     # config, so the fix cannot be silently dropped by a later refactor.
-    # Every home-manager user on choir activates with a backup extension, so an
-    # existing file is moved aside instead of aborting the activation, and the
-    # extension is per revision (no collision with an earlier backup).
-    sancta-choir-hm-backup-extension =
-      let
-        inherit (nixpkgs) lib;
-        cfg = self.nixosConfigurations.sancta-choir.config;
-        ext = cfg.home-manager.backupFileExtension;
-        users = builtins.attrNames cfg.home-manager.users;
-        unitEnv = u: (cfg.systemd.services."home-manager-${u}".environment or { });
-        checks = {
-          extensionSet = ext != null && lib.hasPrefix "hm-backup-" ext;
-          perRevision = ext != "hm-backup-";
-          hasUsers = users != [ ];
-          everyUserUnitHasIt = ext != null && builtins.all (u: ((unitEnv u).HOME_MANAGER_BACKUP_EXT or null) == ext) users;
-        };
-        failed = builtins.attrNames (lib.filterAttrs (_: v: !v) checks);
-      in
-      if failed == [ ] then true
-      else builtins.throw "FAIL: sancta-choir home-manager backup extension — failed checks: ${builtins.toJSON failed} (users ${builtins.toJSON users})";
-
     sancta-gallery-choir-waits-for-tailscaled =
       let
         svc = self.nixosConfigurations.sancta-choir.config.systemd.services.sancta-gallery;
@@ -1337,6 +1316,34 @@ let
       in
       if failed == [ ] then true
       else builtins.throw "FAIL: sancta-choir disk policy — failed checks: ${builtins.toJSON failed}";
+
+    # Every home-manager user on choir activates with the same backup command, so
+    # an existing file is moved aside instead of aborting the activation. The
+    # command must not depend on the revision: that would restart both units and
+    # re-run the activation on every deploy. tests/choir-hm-backup.nix runs it.
+    sancta-choir-hm-backup-command =
+      let
+        inherit (nixpkgs) lib;
+        choir = self.nixosConfigurations.sancta-choir;
+        cfg = choir.config;
+        cmd = cfg.home-manager.backupCommand;
+        otherRevision = (choir.extendModules {
+          modules = [{ system.configurationRevision = lib.mkForce "0000000000000000000000000000000000000000"; }];
+        }).config.home-manager.backupCommand;
+        users = builtins.attrNames cfg.home-manager.users;
+        unitEnv = u: cfg.systemd.services."home-manager-${u}".environment or { };
+        checks = {
+          commandSet = cmd != null;
+          sameForEveryRevision = toString cmd == toString otherRevision;
+          noExtension = cfg.home-manager.backupFileExtension == null;
+          noOverwrite = !cfg.home-manager.overwriteBackup;
+          hasUsers = users != [ ];
+          everyUserUnitHasIt = builtins.all (u: toString ((unitEnv u).HOME_MANAGER_BACKUP_COMMAND or "") == toString cmd) users;
+        };
+        failed = builtins.attrNames (lib.filterAttrs (_: v: !v) checks);
+      in
+      if failed == [ ] then true
+      else builtins.throw "FAIL: sancta-choir home-manager backup command — failed checks: ${builtins.toJSON failed} (users ${builtins.toJSON users})";
 
     # /tmp policy on sancta-choir: the session-aware reaper ships in dry-run
     # mode, runs on its own timer, and /tmp/claude-* is exempt from file aging.
