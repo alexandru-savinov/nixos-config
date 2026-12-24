@@ -83,6 +83,7 @@
     ./soul-volume.nix # encrypted ~/.claude (LUKS-on-loopback, non-destructive)
     ./sancta-inbox.nix # acknowledged file inbox on the soul volume
     ./sancta-worker.nix # guarded comm gateway + resumed `claude -p` worker
+    ./sancta-archive-dir.nix # sancta's directory on the build volume, only while it is mounted
     ../../modules/services/sancta-soul-mirror.nix # choir-local encrypted soul vault (rpi5 pulls)
     ../../modules/services/sancta-doctrine-guard.nix # assert the authored substrate is present + recoverable
     ../../modules/services/sancta-gallery.nix # the rendered surface, declared instead of hand-started

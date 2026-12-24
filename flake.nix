@@ -425,6 +425,8 @@
           # Read-only diag account dispatcher: fixed verbs, validated args, no eval.
           choir-diag = import ./tests/choir-diag.nix { inherit pkgs; };
           errorflow-alert-vm = import ./tests/errorflow-alert-vm.nix { inherit pkgs; };
+          # The sancta archive directory: only on the mounted volume, late or not.
+          sancta-archive-dir-vm = import ./tests/sancta-archive-dir-vm.nix { inherit pkgs; };
           crowdsec-2611-vm = import ./tests/crowdsec-2611-vm.nix {
             inherit pkgs;
             legacyCrowdsec = nixos-raspberrypi.inputs.nixpkgs.legacyPackages.x86_64-linux.crowdsec;

@@ -1284,6 +1284,34 @@ let
       then true
       else builtins.throw "FAIL: sancta-choir firewall ports: expected ${builtins.toJSON expected}, got ${builtins.toJSON actual}";
 
+    # The sancta archive directory is made on the build volume only: by its own
+    # unit after a mount check, never by a rule every boot applies to whatever
+    # is at the path. tests/sancta-archive-dir-vm.nix proves the behaviour.
+    sancta-choir-archive-dir =
+      let
+        inherit (nixpkgs) lib;
+        cfg = self.nixosConfigurations.sancta-choir.config;
+        volume = "/mnt/sancta-build-volume";
+        mountUnit = "mnt-sancta\\x2dbuild\\x2dvolume.mount";
+        svc = cfg.systemd.services.sancta-archive-dir or null;
+        exec = lib.splitString " " svc.serviceConfig.ExecStart;
+        checks = {
+          volumeIsNofailMount = builtins.elem "nofail" cfg.fileSystems.${volume}.options;
+          onlyWhenMounted = svc.unitConfig.ConditionPathIsMountPoint == volume;
+          afterMount = builtins.elem mountUnit svc.after;
+          startedByMountAndBoot = builtins.all (u: builtins.elem u svc.wantedBy) [ mountUnit "multi-user.target" ];
+          doesNotPullTheMount = !(builtins.elem mountUnit (svc.requires ++ svc.wants ++ svc.bindsTo));
+          rule = builtins.length exec == 3 && builtins.elemAt exec 1 == "--create"
+            && builtins.readFile (builtins.elemAt exec 2) == "d ${volume}/sancta-archive 0750 sancta sancta -\n";
+          noGlobalRule = builtins.all (r: !(lib.hasInfix volume r)) cfg.systemd.tmpfiles.rules
+            && !(lib.hasInfix volume (builtins.toJSON cfg.systemd.tmpfiles.settings));
+        };
+        failed = builtins.attrNames (lib.filterAttrs (_: v: !v) checks);
+      in
+      if svc == null then builtins.throw "FAIL: sancta-choir has no sancta-archive-dir unit"
+      else if failed == [ ] then true
+      else builtins.throw "FAIL: sancta-choir archive directory — failed checks: ${builtins.toJSON failed}";
+
     # Disk-pressure policy on sancta-choir: generation-count GC (not nix.gc),
     # min/max-free, weekly optimise, journald caps, auditd margin.
     choir-disk-policy =
