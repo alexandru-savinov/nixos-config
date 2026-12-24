@@ -41,6 +41,8 @@ let
   indexRoot = "${soulRoot}/index";
   galleryDir = "${indexRoot}/gallery";
   wrapper = ./sancta-soc-page.sh;
+  stampScript = ./sancta-soc-page-stamp.sh;
+  stateDir = "sancta-soc-page";
   tokenEnabled = cfg.githubTokenSecret != null;
   hasAgenix = options ? age.secrets;
   runtimeDir = "sancta-soc-page";
@@ -132,6 +134,20 @@ in
         hung read hold the lock forever.
       '';
     };
+
+    stampPath = mkOption {
+      type = types.str;
+      readOnly = true;
+      default = "/var/lib/${stateDir}/last-success";
+      description = ''
+        The rebuild's outcome, carried in one file's mtime (see
+        sancta-soc-page-stamp.sh): now after a clean run, epoch + 1s after any
+        other outcome. vigil reads it with its file `age` check, so watching
+        this unit grants vigil no command execution. Read-only so the host's
+        vigil contract and this module cannot drift apart unnoticed;
+        tests/module-eval.nix asserts the two are equal on sancta-choir.
+      '';
+    };
   };
 
   config = mkIf cfg.enable ({
@@ -198,7 +214,15 @@ in
         # Store-backed wrapper: tests/unit-script-refs.nix can see it, and
         # tests/sancta-soc-page.nix drives this exact ExecStart.
         ExecStart = "${pkgs.bash}/bin/bash ${wrapper}";
+        # Runs after every run, clean or not, with SERVICE_RESULT/EXIT_CODE/
+        # EXIT_STATUS from systemd. Writes only inside StateDirectory below.
+        ExecStopPost = "${pkgs.bash}/bin/bash ${stampScript}";
+        # 0755 so the unprivileged vigil user can stat the stamp. The file is
+        # empty: its mtime is the whole message, and it names nothing private.
+        StateDirectory = stateDir;
+        StateDirectoryMode = "0755";
         Environment = [
+          "SANCTA_SOC_STAMP=${cfg.stampPath}"
           "SANCTA_SOC_INDEX=${indexRoot}"
           "SANCTA_SOC_OUT_DIR=${galleryDir}"
         ] ++ (if tokenEnabled then [
@@ -275,6 +299,23 @@ in
         # gate and other processes sharing that UID can still read it during
         # the run (documented residual).
         LoadCredential = "github-token:${config.age.secrets.${cfg.githubTokenSecret}.path}";
+      };
+    };
+
+    # First deploy: vigil's soc-page contract stats stampPath, which only the
+    # page's own ExecStopPost writes, and the timer's first OnCalendar can be a
+    # day away (Persistent= catches up only after a recorded run). Until then
+    # the contract reads NECITIT. This starts one real run while the stamp is
+    # absent; its ExecStopPost writes the true outcome (now, or epoch + 1s on
+    # failure). Never a seeded stamp. --no-block: the run neither holds up
+    # the switch nor counts against it. Once the stamp exists this is skipped.
+    systemd.services.sancta-soc-page-first-run = {
+      description = "Start the first SOC page rebuild while its stamp is absent";
+      wantedBy = [ "multi-user.target" ];
+      unitConfig.ConditionPathExists = "!${cfg.stampPath}";
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = "${config.systemd.package}/bin/systemctl start --no-block sancta-soc-page.service";
       };
     };
 

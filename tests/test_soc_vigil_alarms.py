@@ -641,6 +641,10 @@ STAMP_SCRIPT = os.environ.get(
     "SOC_STAMP_SCRIPT",
     os.path.join(HERE, "..", "modules", "services", "sancta-doctrine-guard-stamp.sh"),
 )
+SOC_PAGE_STAMP_SCRIPT = os.environ.get(
+    "SOC_PAGE_STAMP_SCRIPT",
+    os.path.join(HERE, "..", "modules", "services", "sancta-soc-page-stamp.sh"),
+)
 BANS_STAMP_SCRIPT = os.environ.get(
     "SOC_BANS_STAMP_SCRIPT",
     os.path.join(HERE, "..", "modules", "services", "soc-bans-stamp.sh"),
@@ -1016,6 +1020,7 @@ class Runners(unittest.TestCase):
             os.utime(p, (12345, 12345))
         status = f2b("203.0.113.9").replace("\t", " ")
         rc = sva.main(["bans", "--cscli", fake(self.d, "cscli", "echo null\n"),
+                       "--cscli-config", "/pinned/cscli/config.yaml",
                        "--fail2ban-client", fake(self.d, "f2b", f"cat <<'E'\n{status}E\n"),
                        "--cidrs", ",".join(NEVER_BAN), "--state-dir", self.sd,
                        "--stamp", self.stamp, "--health-stamp", self.health])
@@ -2070,8 +2075,10 @@ echo 'output=- 1762790400.042:42 0x514' > "$cp"
         self.assertIn("ALARM audit", out)
 
     def bans(self, cscli_body, f2b_body):
-        guard = 'case " $* " in *" --limit 0 "*) ;; *) echo "default limit 100" >&2; exit 3;; esac\n'
+        guard = ('case " $* " in *" --limit 0 "*) ;; *) echo "default limit 100" >&2; exit 3;; esac\n'
+                 '[ "$1 $2" = "-c /pinned/cscli/config.yaml" ] || { echo "unpinned config" >&2; exit 4; }\n')
         rc = sva.main(["bans", "--cscli", fake(self.d, "cscli", guard + cscli_body),
+                       "--cscli-config", "/pinned/cscli/config.yaml",
                        "--fail2ban-client", fake(self.d, "f2b", f2b_body),
                        "--cidrs", ",".join(NEVER_BAN),
                        "--state-dir", self.sd, "--stamp", self.stamp, "--health-stamp", self.health])
@@ -2189,6 +2196,39 @@ class StampScript(unittest.TestCase):
         self.green()
         self.assertNotEqual(self.run_stamp(result="exit-code", status="2", fail="all"), 0)
         self.assertFalse(os.path.exists(self.stamp))
+
+
+class SocPageStampScript(StampScript):
+    """modules/services/sancta-soc-page-stamp.sh must keep the same contract as
+    the doctrine-guard stamp (every inherited test runs against it), and a run
+    whose outcome cannot be recorded (full disk or inodes: mktemp or the write
+    fails) must not leave an earlier success stamp reading green."""
+
+    def setUp(self):
+        super().setUp()
+        real = os.path.realpath(shutil.which("mktemp"))
+        fake(self.bin, "mktemp", f'[ -n "$STAMP_MKTEMP_FAIL" ] && exit 1\nexec {real} "$@"\n')
+
+    def run_stamp(self, *, result="success", code="exited", status="0", fail="none", mktemp_fail=""):
+        return run_script(SOC_PAGE_STAMP_SCRIPT, {"SANCTA_SOC_STAMP": self.stamp, "STAMP_MKTEMP_FAIL": mktemp_fail},
+                          result=result, code=code, status=status, fail=fail, bindir=self.bin)
+
+    def test_failed_mktemp_does_not_leave_the_old_stamp_green(self):
+        # The earlier success is an hour old: still green under prag = 26h.
+        # Whatever the script does with mktemp failing, that mtime must not
+        # survive: a failed run reads epoch + 1s, and a clean run either
+        # records now or invalidates (exiting non-zero).
+        old = int(time.time()) - 3600
+        for kw in (dict(result="exit-code", status="2"), dict()):
+            self.green()
+            os.utime(self.stamp, (old, old))
+            start = int(time.time())
+            rc = self.run_stamp(mktemp_fail="1", **kw)
+            if kw:
+                self.assertEqual(self.mtime(), 1, kw)
+            else:
+                self.assertTrue(self.mtime() >= start and rc == 0 or self.mtime() == 1 and rc != 0, (rc, self.mtime()))
+            self.assertNotEqual(self.mtime(), old, kw)
 
 
 # Captured verbatim from sancta-choir (gen 57, 2026-11-22). Real kernel/auditctl

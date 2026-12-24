@@ -649,6 +649,10 @@ in
       ];
     };
 
+    # Root-owned runtime directory for the secrets env (read by systemd as root and by
+    # the open-webui helper units through the group; never writable by open-webui).
+    systemd.tmpfiles.rules = mkIf hasAnySecrets [ "d /run/open-webui-setup 0750 root open-webui -" ];
+
     # Load secrets from files at runtime using a separate script
     # This runs via ExecStartPre to avoid conflicts with upstream preStart
     systemd.services.open-webui = {
@@ -679,15 +683,21 @@ in
         }
         (mkIf hasAnySecrets {
           RuntimeDirectory = "open-webui";
-          EnvironmentFile = "-/run/open-webui/secrets.env";
+          # /run/open-webui-setup is root-owned (0750 root:open-webui): the service user
+          # can read the env file but not write or replace it.
+          EnvironmentFile = "-/run/open-webui-setup/secrets.env";
           # Run secrets setup script as root (+ prefix) to read agenix secrets,
-          # then chown the env file so the open-webui user can read it
+          # then write the env file root-owned, readable by the open-webui group
           ExecStartPre = lib.mkBefore [
             ("+" + pkgs.writeShellScript "open-webui-secrets" ''
               set -euo pipefail
 
-              SECRETS_FILE="/run/open-webui/secrets.env"
-              : > "$SECRETS_FILE"
+              SETUP_DIR="/run/open-webui-setup"
+              install -d -m 0750 -o root -g open-webui "$SETUP_DIR"
+              SECRETS_FILE="$SETUP_DIR/secrets.env"
+              SECRETS_TMP=$(mktemp "$SETUP_DIR/secrets.env.XXXXXX")
+              trap 'rm -f "$SECRETS_TMP"' EXIT
+              exec 3> "$SECRETS_TMP"
 
               # Helper function to safely read a secret file
               read_secret() {
@@ -703,7 +713,7 @@ in
                   echo "ERROR: Secret file is empty: $file" >&2
                   exit 1
                 fi
-                echo "$var_name=$value" >> "$SECRETS_FILE"
+                echo "$var_name=$value" >&3
               }
 
               ${optionalString (cfg.secretKeyFile != null) ''
@@ -734,8 +744,10 @@ in
                 read_secret "${cfg.vectorDb.qdrant.apiKeyFile}" "QDRANT_API_KEY"
               ''}
 
-              chmod 600 "$SECRETS_FILE"
-              chown open-webui:open-webui "$SECRETS_FILE"
+              exec 3>&-
+              chown root:open-webui "$SECRETS_TMP"
+              chmod 0640 "$SECRETS_TMP"
+              mv -f "$SECRETS_TMP" "$SECRETS_FILE"
             '')
           ];
         }
@@ -768,9 +780,9 @@ in
 
                 # Read API key from secrets.env (created by main service's ExecStartPre)
                 # This avoids needing root access to read agenix secrets directly
-                if [ -f /run/open-webui/secrets.env ]; then
-                  source /run/open-webui/secrets.env || {
-                    echo "ERROR: Failed to parse /run/open-webui/secrets.env" >&2
+                if [ -f /run/open-webui-setup/secrets.env ]; then
+                  source /run/open-webui-setup/secrets.env || {
+                    echo "ERROR: Failed to parse /run/open-webui-setup/secrets.env" >&2
                     exit 1
                   }
                   if [ -z "''${OPENAI_API_KEY:-}" ]; then
@@ -780,7 +792,7 @@ in
                   fi
                   API_KEY="$OPENAI_API_KEY"
                 else
-                  echo "ERROR: /run/open-webui/secrets.env not found" >&2
+                  echo "ERROR: /run/open-webui-setup/secrets.env not found" >&2
                   exit 1
                 fi
 
@@ -937,9 +949,9 @@ in
 
                 # Read the WEBUI_SECRET_KEY from secrets.env (created by main service's ExecStartPre)
                 # This avoids needing root access to read agenix secrets directly
-                if [ -f /run/open-webui/secrets.env ]; then
-                  source /run/open-webui/secrets.env || {
-                    echo "ERROR: Failed to parse /run/open-webui/secrets.env" >&2
+                if [ -f /run/open-webui-setup/secrets.env ]; then
+                  source /run/open-webui-setup/secrets.env || {
+                    echo "ERROR: Failed to parse /run/open-webui-setup/secrets.env" >&2
                     exit 1
                   }
                   if [ -z "''${WEBUI_SECRET_KEY:-}" ]; then
@@ -949,7 +961,7 @@ in
                   fi
                   export SECRET_KEY="$WEBUI_SECRET_KEY"
                 else
-                  echo "ERROR: /run/open-webui/secrets.env not found" >&2
+                  echo "ERROR: /run/open-webui-setup/secrets.env not found" >&2
                   exit 1
                 fi
 
@@ -1348,9 +1360,9 @@ in
 
                 # Read API key from secrets.env (created by main service's ExecStartPre)
                 # This avoids needing root access to read agenix secrets directly
-                if [ -f /run/open-webui/secrets.env ]; then
-                  source /run/open-webui/secrets.env || {
-                    echo "ERROR: Failed to parse /run/open-webui/secrets.env" >&2
+                if [ -f /run/open-webui-setup/secrets.env ]; then
+                  source /run/open-webui-setup/secrets.env || {
+                    echo "ERROR: Failed to parse /run/open-webui-setup/secrets.env" >&2
                     exit 1
                   }
                   if [ -z "''${OPENAI_API_KEY:-}" ]; then
@@ -1360,7 +1372,7 @@ in
                   fi
                   API_KEY="$OPENAI_API_KEY"
                 else
-                  echo "ERROR: /run/open-webui/secrets.env not found" >&2
+                  echo "ERROR: /run/open-webui-setup/secrets.env not found" >&2
                   exit 1
                 fi
 
@@ -1522,9 +1534,9 @@ in
 
                 # Read OpenRouter API key from secrets.env (for showing remaining credits)
                 API_KEY=""
-                if [ -f /run/open-webui/secrets.env ]; then
-                  source /run/open-webui/secrets.env || {
-                    echo "WARNING: Failed to parse /run/open-webui/secrets.env" >&2
+                if [ -f /run/open-webui-setup/secrets.env ]; then
+                  source /run/open-webui-setup/secrets.env || {
+                    echo "WARNING: Failed to parse /run/open-webui-setup/secrets.env" >&2
                   }
                   API_KEY="''${OPENAI_API_KEY:-}"
                 fi
