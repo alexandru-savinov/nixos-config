@@ -609,8 +609,8 @@
   # The bytes are not in this repo; only their pin. See svc-game.nix.
   sancta.svcGame = {
     enable = true;
-    sha256 = "bd1386a70db4d6bc8a13386be3328cbf39e7c854b44c426b8360f152a1b8d0e3";
-    length = 738365;
+    sha256 = "c3051ff62941c94915fd24d39533a586a9245b176145d73e81b044c4a0a33c0c";
+    length = 810902;
     onFailureUnit = "sancta-soul-mirror-alert@%N.service";
   };
 
