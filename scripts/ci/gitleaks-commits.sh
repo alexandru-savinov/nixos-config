@@ -96,7 +96,7 @@ trap 'find "$tmp" -xdev -delete' EXIT
 # --- tripwire: files that can weaken or bypass the scan -------------------
 touched=()
 for p in .gitleaksignore .gitleaks.toml scripts/ci/gitleaks-commits.sh \
-    .github/workflows/check.yml SECRETS-ROTATION.md; do
+    .github/workflows/check.yml .github/workflows/secret-scan.yml SECRETS-ROTATION.md; do
     if ! git diff --quiet --no-ext-diff "$base" "$head" -- "$p"; then
         touched+=("$p")
     fi
@@ -233,8 +233,10 @@ log_args=(--text --no-textconv --no-ext-diff --diff-merges=remerge --no-renames 
 # and those where the merge differs from git's automatic merge of its parents
 # (what the resolution changed, including renamed sides such as "fd~<commit>").
 # The conflicted files are also compared with the second parent, so a value the
-# first parent kept through a conflict (one main had removed) shows too. Other
-# files keep the remerge view only. Both lists come from
+# first parent kept through a conflict (one main had removed) shows too. These
+# passes also use the real file name, so a rule with a start-anchored path fires
+# on a conflicted file although the remerge view names it "b/<path>": such rules
+# need no "b/" variant. Other files keep the remerge view only. Both lists come from
 # `git merge-tree --write-tree --name-only -z --no-messages` (Git >= 2.38) on the
 # parents' commit ids: exit 0 clean, exit 1 conflicts, anything else stops the
 # scan. Names must be plain (letters, digits and . _ + @ / ~ -, not starting
