@@ -383,4 +383,48 @@ assert_eq "true" "$(jq -r '.fetch_ok' "${d21}/status.json")" "stamp failure keep
 assert_eq "1" "$(jq '.findings | length' "${d21}/status.json")" "stamp failure keeps findings"
 [[ ! -e "${d21}/advisory-clean" ]] || fail "stamp failure must not create advisory-clean"
 
+# 22. Clean path: a stamp that cannot be touched after the final status.json
+#     exits 2 and keeps that status (fetch_ok means "the result is valid").
+d22="$(mktemp -d)"
+ln -s /nonexistent/advisory-clean "${d22}/advisory-clean" # touch fails
+rc="$(run_case "$d22" --ha-version "2025.11.0" --input-file "${FIXTURES}/alerts-valid.json" 2> /dev/null)"
+assert_eq "2" "$rc" "clean-path stamp failure exit code"
+assert_eq "true" "$(jq -r '.fetch_ok' "${d22}/status.json")" "clean-path stamp failure keeps fetch_ok"
+assert_eq "0" "$(jq '.findings | length' "${d22}/status.json")" "clean-path stamp failure keeps the clean result"
+
+# 23. A failing rm in the EXIT cleanup turns a finished run into a failure (2)
+#     and keeps the final status.json.
+s23="$(stub_dir "$(mktemp -d)")"
+real_rm="$(command -v rm)"
+# shellcheck disable=SC2016 # the stub body is literal; only %s are filled in
+printf '#!%s\nfor a in "$@"; do [[ "$a" == *advisory-check-result* ]] && exit 1; done\nexec %s "$@"\n' \
+  "$BASH" "$real_rm" > "${s23}/bin/rm"
+chmod +x "${s23}/bin/rm"
+d23="$(mktemp -d)"
+rc=0
+PATH="${s23}/bin:${PATH}" bash "$SCRIPT" --state-dir "$d23" --host "test-host" --ha-version "2025.10.0" \
+  --input-file "${FIXTURES}/alerts-valid.json" 2> /dev/null || rc=$?
+assert_eq "2" "$rc" "cleanup failure exit code"
+assert_eq "true" "$(jq -r '.fetch_ok' "${d23}/status.json")" "cleanup failure keeps fetch_ok"
+assert_eq "1" "$(jq '.findings | length' "${d23}/status.json")" "cleanup failure keeps findings"
+
+# 24. A status temp file left by an earlier run (e.g. killed between mktemp and
+#     mv) is swept at start.
+d24="$(mktemp -d)"
+: > "${d24}/.status.json.LEFTOVER"
+rc="$(run_case "$d24" --ha-version "2025.11.0" --input-file "${FIXTURES}/alerts-valid.json" 2> /dev/null)"
+assert_eq "0" "$rc" "sweep run exit code"
+assert_eq "0" "$(leftovers "$d24")" "stale status temp file swept"
+
+# 25. The error handler does not depend on BASHPID (unset under bash < 4): an
+#     error still exits 2 and records fetch_ok=false.
+d25="$(mktemp -d)"
+s25="$(stub_dir "$(mktemp -d)")"
+cp "${s20}/bin/mktemp" "${s25}/bin/mktemp" # fails only for the result file
+rc=0
+PATH="${s25}/bin:${PATH}" bash -c 'unset BASHPID; source "$0" "$@"' "$SCRIPT" --state-dir "$d25" --host "test-host" \
+  --ha-version "2025.10.0" --input-file "${FIXTURES}/alerts-valid.json" 2> /dev/null || rc=$?
+assert_eq "2" "$rc" "error without BASHPID exit code"
+assert_eq "false" "$(jq -r '.fetch_ok' "${d25}/status.json" 2> /dev/null)" "error without BASHPID fetch_ok"
+
 printf 'PASS: all advisory-check tests passed\n'

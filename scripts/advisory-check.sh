@@ -84,6 +84,19 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# Sweep status temp files an earlier run left behind (killed between its mktemp
+# and mv). The unit never runs twice at once, so none of them is live.
+for stale in "${state_dir}"/.status.json.*; do
+  if [[ -f "$stale" ]]; then rm -f -- "$stale"; fi
+done
+
+# status.json's fetch_ok means "this result is valid" (the feed was fetched and
+# evaluated), not "the run exited 0": a stamp that cannot be touched after the
+# final write leaves fetch_ok true and a fresh checked_at while the run exits 2.
+# Readers judge the run by the advisory-check unit's result and the age of
+# advisory-ok (vigil's advisory-unit and advisory-ok contracts), never by
+# status.json alone.
+#
 # write_status FETCH_OK [RESULT_FILE]: write status.json atomically. Findings
 # and unranged alerts come from RESULT_FILE ({findings, unranged}) by file, never
 # on a command line (no per-argument size limit); without it both are empty.
@@ -138,11 +151,15 @@ write_status() {
 # written: a later failure (a stamp that cannot be touched, a cleanup error)
 # then keeps that status, and the missing or stale stamps carry the failure.
 # It never touches the stamps. Either way it exits 2.
+# Constraint: use command substitutions only as plain assignments (var="$(...)").
+# The subshell test relies on the main shell seeing the substitution fail; in
+# `local x="$(...)"`, as a command argument or in <(...) it would not, and the
+# error would be lost. ${BASHPID:-$$}: BASHPID is unset before bash 4.
 # shellcheck disable=SC2329 # invoked by the ERR trap below
 on_error() {
   trap - ERR
   set +e
-  if [[ "$BASHPID" != "$$" ]]; then
+  if [[ "${BASHPID:-$$}" != "$$" ]]; then
     exit 2
   fi
   if [[ -z "$status_final" ]]; then

@@ -1,0 +1,18 @@
+# The reader rule: the advisory-check unit failed, or its last successful run
+# is older than 26h, is a failure whatever status.json says (fetch_ok means
+# "the result is valid", not "the run exited 0"). A failed run reads NECITIT
+# (unit-result); an old one picat. picat_dupa 4 (20 minutes at the 5-minute
+# vigil interval) lets one automatic retry (RestartSec=10min) recover first.
+[contract]
+nume = "advisory-unit"
+ce = "Advisory check: the last advisory-check run succeeded within 26h"
+dimension = "timeliness"
+driver = "operational"
+verifica = "age"
+tinta = "unit:advisory-check.service"
+picat_dupa = 4
+prag = "26h"
+
+# Choir's rpi5-advisory-unit mirror carries the incident; here a one-time note.
+[spune]
+nivel = "nota"

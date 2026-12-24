@@ -1,0 +1,21 @@
+# Reads rpi5's advisory-unit verdict (the advisory-check unit's last result and
+# age) from rpi5's vigil tick socket, like rpi5-advisory-ok. picat_dupa 4 to
+# match advisory-unit's debounce: one automatic retry may recover first.
+# The match is anchored on this check's own record: /checks/<name> serializes
+# {"nume", "stare", ...} in that order, and JSON escaping keeps a quoted
+# "stare":"verde" from appearing inside any string value, so only this
+# check's own stare = verde matches; NECITIT, picat, 404, a timeout or an
+# empty body never do.
+[contract]
+nume = "rpi5-advisory-unit"
+ce = "Advisory check: the last advisory-check run succeeded within 26h"
+dimension = "timeliness"
+driver = "operational"
+verifica = "http"
+tinta = "http://100.106.93.87:8747/checks/advisory-unit"
+picat_dupa = 4
+peer = true
+astept = { status = 200, body = "^\\{\"nume\":\"advisory-unit\",\"stare\":\"verde\"," }
+
+[spune]
+nivel = "incident"
