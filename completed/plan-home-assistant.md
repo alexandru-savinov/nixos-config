@@ -1,3 +1,5 @@
+> Any rerun of a build or switch of `rpi5-full` in this plan first passes the Pi cache gate in `docs/rpi5-switch-cache-check.md`.
+
 Install Home Assistant declaratively on the rpi5-full NixOS host via a native services.home-assistant wrapper bound to 127.0.0.1:8123 and fronted by a tailscale-serve oneshot, then wire multi-level agent-control tooling (hass-cli + a token-gated HA MCP server) with autonomous, closed verify loops and a single clearly-flagged human onboarding checkpoint.
 
 ## Context

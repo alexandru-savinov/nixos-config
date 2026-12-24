@@ -191,7 +191,7 @@ where applicable. Avoid rerunning unrelated suites without a reason; required CI
 must pass before activation.
 
 Before each deployment, build the exact revision in a clean worktree, review unit
-changes, preserve owner edits, and request the production switch approval. After
+changes, preserve owner edits, and request the production switch approval (only after the Pi cache gate: `docs/rpi5-switch-cache-check.md`). After
 activation verify actual Gatus config/API results, representative dashboard
 presentation, service state, fresh Vigil ticks, unchanged incidents, and absence
 of additional notifications. Observe at least 24 hours for native changes and

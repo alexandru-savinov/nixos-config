@@ -25,27 +25,21 @@ echo 'experimental-features = nix-command flakes' >> ~/.config/nix/nix.conf
 # Install configuration directly from GitHub
 nix run github:alexandru-savinov/nixos-config -- sancta-choir
 
-# Or for Raspberry Pi 5
-nix run github:alexandru-savinov/nixos-config -- rpi5
+# Pi: see docs/rpi5-switch-cache-check.md
 ```
 
 ### Raspberry Pi 5 Bootstrap (via SSH)
 
-For deploying to a Raspberry Pi 5 from another machine:
-
-```bash
-# SSH into your Pi (running Raspberry Pi OS or NixOS)
-ssh pi@<pi-ip>
-
-# Run the bootstrap script
-curl -L https://raw.githubusercontent.com/alexandru-savinov/nixos-config/main/scripts/bootstrap.sh | sudo bash -s -- rpi5
-```
+Pi: see [docs/rpi5-switch-cache-check.md](./docs/rpi5-switch-cache-check.md). The bootstrap, install and deploy scripts refuse Pi targets; a Pi is switched by hand from that runbook only.
 
 See [hosts/rpi5/README.md](./hosts/rpi5/README.md) for detailed RPi5 setup instructions.
 
 ### Alternative Installation Methods
 
 **Option 1: Direct nixos-rebuild (no wrapper)**
+
+> **sancta-choir:** this applies only while the host runs 26.11 (the default since 2026-12-20). If it has been rolled back to a 25.11 generation, do not run it: the 25.11 → 26.11 step is a planned boot transition only (`docs/sancta-choir-2611-boot-transition.md`); a live switch across it is never used.
+
 ```bash
 sudo nixos-rebuild switch --flake github:alexandru-savinov/nixos-config#sancta-choir
 ```
@@ -160,7 +154,8 @@ Before deploying:
 # Check flake syntax and build all hosts
 nix flake check
 
-# Build without activating
+# Build without activating. For rpi5-full, first run the cache gate in
+# docs/rpi5-switch-cache-check.md on the Pi.
 nixos-rebuild build --flake .#<hostname>
 
 # Test in VM
@@ -233,7 +228,8 @@ git commit -m "Add missing files"
    nix flake check
    ```
 
-2. Build without applying:
+2. Build without applying (for rpi5-full, first run the cache gate in
+   `docs/rpi5-switch-cache-check.md` on the Pi):
    ```bash
    nixos-rebuild build --flake .#hostname
    ```
@@ -246,6 +242,8 @@ git commit -m "Add missing files"
 ### Rollback
 
 If something goes wrong:
+
+> **sancta-choir:** never roll back from 26.11 to a 25.11 generation with `switch`; use the console and GRUB procedure in `docs/sancta-choir-2611-boot-transition.md` ("Rollback after promotion").
 
 ```bash
 # List generations
@@ -356,7 +354,7 @@ nix run github:alexandru-savinov/nixos-config#install -- <hostname>
 # Deploy updates
 nix run github:alexandru-savinov/nixos-config#deploy -- <hostname>
 
-# Bootstrap remote system (RPi5, etc.)
+# Bootstrap remote system (Pi: see docs/rpi5-switch-cache-check.md)
 nix run github:alexandru-savinov/nixos-config#bootstrap -- <hostname>
 ```
 

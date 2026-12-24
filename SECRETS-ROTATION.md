@@ -65,6 +65,41 @@ Then remove `hermes-env.age` from `KNOWN_PENDING_DRIFT` in the guard script.
 **Do not** run this from a host (like a darwin laptop) that cannot decrypt the
 file — that is exactly the fail-open trap above.
 
+## Commit-scan exceptions (`.gitleaksignore`)
+
+Run `bash "$scanner" "$base" "$head" "$config" "$trusted_dir"` from the
+repository to scan every commit in the range. A value added and later removed
+is still reported. Use the scanner and config from the trusted policy checkout
+and pass that checkout as `trusted_dir` for `.gitleaksignore` and this rotation
+log. For a PR, use the trusted base checkout so a new exception takes effect
+after it lands on main in a separate reviewed PR.
+
+**The scan is detective only.** A finding means the value must be rotated:
+deleting it from the tree or adding a fingerprint does not close the finding,
+because the value is already public once it is pushed. Exceptions are only for
+reviewed false positives, or for values that have already been rotated.
+
+Use one `<path>:<rule-id>:sha256=<64-hex digest>` fingerprint per line in
+`.gitleaksignore`. Lines starting with `#` are comments. An exception applies
+to the captured value at that path under that rule, even if a squash, rebase
+or merge changes the commit SHA or line number. Hash the rule's secret capture
+(or the entire regex match if the rule has no capture group configured)
+without a trailing newline. Use `printf '%s' "$matched_value" | sha256sum`
+locally to compute the digest.
+
+Each fingerprint needs a corresponding entry in this rotation log.
+
+```
+- YYYY-MM-DD `<fingerprint>` optional note
+```
+
+The line must start at column 0, must not sit inside an HTML comment, and the
+date must be a real calendar date that is not in the future. Policy files must
+be regular files when present. Invalid fingerprints or missing dated entries
+are reported by `.gitleaksignore` line number. The scanner prints the active
+exception count and warns when the range changes a scan input. In GitHub
+Actions it also lists the affected inputs and active entries in the job summary.
+
 ## Prerequisites
 - SSH access to the host machine
 - SSH key authorized in `secrets/secrets.nix`
@@ -93,6 +128,8 @@ rm /tmp/new-secret.txt
 ```
 
 ### 3. Deploy New Secret
+> **sancta-choir:** the `nixos-rebuild switch --flake .#sancta-choir` steps in this file apply only while the host runs 26.11 (the default since 2026-12-20). If it has been rolled back to a 25.11 generation, do not run them: the 25.11 → 26.11 step is a planned boot transition only (`docs/sancta-choir-2611-boot-transition.md`); a live switch across it is never used.
+
 ```bash
 cd /root/nixos-config
 
@@ -279,6 +316,8 @@ journalctl -u agenix.service -n 50
 ```
 
 ### Service Won't Start After Rotation
+> **sancta-choir:** never roll back from 26.11 to a 25.11 generation with `switch`; use the console and GRUB procedure in `docs/sancta-choir-2611-boot-transition.md` ("Rollback after promotion").
+
 ```bash
 # Check if secret was decrypted
 ls -la /run/agenix/

@@ -1,0 +1,10 @@
+[
+  {
+    "id": "odd_bound",
+    "title": "Alert whose upper bound is not a plain version",
+    "created": "2026-12-01T00:00:00.000Z",
+    "integrations": [{ "package": "homeassistant" }],
+    "homeassistant": { "package": "homeassistant", "min": "2024.1.0", "resolved_in_version": "2026.6.0-beta" },
+    "alert_url": "https://alerts.home-assistant.io/alerts/odd_bound/"
+  }
+]

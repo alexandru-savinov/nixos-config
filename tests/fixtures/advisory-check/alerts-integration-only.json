@@ -1,0 +1,44 @@
+[
+  {
+    "id": "integration_without_ha.markdown",
+    "title": "Integration notice with no homeassistant key",
+    "created": "2025-03-01T00:00:00+00:00",
+    "alert_url": "https://alerts.home-assistant.io/alerts/integration_without_ha/",
+    "integrations": [
+      {
+        "package": "example_pkg",
+        "min": "0.1.0"
+      }
+    ]
+  },
+  {
+    "id": "integration_null_ha.markdown",
+    "title": "Integration notice with null homeassistant key",
+    "created": "2025-03-02T00:00:00+00:00",
+    "alert_url": "https://alerts.home-assistant.io/alerts/integration_null_ha/",
+    "homeassistant": null
+  },
+  {
+    "id": "integration_empty_ha.markdown",
+    "title": "Integration notice with empty homeassistant range",
+    "created": "2025-03-03T00:00:00+00:00",
+    "alert_url": "https://alerts.home-assistant.io/alerts/integration_empty_ha/",
+    "homeassistant": {}
+  },
+  {
+    "id": "old_core_fix.markdown",
+    "title": "Core advisory fixed long ago",
+    "created": "2021-01-01T00:00:00+00:00",
+    "alert_url": "https://alerts.home-assistant.io/alerts/old_core_fix/",
+    "integrations": [
+      {
+        "package": "homeassistant"
+      }
+    ],
+    "homeassistant": {
+      "package": "homeassistant",
+      "min": "2020.1.0",
+      "resolved_in_version": "2021.1.0"
+    }
+  }
+]

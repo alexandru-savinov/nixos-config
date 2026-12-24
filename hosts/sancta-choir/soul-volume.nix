@@ -131,6 +131,12 @@ in
     # (and ConditionPathExists guards it), so this can NEVER wipe the root.
     systemd.services.sancta-soul-open = lib.mkIf (cfg.keyFile != null) {
       description = "Open sancta-choir encrypted soul volume (LUKS loopback) — STUB";
+      # Never restarted by switch-to-configuration (including a dead-man
+      # rollback's `test`): a restart closes the volume and stops every unit
+      # that requires the mount. Changes here apply on reboot or a manual
+      # restart only.
+      restartIfChanged = false;
+      stopIfChanged = false;
       after = [ "local-fs.target" ];
       before = [ "sancta-soul-mount.service" ];
       requiredBy = [ "sancta-soul-mount.service" ];
@@ -176,6 +182,10 @@ in
     # fileSystems.* means a missing/locked volume never blocks boot.
     systemd.services.sancta-soul-mount = lib.mkIf (cfg.keyFile != null) {
       description = "Mount sancta-choir soul volume at ~/.claude — STUB";
+      # As for sancta-soul-open: a restart unmounts ~/.claude and stops its
+      # dependents. Changes apply on reboot or a manual restart only.
+      restartIfChanged = false;
+      stopIfChanged = false;
       after = [ "sancta-soul-open.service" ];
       requires = [ "sancta-soul-open.service" ];
       unitConfig.ConditionPathExists = "/dev/mapper/${cfg.mapperName}";

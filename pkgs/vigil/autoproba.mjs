@@ -12,7 +12,7 @@ export function autoproba(args = []) {
   const files = args.includes('--ack-only') ? ['ack.test.mjs']
     : fs.readdirSync(directory).filter(name => name.endsWith('.test.mjs')).sort();
   if (!files.length) { process.stderr.write('EȘEC: no-tests\n'); return 2; }
-  const result = spawnSync(process.execPath, ['--test', ...files.map(name => path.join(directory, name))], {
+  const result = spawnSync(process.execPath, ['--test', '--test-reporter=tap', ...files.map(name => path.join(directory, name))], {
     encoding: 'utf8', maxBuffer: 4 * 1024 * 1024, timeout: 120000,
     env: { ...process.env, NODE_OPTIONS: '', FORCE_COLOR: '0' },
   });

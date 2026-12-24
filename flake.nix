@@ -4,9 +4,8 @@
   inputs = {
     # Upgraded from nixos-25.05 to fix CVE-2025-68613 (n8n RCE, CVSS 9.9)
     # nixos-25.05 has n8n 1.91.3 (vulnerable); nixos-25.11 has n8n 1.123.23 (patched)
-    # Also resolves Home Manager version mismatch (#264): nixos-raspberrypi
-    # already uses nixpkgs 25.11, so this aligns all hosts.
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-25.11";
+    # Choir tracks the root release. The Pi keeps the vendor's 25.11 base.
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
     nixpkgs-unstable.url = "github:NixOS/nixpkgs/nixos-unstable";
     # Codex CLI only (customModules.codex). Tracks the nixpkgs-unstable
     # branch, which gets new codex releases days before nixos-unstable, so
@@ -15,13 +14,15 @@
     # Bump on its own: nix flake update nixpkgs-codex
     nixpkgs-codex.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
     home-manager = {
+      url = "github:nix-community/home-manager/release-26.11";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    home-manager-pi = {
       url = "github:nix-community/home-manager/release-25.11";
-      inputs.nixpkgs.follows = "nixpkgs";
+      inputs.nixpkgs.follows = "nixos-raspberrypi/nixpkgs";
     };
-    vscode-server = {
-      url = "github:nix-community/nixos-vscode-server";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
+    # First upstream revision that limits flake outputs to Linux (#101).
+    vscode-server.url = "github:nix-community/nixos-vscode-server/2f984dfbe7e5271b5c413d3e734374cc1306c921";
     agenix = {
       # Unpinned from 0.15.0: that tag uses substituteAll, removed in nixpkgs 25.11.
       # Main branch uses replaceVars. Pin to next release when available.
@@ -37,10 +38,8 @@
     # nixos-raspberrypi binary cache (kernel, firmware) is built against ITS
     # pinned nixpkgs. Following our nixpkgs would change the kernel derivation
     # hash and force multi-hour from-source kernel builds on the 4GB Pi.
-    # Consequence: rpi5/rpi5-full track nixos-raspberrypi's nixpkgs pin while
-    # the other hosts track the root `nixpkgs` input — both on the same
-    # nixos-25.11 branch since the 25.11 upgrade, but at slightly different
-    # revisions (days apart). Keep both fresh with `nix flake update`.
+    # Both Pi configurations and their Home Manager input follow the
+    # vendor's nixpkgs pin.
     nixos-raspberrypi = {
       url = "github:nvmd/nixos-raspberrypi";
     };
@@ -122,9 +121,11 @@
       };
 
       # Agenix CLI package module (shared across all hosts)
+      # Built from the host's own package set, so the Pi gets the CLI from its
+      # vendor nixpkgs (agenix.packages.* would use the root nixpkgs).
       agenixModule = { pkgs, ... }: {
         environment.systemPackages = [
-          agenix.packages.${pkgs.system}.default
+          (pkgs.callPackage "${agenix}/pkgs/agenix.nix" { })
         ];
       };
 
@@ -223,7 +224,7 @@
           modules = [
             nixos-raspberrypi.nixosModules.raspberry-pi-5.base
             ./hosts/rpi5/configuration.nix
-            home-manager.nixosModules.home-manager
+            inputs.home-manager-pi.nixosModules.home-manager
             vscode-server.nixosModules.default
             agenix.nixosModules.default
             agenixModule
@@ -236,7 +237,7 @@
         # chromadb/Open-WebUI fail under QEMU - use rpi5 config for SD image builds
         #
         # After first boot with minimal SD image, rebuild natively:
-        #   sudo nixos-rebuild switch --flake github:user/nixos-config#rpi5-full
+        #   sudo nixos-rebuild switch --flake .#rpi5-full (only after the Pi cache gate: `docs/rpi5-switch-cache-check.md`)
         rpi5-full = nixos-raspberrypi.lib.nixosSystem {
           specialArgs = {
             inherit nixos-raspberrypi self claude-code claude-shared;
@@ -244,7 +245,7 @@
           modules = [
             nixos-raspberrypi.nixosModules.raspberry-pi-5.base
             ./hosts/rpi5-full/configuration.nix
-            home-manager.nixosModules.home-manager
+            inputs.home-manager-pi.nixosModules.home-manager
             vscode-server.nixosModules.default
             agenix.nixosModules.default
             agenixModule
@@ -326,10 +327,8 @@
           };
         });
 
-      # Checks - run with `nix flake check`
-      # x86_64-linux only: CI runs `nix flake check --all-systems` on x86_64
-      # runners without aarch64 builders. Module eval tests are architecture-
-      # independent (they test option merging, not package builds).
+      # CI evaluates all systems and builds the x86_64 checks on x86_64 runners.
+      # Module eval tests are architecture-independent (they test option merging).
       checks.x86_64-linux =
         let
           pkgs = nixpkgsFor.x86_64-linux;
@@ -403,9 +402,33 @@
           sancta-soul-mirror-cleanup = import ./tests/sancta-soul-mirror-cleanup.nix { inherit pkgs; };
           soul-mirror-pull = import ./tests/soul-mirror-pull.nix { inherit pkgs; };
 
+          # Commit-range secret scanner: catches a value added then removed in one range.
+          gitleaks-commits = import ./tests/gitleaks-commits.nix { inherit pkgs; };
+
+          # n8n secret reader: trims like EnvironmentFile, fails closed on no value.
+          n8n-read-secret = import ./tests/n8n-read-secret.nix { inherit pkgs; };
+
+          # n8n database tightening: a vanishing sidecar is not an error; an open file is.
+          n8n-tighten-db = import ./tests/n8n-tighten-db.nix { inherit pkgs; };
+
+          # deploy/install/bootstrap: argument checks run before any nix call.
+          deploy-scripts-args = import ./tests/deploy-scripts-args.nix { inherit pkgs; };
+          # Daily advisory check: version-range and component logic against fixture feeds.
+          advisory-check = import ./tests/advisory-check.nix { inherit pkgs; };
+          # The committed HA integration data matches a fresh run of its generator
+          # on the Home Assistant source rpi5-full deploys.
+          advisory-check-ha-components = import ./tests/advisory-check-ha-components.nix {
+            inherit pkgs;
+            rpiSrc = self.nixosConfigurations.rpi5-full.config.services.home-assistant.package.src;
+          };
+
           # Read-only diag account dispatcher: fixed verbs, validated args, no eval.
           choir-diag = import ./tests/choir-diag.nix { inherit pkgs; };
           errorflow-alert-vm = import ./tests/errorflow-alert-vm.nix { inherit pkgs; };
+          crowdsec-2611-vm = import ./tests/crowdsec-2611-vm.nix {
+            inherit pkgs;
+            legacyCrowdsec = nixos-raspberrypi.inputs.nixpkgs.legacyPackages.x86_64-linux.crowdsec;
+          };
           sancta-inbox = import ./tests/sancta-inbox.nix { inherit pkgs; };
 
           # Stage-4 dead-man: restores Tailscale SSH, restarting tailscaled if it is down.
@@ -441,6 +464,32 @@
           soc-vigil-alarms = import ./tests/soc-vigil-alarms.nix { inherit pkgs; };
           unifi-syslog = import ./tests/unifi-syslog.nix { inherit pkgs; };
           host-github-credential = import ./tests/host-github-credential.nix { inherit pkgs; };
+          # The same suite against the Pi's package set (vendor nixpkgs, gh
+          # 2.83): rpi5-full runs the pre-2.106 launcher variant (its own git
+          # patch and validator), which the root-nixpkgs instance never builds.
+          host-github-credential-pi = import ./tests/host-github-credential.nix {
+            pkgs = nixos-raspberrypi.inputs.nixpkgs.legacyPackages.x86_64-linux;
+          };
+          # The Pi's own tools come from the Pi's package set (vendor nixpkgs),
+          # not the root one: a root-nixpkgs build drags a second glibc and
+          # build inputs (shellcheck for agenix) that the 4 GB Pi may have to
+          # compile. Eval-only: compares derivation paths.
+          pi-vendor-packages =
+            let
+              inherit (nixpkgs) lib;
+              pi = self.nixosConfigurations.rpi5-full;
+              piPkgs = pi.pkgs;
+              installed = pi.config.environment.systemPackages;
+              expected = {
+                agenix = piPkgs.callPackage "${agenix}/pkgs/agenix.nix" { };
+                ralphex = piPkgs.callPackage ./pkgs/ralphex.nix { };
+                agterm-zmx-host = piPkgs.callPackage ./pkgs/agterm-zmx-host.nix { zmx = piPkgs.unstable.zmx; bash = piPkgs.unstable.bash; };
+              };
+              found = name: map (p: p.drvPath) (builtins.filter (p: lib.getName p == lib.getName expected.${name}) installed);
+              bad = lib.filter (name: found name != [ expected.${name}.drvPath ]) (lib.attrNames expected);
+            in
+            if bad == [ ] then pkgs.runCommand "pi-vendor-packages" { } "touch $out"
+            else builtins.throw "FAIL: rpi5-full packages not built from the Pi's nixpkgs: ${builtins.toJSON bad}";
           soc-audit-vm = import ./tests/soc-audit-vm.nix { inherit pkgs; };
 
           # The absence guard's clock, driven in BOTH directions against the
@@ -502,13 +551,10 @@
           };
 
           # NOTE: the declarative n8n VM test (#42) deliberately lives under
-          # packages.<system>.n8n-declarative-test, NOT here. `nix flake
-          # check` builds every check inside the resource-constrained
-          # "Check Flake & Formatting" CI job — adding the n8n source build
-          # (unfree, never binary-cached) plus a second KVM VM there killed
-          # the runner with a shutdown signal. CI runs the test as an
-          # explicit step in the "Build x86_64 Configs" job instead, which
-          # frees ~30GB disk first and runs nothing concurrently.
+          # packages.<system>.n8n-declarative-test. Its uncached n8n source build
+          # and VM previously killed the Check runner. "Build x86_64 Configs"
+          # frees disk first and runs the n8n test as a dedicated step with a
+          # pull-request path filter, alongside the unconditional flake VM checks.
         };
 
       # aarch64-linux checks: only the architecture-independent, cheap

@@ -52,6 +52,29 @@ if [ -z "$HOSTNAME" ]; then
     print_usage 1
 fi
 
+# Pi targets are switched by hand from docs/rpi5-switch-cache-check.md only.
+# Check the raw name first: Nix percent-decodes the flake fragment.
+case "$HOSTNAME" in *[!a-z0-9-]*) echo "invalid host name"; exit 1;; esac
+case "$HOSTNAME" in rpi5|rpi5-full) echo "Pi targets are switched by hand only: docs/rpi5-switch-cache-check.md"; exit 1;; esac
+# The flake path is a path or a plain flake URL: no fragment, no query,
+# no percent-encoding, no shell syntax, and no leading "-" (nixos-rebuild
+# would read it as an option).
+case "$FLAKE_PATH" in "" | -* | *[!A-Za-z0-9._/:@+~-]*) echo "invalid flake path"; exit 1;; esac
+
+# sancta-choir: a running generation without switch-inhibitors predates
+# NixOS 26.11, whose live switch would cross the D-Bus implementation change
+# unchecked. That upgrade is a planned boot transition with console access,
+# not a switch. Never bypass this with NIXOS_NO_CHECK.
+# begin choir-switch-guard
+# A fresh machine (no /run/current-system: not running NixOS yet) has no
+# generation to switch from, so the guard applies only to a running NixOS.
+if [ "$HOSTNAME" = sancta-choir ] && [ -e /run/current-system ] \
+    && [ ! -e /run/current-system/switch-inhibitors ]; then
+    echo "sancta-choir: the running generation has no switch-inhibitors; use a planned boot transition, not a switch (docs/sancta-choir-2611-boot-transition.md)"
+    exit 1
+fi
+# end choir-switch-guard
+
 echo "╔════════════════════════════════════════════════════════════╗"
 echo "║  NixOS Configuration Deployment                             ║"
 echo "╚════════════════════════════════════════════════════════════╝"

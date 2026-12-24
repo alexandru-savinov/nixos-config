@@ -16,6 +16,10 @@ jobs:
     check:
         name: Check Flake & Formatting
         runs-on: ubuntu-latest
+        # About 2x the slowest recent green main job (23m45s).
+        timeout-minutes: 48
+        outputs:
+            vm-checks: ${{ steps.partition.outputs.vm }}
         steps:
             - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
@@ -42,17 +46,55 @@ jobs:
                   # Cache key based on flake.lock - changes when dependencies update
                   primary-key: nix-v7-${{ runner.os }}-check-${{ hashFiles('flake.lock') }}
                   # Restore from partial matches if exact key not found
+                  # Own prefix only: with the global nix-v7-<os>- prefix, a PR that
+                  # changes flake.lock restored every job's cache in turn (33 min of
+                  # the Check job on the NixOS 26.11 PR).
                   restore-prefixes-all-matches: |
                       nix-v7-${{ runner.os }}-check-
-                      nix-v7-${{ runner.os }}-
                   # Only SAVE cache on main branch - PRs read but don't upload
                   # This is the key fix: PRs benefit from cache but skip slow uploads
                   save: ${{ github.ref == 'refs/heads/main' }}
                   # Limit cache size to 5GB to avoid bloat
                   gc-max-store-size: 5G
 
-            - name: Check flake
-              run: nix flake check --all-systems
+            # module-eval reads two small generated files at evaluation time
+            # (import from derivation: the archive dead-man script and the
+            # mirror recipients file). `nix flake check --no-build` cannot
+            # build them and only passed while the restored store already
+            # held them; a PR that changes nixpkgs changes their paths. A
+            # normal eval of module-eval builds them first.
+            - name: Build module-eval evaluation inputs
+              run: nix eval --raw '.#.checks.x86_64-linux.module-eval.drvPath'
+
+            - name: Evaluate flake (all systems)
+              run: nix flake check --all-systems --no-build
+
+            - name: Test the check partition filter
+              run: bash scripts/ci/check-partition-test.sh
+
+            - name: Partition x86_64 flake checks
+              id: partition
+              shell: bash
+              run: |
+                  # The leading dot after # anchors the path at the flake root.
+                  checks=$(nix eval --json '.#.checks.x86_64-linux' --apply 'checks: {
+                    names = builtins.attrNames checks;
+                    derivations = builtins.mapAttrs (_: check: check.name) checks;
+                  }')
+                  partition=$(jq -ce -f scripts/ci/check-partition.jq <<<"$checks")
+                  jq -r '"Partition covers all \((.vm + .other) | length) x86_64 checks (\(.vm | length) VM)."' <<<"$partition"
+                  jq -r 'to_entries[] | "\(.key)=\(.value | tojson)"' <<<"$partition" >> "$GITHUB_OUTPUT"
+
+            - name: Build non-VM x86_64 flake checks
+              shell: bash
+              env:
+                  CHECK_TARGETS: ${{ steps.partition.outputs.other }}
+              run: |
+                  if [[ "$CHECK_TARGETS" != '[]' ]]; then
+                    targets=$(jq -er '.[]' <<<"$CHECK_TARGETS")
+                    mapfile -t checks <<<"$targets"
+                    nix build --no-link -L "${checks[@]}"
+                  fi
 
             - name: Check formatting
               run: nix fmt -- --check .
@@ -66,6 +108,8 @@ jobs:
     build-x86:
         name: Build x86_64 Configs
         runs-on: ubuntu-latest
+        # About 2x a 32m budget: 8m26s green max + ~7m30s moved builds + ~16m cold n8n.
+        timeout-minutes: 65
         needs: check
         steps:
             - name: Free disk space
@@ -127,14 +171,28 @@ jobs:
               uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
               with:
                   primary-key: nix-v7-${{ runner.os }}-build-x86-${{ hashFiles('flake.lock') }}
+                  # Own prefix only: with the global nix-v7-<os>- prefix, a PR that
+                  # changes flake.lock restored every job's cache in turn (33 min of
+                  # the Check job on the NixOS 26.11 PR).
                   restore-prefixes-all-matches: |
                       nix-v7-${{ runner.os }}-build-x86-
-                      nix-v7-${{ runner.os }}-
                   save: ${{ github.ref == 'refs/heads/main' }}
                   gc-max-store-size: 5G
 
             - name: Build sancta-choir (x86_64-linux)
               run: nix build .#nixosConfigurations.sancta-choir.config.system.build.toplevel
+
+            - name: Build x86_64 flake VM tests
+              shell: bash
+              env:
+                  CHECK_TARGETS: ${{ needs.check.outputs.vm-checks }}
+              run: |
+                  if [[ "$CHECK_TARGETS" != '[]' ]]; then
+                    targets=$(jq -er '.[]' <<<"$CHECK_TARGETS")
+                    mapfile -t checks <<<"$targets"
+                    # Record the realised derivations even when their outputs came from cache.
+                    nix build --no-link -L --json "${checks[@]}" | jq -er '.[].drvPath'
+                  fi
 
             # Heavy VM test (#42): builds n8n from source (unfree, never
             # binary-cached) + boots a KVM VM. Runs here — after the
@@ -160,6 +218,8 @@ jobs:
     build-scripts:
         name: Build Scripts
         runs-on: ubuntu-latest
+        # Green main jobs take under 2 minutes; the margin covers a cold cache.
+        timeout-minutes: 15
         needs: check
         strategy:
             matrix:
@@ -182,10 +242,12 @@ jobs:
               uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
               with:
                   primary-key: nix-v7-${{ runner.os }}-scripts-${{ matrix.script }}-${{ hashFiles('flake.lock') }}
+                  # Own prefix only: with the global nix-v7-<os>- prefix, a PR that
+                  # changes flake.lock restored every job's cache in turn (33 min of
+                  # the Check job on the NixOS 26.11 PR).
                   restore-prefixes-all-matches: |
                       nix-v7-${{ runner.os }}-scripts-${{ matrix.script }}-
                       nix-v7-${{ runner.os }}-scripts-
-                      nix-v7-${{ runner.os }}-
                   save: ${{ github.ref == 'refs/heads/main' }}
                   gc-max-store-size: 5G
 
@@ -195,6 +257,9 @@ jobs:
     evaluate-aarch64:
         name: Evaluate aarch64 Configs
         runs-on: ubuntu-latest
+        # Green main jobs take under 3 minutes, but a cache miss builds
+        # agterm-zmx-host under QEMU; the margin covers that.
+        timeout-minutes: 30
         needs: check
         steps:
             - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
@@ -215,9 +280,11 @@ jobs:
               uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
               with:
                   primary-key: nix-v7-${{ runner.os }}-aarch64-${{ hashFiles('flake.lock') }}
+                  # Own prefix only: with the global nix-v7-<os>- prefix, a PR that
+                  # changes flake.lock restored every job's cache in turn (33 min of
+                  # the Check job on the NixOS 26.11 PR).
                   restore-prefixes-all-matches: |
                       nix-v7-${{ runner.os }}-aarch64-
-                      nix-v7-${{ runner.os }}-
                   save: ${{ github.ref == 'refs/heads/main' }}
                   gc-max-store-size: 5G
 
@@ -234,8 +301,12 @@ jobs:
 
             # rpi5-full installs agterm-zmx-host, so realise its aarch64 closure
             # (zmx substitutes from cache.nixos.org; only the wrapper builds under
-            # QEMU) and run one wrapper, instead of trusting eval alone.
+            # QEMU) and run one wrapper, instead of trusting eval alone. Build the
+            # exact derivation rpi5-full installs (from the Pi's nixpkgs), not the
+            # root-nixpkgs flake package.
             - name: Build agterm-zmx-host (aarch64-linux)
               run: |
-                out=$(nix build --no-link --print-out-paths .#packages.aarch64-linux.agterm-zmx-host)
+                drv=$(nix eval --raw .#nixosConfigurations.rpi5-full.config.environment.systemPackages \
+                  --apply 'ps: let m = builtins.filter (p: (p.pname or "") == "agterm-zmx-host") ps; in if builtins.length m == 1 then (builtins.head m).drvPath else throw "rpi5-full: expected one agterm-zmx-host, found ${toString (builtins.length m)}"')
+                out=$(nix build --no-link --print-out-paths "$drv^out")
                 "$out/bin/sessions" --help

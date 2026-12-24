@@ -24,7 +24,7 @@ Darwin #28 depends on #27. Do not infer a merge or deployment from a green build
 
 Merging declares rpi5 lingering (`users.users.nixos.linger`) and the helper
 package in `main`; neither host auto-upgrades, so nothing takes effect until an
-explicit `nixos-rebuild switch`. The approval below gates that switch, not the merge.
+explicit `nixos-rebuild switch` (only after the Pi cache gate: `docs/rpi5-switch-cache-check.md`). The approval below gates that switch, not the merge.
 
 Before activation, inspect current live sessions and installed pins again. Obtain
 approval to switch rpi5 lingering and helper installation, the additional choir helper

@@ -250,9 +250,12 @@ Security: filename sanitization, directory traversal prevention, MIME type valid
 
 ## Verification
 
+> **rpi5 host rule** (see the top of `CLAUDE.md`): on the rpi5 host itself, agents run evaluations and dry runs only; every build or switch of an rpi5 target is the owner's, per the Owner override in `docs/rpi5-switch-cache-check.md`. This overrides the recipe below.
+
 ```bash
 nix fmt
 nix flake check
+# Run the Pi cache gate (docs/rpi5-switch-cache-check.md) on the Pi first.
 nixos-rebuild build --flake .#rpi5-full
 ```
 

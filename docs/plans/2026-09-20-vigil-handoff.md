@@ -53,6 +53,8 @@ clean repository checkout on rpi5:
 test -z "$(git status --porcelain)"
 git switch main
 git pull --ff-only
+# Stop here: run the Pi cache gate (docs/rpi5-switch-cache-check.md) on the
+# Pi and read the result. Continue only if it passed.
 nixos-rebuild build --flake .#rpi5-full &&
   sudo nixos-rebuild switch --flake .#rpi5-full
 systemctl is-active vigil.timer vigil-tick.socket
@@ -181,6 +183,8 @@ sudo jq -e '(.verde + .picat + .necitit) == 10 and .necitit == 0' /var/lib/vigil
 
 After the choir row-only PR is merged and CI is green, use a clean owner
 checkout on choir. Build successfully before switching, with one build job:
+
+> **sancta-choir:** this applies only while the host runs 26.11 (the default since 2026-12-20). If it has been rolled back to a 25.11 generation, do not run it: the 25.11 → 26.11 step is a planned boot transition only (`docs/sancta-choir-2611-boot-transition.md`); a live switch across it is never used.
 
 ```sh
 test -z "$(git status --porcelain)"

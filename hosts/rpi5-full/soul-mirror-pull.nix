@@ -37,7 +37,7 @@
 #        agenix -e secrets/soul-mirror-pull-ssh-key.age   # paste /tmp/smp (private)
 #   c. Put the PUBLIC half (/tmp/smp.pub) into
 #      services.sancta-soul-mirror.pullPubKey on sancta-choir.
-#   d. Rebuild choir to authorize the key on 2222, then rebuild rpi5-full.
+#   d. Rebuild choir to authorize the key on 2222, then rebuild rpi5-full. (only after the Pi cache gate: `docs/rpi5-switch-cache-check.md`)
 #   e. The recovery age key is UNCHANGED and stays off-rpi5 — this rework only
 #      changes which host dials out, not restore capability.
 #

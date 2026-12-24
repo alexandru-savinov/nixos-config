@@ -1,4 +1,5 @@
-# The Kindle reader built from pinned ru.wikisource texts and pictures.json.
+# The Kindle reader built from pinned ru.wikisource texts and pictures.json,
+# and Flatland from a pinned Project Gutenberg text with the author's figures.
 # Separate from the module so the flake checks can build it on any system:
 # build.js fails on a picture anchor that does not resolve, and CI only
 # evaluates rpi5-full, so this is where a bad anchor is caught before merge.
@@ -25,8 +26,43 @@ let
     url = "https://ru.wikisource.org/w/index.php?oldid=5783244&action=raw";
     hash = "sha256-NTE7lAZ31ARdCQ40kMMpc06CGof+CG+xH1+fcJpPvQg=";
   };
+
+  # Flatland (Abbott, 1884), Project Gutenberg #201. Gutenberg rewrites its files in place
+  # (pg201.txt changed on 2026-10-01), so both the text and the figures come from fixed
+  # Wayback Machine captures ("id_" = the original bytes, no Wayback wrapper).
+  flatlandText = pkgs.fetchurl {
+    name = "flatland-pg201-20251224.txt";
+    url = "https://web.archive.org/web/20251224171016id_/https://www.gutenberg.org/cache/epub/201/pg201.txt";
+    hash = "sha256-zsu0/tuquTT1bjCZ3GroEe8tAE6d1VDX/aKOFoVs/hU=";
+  };
+
+  # The author's line drawings from the HTML edition (pg201-images.html, captured 2025-11-30).
+  flatlandFigure = name: ts: hash: {
+    name = "${name}.png";
+    path = pkgs.fetchurl {
+      name = "flatland-${name}.png";
+      url = "https://web.archive.org/web/${ts}id_/https://www.gutenberg.org/cache/epub/201/images/${name}.png";
+      inherit hash;
+    };
+  };
+  flatlandFigures = pkgs.linkFarm "flatland-figures" [
+    (flatlandFigure "ill_001" "20251130055500" "sha256-y3cXT69z397RBm7Ie1N4OpkurYzkUB0xTcyHgtC/BIU=")
+    (flatlandFigure "ill_002" "20251130055500" "sha256-VGyZ322Rft0INolPA8IMG+l4K/d8Sj1O5Calct6LE9c=")
+    (flatlandFigure "ill_003" "20251130055500" "sha256-nup1QpB0ffc2rtAmIxkRJlMgq8UBifw3EUO+z9yl2mE=")
+    (flatlandFigure "ill_004" "20251130055500" "sha256-MXfKbz+CjL88joBClR/oIE+xLkkhMmow/L9VvGuIuws=")
+    (flatlandFigure "ill_005" "20251130055500" "sha256-P3Z7BNBhhr/wDqcT1W63kxIleRkrhogguyWZl3B26ns=")
+    (flatlandFigure "ill_006" "20251130055500" "sha256-qyPvhW3vKMbaPqyhxah4NwGKY9TkS2XbLSniQbTTTKw=")
+    (flatlandFigure "ill_007" "20251130055500" "sha256-lN0O6XmItfx9MndmkkHXHMAHRcFclxmjtKC71rwjV/0=")
+    (flatlandFigure "ill_008" "20251130055507" "sha256-NJd4PYV9of7BOrk31Gs7VfCButtgI5zWTupdx3cuOS8=")
+    (flatlandFigure "ill_009" "20251130055507" "sha256-vK68DFrc+7BE7M3RrbnJWZ1zqMARCbwHTjh1R4dn7cQ=")
+    (flatlandFigure "ill_010" "20251130055507" "sha256-qnvxciyVtBY2CLCIUDeMkb7WMXHeSJpQYViDg/ih7ok=")
+    (flatlandFigure "ill_intro" "20251130055500" "sha256-yelbTN4+x6L/izmUVoUPIyJycr7Bb71G+On0pg9I4jU=")
+    (flatlandFigure "ill_ending" "20251130055507" "sha256-VfqCeP9HOe5BUCVs6f/1Sb1gv+x70HLWgNX875QKYxg=")
+  ];
 in
 pkgs.runCommand "kindle-reader" { nativeBuildInputs = [ pkgs.nodejs ]; } ''
-  node ${./test.js} ${./build.js} ${./page.tpl.html} ${bookText} ${dochkaText} ${./pictures.json} ${tomText}
-  node ${./build.js} ${./page.tpl.html} $out ${bookText} ${dochkaText} ${./pictures.json} ${tomText}
+  node ${./test.js} ${./build.js} ${./page.tpl.html} ${bookText} ${dochkaText} ${./pictures.json} ${tomText} \
+    ${flatlandText} ${flatlandFigures} ${./server.js}
+  node ${./build.js} ${./page.tpl.html} $out ${bookText} ${dochkaText} ${./pictures.json} ${tomText} \
+    ${flatlandText} ${flatlandFigures}
 ''

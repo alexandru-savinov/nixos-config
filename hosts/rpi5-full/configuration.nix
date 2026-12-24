@@ -8,7 +8,7 @@
 #   nix build .#images.rpi5-sd-image
 #
 # After first boot, rebuild natively with full services:
-#   sudo nixos-rebuild switch --flake github:alexandru-savinov/nixos-config#rpi5-full
+#   sudo nixos-rebuild switch --flake .#rpi5-full (only after the Pi cache gate: `docs/rpi5-switch-cache-check.md`)
 
 { config
 , pkgs
@@ -90,6 +90,7 @@ in
     ../../modules/services/sancta-self-backup.nix # Durable weekly self-backup (dual-recipient age, off-device)
     ./soul-mirror-pull.nix # pulls choir's encrypted soul vault over tailnet TCP 2222
     ../../modules/services/home-assistant.nix # Home Assistant with Tailscale Serve
+    ../../modules/services/advisory-check.nix # daily check against published advisories
     ../../modules/services/home-assistant-mcp-claude.nix # hass-mcp for Claude Code
     ../../modules/system/nix-ld.nix # runtime loader so uvx-spawned hass-mcp interpreter can run
     ../../modules/system/ssh-hardened.nix
@@ -104,7 +105,7 @@ in
   # placed by hand (off-git, off-store, chmod 600):
   #   claude setup-token   # mint a long-lived token where already logged in
   #   sudo install -m600 /dev/stdin /var/lib/sancta-tick/oauth-token  # paste, Ctrl-D
-  #   sudo nixos-rebuild switch --flake .#rpi5-full
+  #   sudo nixos-rebuild switch --flake .#rpi5-full (only after the Pi cache gate: `docs/rpi5-switch-cache-check.md`)
   # See modules/services/sancta-heartbeat-tick.nix for the architecture.
   # CUTOVER 2026-07-22: Sancta migrated to sancta-choir (its soul + worker +
   # membrane now live on choir's encrypted volume). rpi5's autopilot was still
@@ -165,8 +166,13 @@ in
   # Claude Code agents through multi-step plan files; lives in pkgs/ralphex.nix.
 
   environment.systemPackages = [
-    self.packages.${pkgs.system}.agterm-zmx-host
-    self.packages.${pkgs.system}.ralphex
+    # From the Pi's own package set (self.packages.* uses the root nixpkgs).
+    # zmx and the remote shell's bash come from unstable, as zmx always did:
+    # the vendor readline (8.3p1) lacks the fix for a crash when reverse
+    # history search is interrupted, and unstable's glibc is already in the
+    # closure through zmx.
+    (pkgs.callPackage ../../pkgs/agterm-zmx-host.nix { zmx = pkgs.unstable.zmx; bash = pkgs.unstable.bash; })
+    (pkgs.callPackage ../../pkgs/ralphex.nix { })
     # hass-cli — CLI agent-control level for Home Assistant
     pkgs.home-assistant-cli
     # websocat — first-class WebSocket client for HA WS-API diagnostics
@@ -627,7 +633,8 @@ in
   # used by the turn-on automation (samsungtv's implicit WoL is deprecated).
   #
   # A component toggle here is a CACHE HIT, NOT a rebuild: on nixpkgs 25.11
-  # extraComponents only feeds the systemd PYTHONPATH; the home-assistant drv is
+  # extraComponents only feeds the systemd PYTHONPATH (and, for a serial component
+  # such as zha, the unit's DeviceAllow and dialout group); the home-assistant drv is
   # unchanged and the deps (samsungtvws/wakeonlan/getmac/async-upnp-client) are
   # pure-python, already in the store. (A real HA rebuild — version bump or a
   # propagatedBuildInputs overlay — is the only OOM hazard, not this.) Note:
@@ -641,11 +648,10 @@ in
   #
   # Local IoT appliance integrations. `tplink` (python-kasa) controls the Tapo
   # P110 smart plug + energy sensors over the local KLAP protocol (cache-hit,
-  # pure-python). The Xiaomi Humidifier 3 Lite does NOT use core `xiaomi_miio`:
-  # HA core's Xiaomi cloud login (the bundled micloud library) is broken by
-  # Xiaomi's now-mandatory captcha (home-assistant/core#145081, closed not-planned),
-  # and the "3 Lite" is a newer MIoT model core doesn't support. Instead we use the
-  # al-one `xiaomi_miot` community integration via customComponents below.
+  # pure-python).
+  # Daily check of the running Home Assistant against its published security alerts.
+  services.advisory-check.enable = true;
+
   services.home-assistant.extraComponents = [
     "default_config"
     "met"
@@ -660,22 +666,11 @@ in
     # LAN (hardware power/source/EQ still require SmartThings). Auto-discovers via
     # zeroconf (default_config) — no credentials needed.
     "cast"
-  ];
-
-  # al-one/hass-xiaomi-miot ("Xiaomi Miot Auto") for the Xiaomi humidifier (and
-  # future MIoT devices). NixOS-native, packaged in nixpkgs — NO HACS. It is the
-  # one integration that implements Xiaomi's captcha/2FA login flow; the account
-  # login is done once in the HA config flow and lives in HA's state dir, not Nix.
-  services.home-assistant.customComponents = [
-    pkgs.home-assistant-custom-components.xiaomi_miot
-  ];
-
-  # The al-one xiaomi_miot package (nixpkgs 1.1.1) doesn't bundle pyhap, which its
-  # media_player platform imports at load — without it the whole integration fails
-  # to set up ("No module named 'pyhap'"). Provide it via HA's python env.
-  # hap-python is pure-python + cached, so this stays a cache hit (no HA rebuild).
-  services.home-assistant.extraPackages = ps: with ps; [
-    hap-python
+    # Zigbee through a USB radio (SkyConnect). zha is a serial component, so the HA
+    # module grants the unit tty DeviceAllow and the dialout group. sky_connect adds
+    # the radio's hardware/firmware integration.
+    "zha"
+    "homeassistant_sky_connect"
   ];
 
   # Load the wake_on_lan integration (YAML-only, no config flow) so the
@@ -704,6 +699,95 @@ in
           service = "wake_on_lan.send_magic_packet";
           data.mac = "64:07:f6:da:ca:3d";
         }
+      ];
+    }
+    # Zigbee button (LUMI lumi.sensor_switch, paired via ZHA) for the Coridor vacuum.
+    # Bound to this button's IEEE and one explicit ZHA command per trigger; never
+    # "release" or attribute_updated. Fixed actions only: no event data reaches a
+    # service call. Short press starts the Coridor routine only when the vacuum is
+    # docked and outside quiet hours; long press sends it home. mode single plus the
+    # final 5 s delay drops repeat presses.
+    {
+      id = "zigbee_button_coridor";
+      alias = "Zigbee button - Coridor vacuum";
+      mode = "single";
+      max_exceeded = "silent";
+      trigger = [
+        {
+          platform = "event";
+          id = "short";
+          event_type = "zha_event";
+          # A nested dict here makes HA match with a voluptuous schema (extra keys
+          # allowed), so args.click_type must equal "single".
+          event_data = {
+            device_ieee = "00:15:8d:00:03:95:59:90";
+            command = "click";
+            args.click_type = "single";
+          };
+        }
+        {
+          platform = "event";
+          id = "long";
+          event_type = "zha_event";
+          event_data = {
+            device_ieee = "00:15:8d:00:03:95:59:90";
+            command = "hold";
+          };
+        }
+      ];
+      action = [
+        {
+          choose = [
+            {
+              conditions = [
+                {
+                  condition = "trigger";
+                  id = "short";
+                }
+                {
+                  condition = "state";
+                  entity_id = "vacuum.saros_10";
+                  state = "docked";
+                }
+                {
+                  condition = "time";
+                  after = "08:00:00";
+                  before = "22:00:00";
+                }
+              ];
+              sequence = [
+                {
+                  service = "button.press";
+                  target.entity_id = "button.saros_10_coridor_vacuum";
+                }
+              ];
+            }
+            {
+              conditions = [
+                {
+                  condition = "trigger";
+                  id = "long";
+                }
+                {
+                  condition = "state";
+                  entity_id = "vacuum.saros_10";
+                  state = [
+                    "cleaning"
+                    "paused"
+                    "returning"
+                  ];
+                }
+              ];
+              sequence = [
+                {
+                  service = "vacuum.return_to_base";
+                  target.entity_id = "vacuum.saros_10";
+                }
+              ];
+            }
+          ];
+        }
+        { delay.seconds = 5; }
       ];
     }
   ];
