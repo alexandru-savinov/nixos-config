@@ -1467,6 +1467,17 @@ def _cmd_sessions(a) -> int:
     # never rebuilt from a partial day.
     first = lo - SESSIONS_LOOKBACK
     since = first - (first % 86400) - SESSIONS_LOOKBACK
+    # Once per UTC day the previous day's known logins are counted, so the
+    # read also covers that whole day until it has been summarised.
+    known_day_path = os.path.join(a.state_dir, "sessions.known-day")
+    today = int(now) - int(now) % 86400
+    prev = today - 86400
+    if not saved:
+        _write_durably(known_day_path, f"{prev}\n")  # first run: no earlier day to count
+    done_day = _read_text(known_day_path)
+    summarise = bool(a.known) and done_day is not None and int(done_day) < prev
+    if summarise:
+        since = min(since, prev)
     out, err = _engine([a.journalctl, "-o", "json", "--no-pager", "-q", f"--since=@{since}",
                         "_SYSTEMD_UNIT=tailscaled.service", "+", "SYSLOG_IDENTIFIER=choir-diag"],
                        "journalctl")
@@ -1503,6 +1514,21 @@ def _cmd_sessions(a) -> int:
             # for the end would leave a long session unreported.
             f.write(json.dumps(d, sort_keys=True) + "\n")
             _log("sessions: declared " + json.dumps(d, sort_keys=True))
+    if summarise and not err:
+        # Keys are the configured known triples only, values are counts: no
+        # text read from the journal reaches this line.
+        counts = {}
+        for d in r["declared"]:
+            key = f"{d['user']}:{d['node']}:{d['ts_user']}"
+            if d["reason"] == "known" and key in a.known and prev <= d["at"] < today:
+                counts[key] = counts.get(key, 0) + 1
+        if counts:
+            line = json.dumps({"day": time.strftime("%Y-%m-%d", time.gmtime(prev)), "counts": counts},
+                              sort_keys=True)
+            with open(os.path.join(a.state_dir, "sessions-known-daily.jsonl"), "a") as f:
+                f.write(line + "\n")
+            _log("sessions: known daily " + line)
+        _write_durably(known_day_path, f"{prev}\n")
     for msg in errors:
         _log(f"EVALUATOR ERROR (sessions): {msg[:300]}")
     if new_hits:
