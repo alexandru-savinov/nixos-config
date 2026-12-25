@@ -20,6 +20,7 @@ import os
 import shutil
 import tempfile
 import unittest
+import unittest.mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.environ.get(
@@ -304,6 +305,51 @@ class Runner(unittest.TestCase):
         since = [x for x in args if x.startswith("--since=@")]
         self.assertEqual(len(since), 1)
         self.assertLessEqual(int(since[0].split("@")[1]), T0 + 200 - 3600)
+
+
+class StampAndUser(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.d)
+
+    def stamp(self, code, status):
+        env = {"EXIT_CODE": code, "EXIT_STATUS": status}
+        with unittest.mock.patch.dict(os.environ, env):
+            return sva.main(["sessions-stamp", "--state-dir", self.d])
+
+    def mtime(self, name):
+        return os.stat(os.path.join(self.d, name)).st_mtime
+
+    def test_clean_run_greens_both(self):
+        self.assertEqual(self.stamp("exited", "0"), 0)
+        self.assertGreater(self.mtime("sessions-hits-clean"), 1)
+        self.assertGreater(self.mtime("sessions-clean"), 1)
+
+    def test_hit_reds_hits_and_greens_health(self):
+        self.stamp("exited", "1")
+        self.assertEqual(self.mtime("sessions-hits-clean"), 1)
+        self.assertGreater(self.mtime("sessions-clean"), 1)
+
+    def test_evaluator_error_leaves_health_to_go_stale(self):
+        self.stamp("exited", "0")
+        before = self.mtime("sessions-clean")
+        os.utime(os.path.join(self.d, "sessions-clean"), (before - 3600, before - 3600))
+        self.stamp("exited", "2")
+        self.assertEqual(self.mtime("sessions-clean"), before - 3600)
+
+    def test_missing_hit_stamp_is_repaired_red(self):
+        self.stamp("killed", "TERM")
+        self.assertEqual(self.mtime("sessions-hits-clean"), 1)
+
+    def test_diag_user_resolves_to_its_uid(self):
+        fake = type("P", (), {"pw_uid": 1002})()
+        with unittest.mock.patch.object(sva.pwd, "getpwnam", return_value=fake):
+            self.assertEqual(sva.resolve_diag_uid(None, "diag"), "1002")
+        self.assertEqual(sva.resolve_diag_uid("990", None), "990")
+        with self.assertRaises(RuntimeError):
+            sva.resolve_diag_uid(None, None)
 
 
 if __name__ == "__main__":
