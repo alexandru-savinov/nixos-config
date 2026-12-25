@@ -416,6 +416,27 @@ class Runner(unittest.TestCase):
         alarms = [c.args[0] for c in log.call_args_list if c.args[0].startswith("ALARM session ")]
         self.assertEqual(len(alarms), 2)
 
+    def stamp_at(self, now):
+        with unittest.mock.patch.dict(os.environ, {"EXIT_CODE": "exited", "EXIT_STATUS": "0"}):
+            sva.main(["sessions-stamp", "--state-dir", self.state, "--hold", "900", "--now", str(T0 + now)])
+        return os.stat(os.path.join(self.state, "sessions-declared-clean")).st_mtime == 1
+
+    def test_known_session_does_not_red_the_note_stamp(self):
+        self.run_at(200)
+        self.write(session(250, user="sancta", uid="993"))
+        self.assertEqual(self.run_at(500, "--known", KNOWN[0]), 0)
+        self.assertEqual([x["reason"] for x in self.declared_lines()], ["known"])
+        self.assertFalse(self.stamp_at(500))
+
+    def test_declared_root_session_after_a_known_one_reds_the_note_on_its_own(self):
+        self.run_at(200)
+        self.write(session(250, user="sancta", uid="993"))
+        self.run_at(500, "--known", KNOWN[0], "--declarer", DECLARER)
+        self.assertFalse(self.stamp_at(500))
+        self.write(session(250, user="sancta", uid="993"), expect(800, 30, "deploy"), session(850))
+        self.run_at(1100, "--known", KNOWN[0], "--declarer", DECLARER)
+        self.assertTrue(self.stamp_at(1100))
+
     def test_declared_session_reds_the_note_stamp_for_the_hold(self):
         self.run_at(200)
         self.write(expect(240, 30, "deploy"), session(250))
@@ -522,10 +543,22 @@ class PagingTiming(Runner):
             self.write(session(r - T0 - 150))
         self.assert_two_red_samples("sessions-hits-clean", event)
 
+    def test_hit_stamp_never_goes_stale_during_an_error_hold(self):
+        # An error alone must not also look like an undeclared session.
+        def event(r):
+            self.write(ts(r - T0 - 150, None))
+        for run_period in (300, 330):
+            for phase in range(0, 330, 30):
+                with self.subTest(run=run_period, phase=phase):
+                    self.tearDown()
+                    self.setUp()
+                    samples, red = self.simulate(event, run_period, 300, phase)
+                    self.assertEqual([s for s in samples if red("sessions-hits-clean", s)], [])
+
     def test_an_evaluator_crash_is_held_like_an_error(self):
         self.run_at(200)
         with unittest.mock.patch.object(sva, "resolve_diag_uid", side_effect=RuntimeError("no diag")):
-            self.assertEqual(self.run_at(500), 2)
+            self.assertEqual(self.run_at(500), 6)  # bit 4: the run did not complete
         self.assertEqual(self.run_at(800), 2)
         self.assertEqual(self.run_at(500 + 901), 0)
 
@@ -562,6 +595,17 @@ class StampAndUser(unittest.TestCase):
         self.stamp("exited", "1")
         self.assertEqual(self.mtime("sessions-hits-clean"), 1)
         self.assertGreater(self.mtime("sessions-clean"), 1)
+
+    def test_error_alone_greens_the_hit_stamp(self):
+        self.stamp("exited", "1")
+        self.stamp("exited", "2")
+        self.assertGreater(self.mtime("sessions-hits-clean"), 1)
+
+    def test_a_crash_leaves_the_hit_stamp_unchanged(self):
+        self.stamp("exited", "1")
+        self.stamp("exited", "6")
+        self.assertEqual(self.mtime("sessions-hits-clean"), 1)
+        self.assertEqual(self.mtime("sessions-clean"), 1)
 
     def test_evaluator_error_reds_health_at_once(self):
         self.stamp("exited", "0")
