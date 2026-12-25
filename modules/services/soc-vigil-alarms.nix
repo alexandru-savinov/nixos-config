@@ -149,6 +149,29 @@ in
       '';
     };
 
+    sessions = {
+      enable = mkEnableOption "the sessions rule: page on every Tailscale-SSH session not declared beforehand through the diag account's `expect` verb";
+      diagUser = mkOption {
+        type = types.str;
+        default = "diag";
+        description = "Account whose `choir-diag` journal lines may declare a session (resolved to its uid at run time).";
+      };
+      hold = mkOption {
+        type = types.ints.positive;
+        default = 900;
+        description = "Seconds a session hit keeps soc-sessions red (at least one vigil sample).";
+      };
+      known = mkOption {
+        type = types.listOf (types.strMatching "[^:]+:[^:]+:[^:]+");
+        default = [ ];
+        description = ''
+          Known cases as user:node:ts_user. Never root (the evaluator refuses
+          it). A matching session is reported like a declared one, never
+          silent, and pages nobody.
+        '';
+      };
+    };
+
     auditHold = mkOption {
       type = types.ints.between 600 3600;
       default = 900;
@@ -321,6 +344,32 @@ in
         IPAddressAllow = "localhost";
       };
     };
+
+    systemd.services.soc-alarm-sessions = mkIf cfg.sessions.enable {
+      description = "SOC alarm: Tailscale-SSH session not declared beforehand";
+      after = [ "systemd-journald.service" "tailscaled.service" ];
+      serviceConfig = common // {
+        ExecStart = lib.escapeShellArgs ([
+          python
+          "${script}"
+          "sessions"
+          "--journalctl"
+          "${config.systemd.package}/bin/journalctl"
+          "--diag-user"
+          cfg.sessions.diagUser
+          "--hold"
+          (toString cfg.sessions.hold)
+        ] ++ lib.concatMap (k: [ "--known" k ]) cfg.sessions.known);
+        # Exit 0/1 set the paging stamp and refresh health; exit 2 leaves the
+        # health stamp to go stale (soc-sessions-health pages).
+        ExecStopPost = "${python} ${script} sessions-stamp";
+        # Root reads the journal files it owns; no capability is needed.
+        CapabilityBoundingSet = "";
+        PrivateNetwork = true;
+        RestrictAddressFamilies = [ "AF_UNIX" ];
+      };
+    };
+    systemd.timers.soc-alarm-sessions = mkIf cfg.sessions.enable (timer "SOC alarm: undeclared Tailscale-SSH sessions, every 5 minutes");
 
     systemd.timers.soc-audit-watchdog = timer "Check liveness and retention independently of the audit evaluator";
     systemd.timers.soc-alarm-audit = timer "SOC alarm: audit trail, every 5 minutes";

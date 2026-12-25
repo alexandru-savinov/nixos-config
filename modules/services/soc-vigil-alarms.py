@@ -1342,7 +1342,7 @@ def cmd_sessions(a) -> int:
         except json.JSONDecodeError as e:
             raise RuntimeError(f"journal line {n} is not JSON: {e}") from None
     entries.sort(key=lambda e: int(e.get("__REALTIME_TIMESTAMP") or 0))
-    r = sessions_scan(entries, diag_uid=a.diag_uid, now=now, known=a.known)
+    r = sessions_scan(entries, diag_uid=resolve_diag_uid(a.diag_uid, a.diag_user), now=now, known=a.known)
     if r["errors"]:
         raise RuntimeError("; ".join(r["errors"])[:600])
     # A session is judged once: started at or after the checkpoint second and
@@ -1386,6 +1386,31 @@ def cmd_sessions(a) -> int:
         _log(f"sessions: red, last hit {now - float(last):.0f}s ago (hold {a.hold}s)")
         return 1
     _log("sessions: clean")
+    return 0
+
+
+def resolve_diag_uid(uid, user):
+    """journald's _UID for the diag account: given directly (tests) or looked
+    up by name at run time, since the uid is allocated on the host."""
+    if uid:
+        return str(uid)
+    if user:
+        return str(pwd.getpwnam(user).pw_uid)
+    raise RuntimeError("set --diag-uid or --diag-user")
+
+
+def cmd_sessions_stamp(a):
+    """ExecStopPost: exit 0/1 sets the paging stamp (sessions-hits-clean) and
+    refreshes the health stamp (sessions-clean); exit 2 or a kill leaves the
+    health stamp to go stale, which soc-sessions-health pages on."""
+    code = os.environ.get("EXIT_CODE")
+    status = os.environ.get("EXIT_STATUS")
+    hits = os.path.join(a.state_dir, "sessions-hits-clean")
+    if code == "exited" and status in ("0", "1"):
+        write_signal(hits, status == "0")
+        write_signal(os.path.join(a.state_dir, "sessions-clean"), True)
+    elif not os.path.lexists(hits):
+        write_signal(hits, False)
     return 0
 
 
@@ -1486,11 +1511,14 @@ def main(argv: list[str]) -> int:
     se.add_argument("--journalctl", required=True)
     se.add_argument("--state-dir", default=os.environ.get("STATE_DIRECTORY"))
     # journald's _UID of the diag account: only its choir-diag lines declare.
-    se.add_argument("--diag-uid", required=True)
+    se.add_argument("--diag-uid")
+    se.add_argument("--diag-user")
     se.add_argument("--hold", type=int, required=True)
     # user:node:ts_user, never root; reported like a declaration.
     se.add_argument("--known", action="append", default=[])
     se.add_argument("--now", type=float, default=None)  # tests only
+    ss = sub.add_parser("sessions-stamp")
+    ss.add_argument("--state-dir", default=os.environ.get("STATE_DIRECTORY"))
     for name in ("audit-stamp", "audit-watchdog"):
         parser = sub.add_parser(name)
         parser.add_argument("--state-dir", default=os.environ.get("STATE_DIRECTORY"))
@@ -1501,7 +1529,8 @@ def main(argv: list[str]) -> int:
     a = ap.parse_args(argv)
     try:
         runners = {"audit": cmd_audit, "bans": cmd_bans, "audit-stamp": cmd_audit_stamp,
-                   "audit-watchdog": cmd_audit_watchdog, "sessions": cmd_sessions}
+                   "audit-watchdog": cmd_audit_watchdog, "sessions": cmd_sessions,
+                   "sessions-stamp": cmd_sessions_stamp}
         return runners[a.cmd](a)
     except Exception as e:  # noqa: BLE001 — any failure to evaluate is reported, never trusted
         _log(f"EVALUATOR ERROR ({a.cmd}): {type(e).__name__}: {e}")
