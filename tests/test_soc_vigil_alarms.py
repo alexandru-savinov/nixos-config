@@ -1117,8 +1117,26 @@ exit 0
     # checkpoint, to= the oldest retained record), copied by program. They
     # prove the time condition only: the chain, order and non-empty
     # conditions cannot be checked for logs that have since rotated away.
-    with open(os.path.join(HERE, "fixtures", "audit-overlap-pairs-choir.txt")) as _fh:
-        CHOIR_OVERLAP_PAIRS = [tuple(f.split("=", 1)[1] for f in line.split()[:2]) for line in _fh if line.strip()]
+    # (Inline: the flake check copies this test file alone into the store.)
+    CHOIR_OVERLAP_PAIRS = [
+        ("1795917307.135", "1795906086.519"),
+        ("1796026685.585", "1796016427.859"),
+        ("1796094247.168", "1796084765.579"),
+        ("1796119506.022", "1796109906.725"),
+        ("1796160637.095", "1796151158.192"),
+        ("1796271817.138", "1796262335.826"),
+        ("1796278718.192", "1796268695.985"),
+        ("1796307575.998", "1796297917.619"),
+        ("1796314776.225", "1796304339.179"),
+        ("1796395656.217", "1796386057.540"),
+        ("1796915197.081", "1796905598.485"),
+        ("1796957258.182", "1796947596.929"),
+        ("1797200977.103", "1797191385.169"),
+        ("1797232836.003", "1797223296.504"),
+        ("1797274296.225", "1797264701.572"),
+        ("1797607477.093", "1797585396.052"),
+        ("1798029104.793", "1797767567.695"),
+    ]
     assert len(CHOIR_OVERLAP_PAIRS) == 17
 
     def chain(self, *files):
