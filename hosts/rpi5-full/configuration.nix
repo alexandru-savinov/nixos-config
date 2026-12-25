@@ -73,6 +73,7 @@ in
     ../../modules/services/host-github-credential.nix
     ../../modules/services/kindle-stub
     ../../modules/services/vigil.nix
+    ../../modules/services/vigil-units-stamp.nix
     ./rpi5-serve.nix
     ./unifi-syslog.nix
     ../sancta-choir/studio-n8n-gate.nix # shared fact: is choir's studio n8n on (sq085)
@@ -270,10 +271,13 @@ in
       soul-mirror-pull-ssh-key = secret "soul-mirror-pull-ssh-key";
     };
 
+  services.vigil-units-stamp.enable = true;
+
   services.vigil = {
     enable = true;
     contractsDirs = [ ./vigil-contracts "/run/vigil-contracts" ];
-    expectedContracts = 10;
+    # disk-root.toml and units-failed.toml (stamp from vigil-units-stamp.nix).
+    expectedContracts = 12;
     expectedRuntimeContracts = 2;
     telegramEnvFile = secret "backup-telegram-env";
     hassTokenFile = secret "ha-vigil-token";
