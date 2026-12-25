@@ -32,5 +32,5 @@ jobs:
           nix build -L --no-link --max-jobs 1 --cores 2 --file tests/claude-code-syscall-filter.nix 2>&1 |
             tee build.log || rc=$?
           echo "== summary (build exit $rc)"
-          grep -E 'RESULT |SECCOMP |VERDICT ' build.log || echo "no RESULT/SECCOMP/VERDICT lines"
+          grep -E 'RESULT |SECCOMP |VERDICT |INIT ' build.log || echo "no RESULT/SECCOMP/VERDICT/INIT lines"
           exit "$rc"

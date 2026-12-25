@@ -76,6 +76,18 @@ let
       --mcp-config '{"mcpServers":{}}' --disable-slash-commands --no-session-persistence \
       --output-format text --system-prompt "Reply OK."
   '';
+  # Init event check: which tools and MCP servers does the client report with these flags?
+  # "notools" passes --tools "" and an empty strict MCP config; "control" drops --tools "".
+  initRun = pkgs.writeShellScript "claude-init-event" ''
+    home=$(mktemp -d)
+    export HOME=$home DISABLE_AUTOUPDATER=1 DISABLE_TELEMETRY=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+    export CLAUDE_CODE_OAUTH_TOKEN=synthetic-invalid-test-value
+    cd "$home"
+    if [ "$1" = notools ]; then set -- --tools ""; else set --; fi
+    echo "test input" | timeout -k 10 120 ${clients.new}/bin/claude -p --model claude-haiku-5-5 "$@" \
+      --strict-mcp-config --mcp-config '{"mcpServers":{}}' --disable-slash-commands \
+      --no-session-persistence --output-format stream-json --verbose --system-prompt "Reply OK." || true
+  '';
   units = builtins.listToAttrs (builtins.concatMap
     (name: [
       {
@@ -120,12 +132,35 @@ pkgs.testers.runNixOSTest {
                    re.finditer(r"type=1326.*?syscall=(\d+).*?code=(0x[0-9a-f]+)", klog)})
     for syscall, action in seen:
         print(f"SECCOMP syscall={syscall} action={action}")
-    # CLD_KILLED is ExecMainCode 2; SIGSYS is 31.
+    # CLD_KILLED is ExecMainCode 2; SIGSYS is 31. The unit's main process is a shell, so a killed
+    # client shows as the shell exiting 128+31 = 159.
+    def sigsys(result):
+        return result in (("2", "31"), ("1", "159"))
     for client in ("old", "new"):
-        killed = results[(client, "kill")] == ("2", "31")
+        killed = sigsys(results[(client, "kill")])
         print(f"VERDICT {client}: " + ("red reproduced (SIGSYS)" if killed else "red NOT reproduced"))
-        eperm_killed = results[(client, "eperm")] == ("2", "31")
+        eperm_killed = sigsys(results[(client, "eperm")])
         print(f"VERDICT {client} with EPERM: " + ("still killed" if eperm_killed else "not killed"))
         assert not eperm_killed, f"{client}: EPERM did not stop the kill"
+    import json
+    for mode in ("notools", "control"):
+        out = machine.succeed(f"${initRun} {mode}")
+        inits = []
+        for line in out.splitlines():
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if event.get("type") == "system" and event.get("subtype") == "init":
+                inits.append(event)
+        if not inits:
+            print(f"INIT {mode}: no init event")
+            continue
+        event = inits[0]
+        tools = event.get("tools")
+        servers = event.get("mcp_servers")
+        print(f"INIT {mode}: tools={len(tools) if isinstance(tools, list) else 'absent'} "
+              f"mcp_servers={len(servers) if isinstance(servers, list) else 'absent'} "
+              f"keys={','.join(sorted(event))}")
   '';
 }
