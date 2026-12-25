@@ -1113,7 +1113,13 @@ exit 0
 
     # ── overlap is not a gap (choir 2026-11-29..12-25: 17 status-12 records,
     # every one with the oldest retained record EARLIER than the checkpoint) ──
-    CHOIR_OVERLAP_PAIRS = [("1798029104.793", "1797767567.695")]
+    # The 17 status-12 records written on choir 2026-11-29..12-25 (from= the
+    # checkpoint, to= the oldest retained record), copied by program. They
+    # prove the time condition only: the chain, order and non-empty
+    # conditions cannot be checked for logs that have since rotated away.
+    with open(os.path.join(HERE, "fixtures", "audit-overlap-pairs-choir.txt")) as _fh:
+        CHOIR_OVERLAP_PAIRS = [tuple(f.split("=", 1)[1] for f in line.split()[:2]) for line in _fh if line.strip()]
+    assert len(CHOIR_OVERLAP_PAIRS) == 17
 
     def chain(self, *files):
         """Write audit.log (newest, may be empty) and audit.log.1.. (older):
