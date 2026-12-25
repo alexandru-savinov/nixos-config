@@ -1204,7 +1204,9 @@ TS_CONN_RE = re.compile(r'^ssh-session\((?P<sid>[A-Za-z0-9_.-]+)\): handling new
 TS_AUDIT_RE = re.compile(r'^audit: SSH login: user=(?P<user>\S+) uid=(?P<uid>\d+) from=(?P<ip>[0-9a-fA-F.:]+) '
                          r'ts_user=(?P<ts_user>\S+) node=(?P<node>\S+)$')
 TS_DONE_RE = re.compile(r'^ssh-session\((?P<sid>[A-Za-z0-9_.-]+)\): Session complete$')
-EXPECT_RE = re.compile(r'^expect (?P<minutes>[0-9]{1,2}) (?P<reason>[a-z0-9][a-z0-9-]{0,31})$')
+# Same grammar as the expect verb in hosts/sancta-choir/choir-diag.sh. Every
+# diag request is logged before it is validated, so this match is the gate.
+EXPECT_RE = re.compile(r'^expect (?P<minutes>[1-9]|[1-5][0-9]|60) (?P<reason>[a-z0-9][a-z0-9-]{0,31})$')
 EXPECT_MAX_MINUTES = 60
 EXPECT_PER_DAY = 3
 PAIR_WINDOW_US = 2_000_000
