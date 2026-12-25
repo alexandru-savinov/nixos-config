@@ -27,6 +27,10 @@ jobs:
             system-features = nixos-test big-parallel kvm
       - name: Run claude-code old and new under the unit filter, with and without EPERM
         run: |
+          set -o pipefail
+          rc=0
           nix build -L --no-link --max-jobs 1 --cores 2 --file tests/claude-code-syscall-filter.nix 2>&1 |
-            tee build.log
-          grep -E 'RESULT |SECCOMP |VERDICT ' build.log
+            tee build.log || rc=$?
+          echo "== summary (build exit $rc)"
+          grep -E 'RESULT |SECCOMP |VERDICT ' build.log || echo "no RESULT/SECCOMP/VERDICT lines"
+          exit "$rc"
