@@ -15,7 +15,10 @@ Every arm is driven both ways.
 Run: python3 tests/test_soc_sessions.py
 """
 import importlib.util
+import json
 import os
+import shutil
+import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -163,6 +166,130 @@ class FormatDrift(unittest.TestCase):
     def test_unparseable_audit_line_is_an_evaluator_error(self):
         r = scan([ts(100, "audit: SSH login: something else entirely")])
         self.assertTrue(r["errors"])
+
+
+KNOWN = (f"sancta:{NODE}:{TS_USER}",)
+
+
+def scan_known(*groups):
+    entries = []
+    for g in groups:
+        entries += g if isinstance(g, list) else [g]
+    entries.sort(key=lambda e: int(e["__REALTIME_TIMESTAMP"]))
+    return sva.sessions_scan(entries, diag_uid=DIAG_UID, now=T0 + 86000, known=KNOWN)
+
+
+class KnownCase(unittest.TestCase):
+    def test_known_account_node_and_identity_is_quiet_but_reported(self):
+        r = scan_known(session(100, user="sancta", uid="993"))
+        self.assertEqual(r["hits"], [])
+        self.assertEqual([d["reason"] for d in r["declared"]], ["known"])
+
+    def test_known_account_from_another_node_is_a_hit(self):
+        lines = session(100, user="sancta", uid="993")
+        lines[2] = ts(100, lines[2]["MESSAGE"].replace(NODE, "other.example-tailnet.ts.net."))
+        self.assertEqual(len(scan_known(lines)["hits"]), 1)
+
+    def test_known_case_never_covers_root(self):
+        self.assertEqual(len(scan_known(session(100, user="root"))["hits"]), 1)
+
+
+def journal_lines(*groups):
+    out = []
+    for g in groups:
+        out += g if isinstance(g, list) else [g]
+    return "".join(json.dumps(e) + "\n" for e in out)
+
+
+class Runner(unittest.TestCase):
+    """cmd_sessions end to end with a fake journalctl (a script that prints a fixture)."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.state = os.path.join(self.d, "state")
+        os.mkdir(self.state)
+        self.fixture = os.path.join(self.d, "journal.json")
+        self.fake = os.path.join(self.d, "journalctl")
+        self.args_log = os.path.join(self.d, "args")
+        with open(self.fake, "w") as f:
+            f.write(f"#!/bin/sh\nprintf '%s\\n' \"$@\" > {self.args_log}\n"
+                    f"[ -e {self.d}/fail ] && {{ echo boom >&2; exit 1; }}\ncat {self.fixture}\n")
+        os.chmod(self.fake, 0o755)
+        self.write()
+
+    def tearDown(self):
+        shutil.rmtree(self.d)
+
+    def write(self, *groups):
+        with open(self.fixture, "w") as f:
+            f.write(journal_lines(*groups))
+
+    def run_at(self, seconds, *extra):
+        argv = ["sessions", "--journalctl", self.fake, "--state-dir", self.state,
+                "--diag-uid", DIAG_UID, "--hold", "900", "--now", str(T0 + seconds), *extra]
+        return sva.main(argv)
+
+    def declared_lines(self):
+        path = os.path.join(self.state, "sessions-declared.jsonl")
+        if not os.path.exists(path):
+            return []
+        return [json.loads(x) for x in open(path)]
+
+    def test_first_run_takes_a_baseline_and_pages_nothing_old(self):
+        self.write(session(100))
+        self.assertEqual(self.run_at(200), 0)
+
+    def test_new_undeclared_session_after_baseline_is_exit_1(self):
+        self.assertEqual(self.run_at(200), 0)
+        self.write(session(250))
+        self.assertEqual(self.run_at(500), 1)
+
+    def test_hit_is_held_then_clears(self):
+        self.run_at(200)
+        self.write(session(250))
+        self.assertEqual(self.run_at(500), 1)
+        self.assertEqual(self.run_at(800), 1)
+        self.assertEqual(self.run_at(250 + 901), 0)
+
+    def test_session_already_seen_does_not_hit_again(self):
+        self.run_at(200)
+        self.write(session(250))
+        self.run_at(500)
+        self.assertEqual(self.run_at(250 + 2000), 0)
+
+    def test_journalctl_failure_is_exit_2(self):
+        self.run_at(200)
+        open(os.path.join(self.d, "fail"), "w").close()
+        self.assertEqual(self.run_at(500), 2)
+
+    def test_format_drift_is_exit_2(self):
+        self.run_at(200)
+        self.write(session(250)[:2])
+        self.assertEqual(self.run_at(500), 2)
+
+    def test_declared_session_is_exit_0_and_written_once(self):
+        self.run_at(200)
+        self.write(expect(240, 30, "deploy"), session(250, done_after=30))
+        self.assertEqual(self.run_at(500), 0)
+        self.assertEqual(self.run_at(800), 0)
+        lines = self.declared_lines()
+        self.assertEqual([(x["reason"], x["user"], x["end"]) for x in lines], [("deploy", "root", T0 + 280)])
+
+    def test_known_case_flag(self):
+        self.run_at(200)
+        self.write(session(250, user="sancta", uid="993"))
+        self.assertEqual(self.run_at(500, "--known", KNOWN[0]), 0)
+        self.assertEqual([x["reason"] for x in self.declared_lines()], ["known"])
+
+    def test_reads_only_tailscaled_and_choir_diag_with_a_lookback(self):
+        self.run_at(200)
+        args = open(self.args_log).read().split("\n")
+        self.assertIn("_SYSTEMD_UNIT=tailscaled.service", args)
+        self.assertIn("SYSLOG_IDENTIFIER=choir-diag", args)
+        self.assertIn("+", args)
+        since = [x for x in args if x.startswith("--since=@")]
+        self.assertEqual(len(since), 1)
+        self.assertLessEqual(int(since[0].split("@")[1]), T0 + 200 - 3600)
 
 
 if __name__ == "__main__":
