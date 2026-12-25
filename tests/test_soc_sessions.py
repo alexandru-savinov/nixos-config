@@ -32,7 +32,7 @@ sva = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(sva)
 
 DIAG_UID = "990"
-T0 = 1798185600  # 2026-12-25T00:00:00Z
+T0 = 1798185600  # 2026-12-25T08:00:00Z
 TS_USER = "owner@example"
 NODE = "mac.example-tailnet.ts.net."
 IP = "100.64.0.9"
@@ -42,20 +42,25 @@ def at(seconds):
     return str((T0 + seconds) * 1_000_000)
 
 
-def ts(seconds, message):
+def ts(seconds, message, sender="0", transport="stdout"):
+    # tailscaled itself writes to its stdout stream as root; journald stamps
+    # _UID and _TRANSPORT from the sender, which no client can set.
     return {"__REALTIME_TIMESTAMP": at(seconds), "_SYSTEMD_UNIT": "tailscaled.service",
-            "SYSLOG_IDENTIFIER": "tailscaled", "_UID": "0", "MESSAGE": message}
+            "SYSLOG_IDENTIFIER": "tailscaled", "_UID": sender, "_TRANSPORT": transport, "MESSAGE": message}
 
 
-def session(seconds, user="root", sid=None, done_after=None, uid="0", ip=IP):
+def session(seconds, user="root", sid=None, done_after=None, uid="0", ip=IP, node=NODE,
+            sender="0", transport="stdout"):
     sid = sid or f"sess-20261225T{seconds:06d}-{seconds:010x}"
     out = [
-        ts(seconds, f'ssh-session({sid}): handling new SSH connection from {TS_USER} ({ip}) to ssh-user "{user}"'),
-        ts(seconds, f'ssh-session({sid}): access granted to {TS_USER} as ssh-user "{user}"'),
-        ts(seconds, f"audit: SSH login: user={user} uid={uid} from={ip} ts_user={TS_USER} node={NODE}"),
+        ts(seconds, f'ssh-session({sid}): handling new SSH connection from {TS_USER} ({ip}) to ssh-user "{user}"',
+           sender, transport),
+        ts(seconds, f'ssh-session({sid}): access granted to {TS_USER} as ssh-user "{user}"', sender, transport),
+        ts(seconds, f"audit: SSH login: user={user} uid={uid} from={ip} ts_user={TS_USER} node={node}",
+           sender, transport),
     ]
     if done_after is not None:
-        out.append(ts(seconds + done_after, f"ssh-session({sid}): Session complete"))
+        out.append(ts(seconds + done_after, f"ssh-session({sid}): Session complete", sender, transport))
     return out
 
 
@@ -64,12 +69,15 @@ def expect(seconds, minutes, reason="deploy", uid=DIAG_UID, ident="choir-diag", 
             "_COMM": "logger", "MESSAGE": message or f"expect {minutes} {reason}"}
 
 
-def scan(*groups, now=None):
+DECLARER = f"{NODE}:{TS_USER}"  # the node and identity a declaration may cover
+
+
+def scan(*groups, now=None, declarer=(DECLARER,)):
     entries = []
     for g in groups:
         entries += g if isinstance(g, list) else [g]
     entries.sort(key=lambda e: int(e["__REALTIME_TIMESTAMP"]))
-    return sva.sessions_scan(entries, diag_uid=DIAG_UID, now=now or T0 + 86000)
+    return sva.sessions_scan(entries, diag_uid=DIAG_UID, now=now or T0 + 86000, declarer=declarer)
 
 
 class Undeclared(unittest.TestCase):
@@ -153,7 +161,41 @@ class DeclarationLimits(unittest.TestCase):
         self.assertEqual(len(r["hits"]), 1)
 
 
+class TrustedSender(unittest.TestCase):
+    """Only tailscaled's own stdout stream, sent as root, is read as tailscaled."""
+
+    def test_session_lines_logged_by_a_non_root_process_in_the_unit_are_ignored(self):
+        r = scan(session(100, sender="1000", transport="syslog"))
+        self.assertEqual((r["hits"], r["errors"], r["declared"]), ([], [], []))
+
+    def test_session_lines_logged_through_syslog_by_root_are_ignored(self):
+        r = scan(session(100, sender="0", transport="syslog"))
+        self.assertEqual((r["hits"], r["errors"]), ([], []))
+
+    def test_unreadable_lines_from_an_untrusted_sender_are_not_errors(self):
+        r = scan([ts(100, None, sender="1000", transport="syslog"),
+                  ts(101, "audit: SSH login: garbage", sender="1000", transport="journal")])
+        self.assertEqual(r["errors"], [])
+
+    def test_genuine_lines_still_count(self):
+        self.assertEqual(len(scan(session(100))["hits"]), 1)
+
+
+class DeclarationScope(unittest.TestCase):
+    def test_declaration_does_not_cover_a_session_from_another_node(self):
+        r = scan(expect(50, 30), session(100, node="other.example-tailnet.ts.net."))
+        self.assertEqual(len(r["hits"]), 1)
+
+    def test_declaration_covers_nothing_without_a_declarer(self):
+        r = scan(expect(50, 30), session(100), declarer=())
+        self.assertEqual(len(r["hits"]), 1)
+
+
 class FormatDrift(unittest.TestCase):
+    def test_null_or_array_message_from_tailscaled_is_an_error(self):
+        for value in (None, [104, 105]):
+            r = scan([ts(100, value)])
+            self.assertTrue(r["errors"], value)
     def test_changed_audit_wording_is_an_evaluator_error(self):
         lines = session(100)
         lines[2] = ts(100, lines[2]["MESSAGE"].replace("SSH login", "SSH session"))
@@ -181,7 +223,7 @@ def scan_known(*groups):
     for g in groups:
         entries += g if isinstance(g, list) else [g]
     entries.sort(key=lambda e: int(e["__REALTIME_TIMESTAMP"]))
-    return sva.sessions_scan(entries, diag_uid=DIAG_UID, now=T0 + 86000, known=KNOWN)
+    return sva.sessions_scan(entries, diag_uid=DIAG_UID, now=T0 + 86000, known=KNOWN, declarer=(DECLARER,))
 
 
 class KnownCase(unittest.TestCase):
@@ -249,12 +291,29 @@ class Runner(unittest.TestCase):
         self.write(session(250))
         self.assertEqual(self.run_at(500), 1)
 
-    def test_hit_is_held_then_clears(self):
+    def test_hit_is_held_from_first_sight_then_clears(self):
         self.run_at(200)
         self.write(session(250))
         self.assertEqual(self.run_at(500), 1)
         self.assertEqual(self.run_at(800), 1)
-        self.assertEqual(self.run_at(250 + 901), 0)
+        self.assertEqual(self.run_at(500 + 899), 1)
+        self.assertEqual(self.run_at(500 + 901), 0)
+
+    def test_session_first_judged_after_the_hold_still_pages(self):
+        self.run_at(200)
+        self.write(session(250))
+        self.assertEqual(self.run_at(250 + 2000), 1)
+
+    def test_session_inside_the_settle_time_is_judged_on_the_next_run(self):
+        self.run_at(200)
+        self.write(session(450))
+        self.assertEqual(self.run_at(500), 0)
+        self.assertEqual(self.run_at(800), 1)
+
+    def test_connection_inside_the_settle_time_waits_for_its_audit_line(self):
+        self.run_at(200)
+        self.write(session(450)[:2])
+        self.assertEqual(self.run_at(500), 0)
 
     def test_session_already_seen_does_not_hit_again(self):
         self.run_at(200)
@@ -272,11 +331,59 @@ class Runner(unittest.TestCase):
         self.write(session(250)[:2])
         self.assertEqual(self.run_at(500), 2)
 
+    def test_hit_still_pages_while_a_line_is_unreadable(self):
+        self.run_at(200)
+        self.write(ts(240, None), session(250))
+        self.assertEqual(self.run_at(500), 3)
+        self.assertTrue(os.path.exists(os.path.join(self.state, "sessions.last-hit")))
+
+    def test_unreadable_line_is_held_then_the_rule_recovers_by_itself(self):
+        self.run_at(200)
+        self.write(ts(240, [1, 2]))
+        self.assertEqual(self.run_at(500), 2)
+        self.assertEqual(self.run_at(800), 2)
+        self.assertEqual(self.run_at(500 + 901), 0)
+        self.write(ts(240, [1, 2]), session(1500))
+        self.assertEqual(self.run_at(1800), 1)
+
+    def test_checkpoint_moves_on_while_a_line_is_unreadable(self):
+        self.run_at(200)
+        self.write(ts(240, None))
+        self.run_at(500)
+        self.assertEqual(open(os.path.join(self.state, "sessions.checkpoint")).read().strip(), str(T0 + 380))
+
+    def test_line_that_is_not_json_is_an_error_and_hits_still_page(self):
+        self.run_at(200)
+        with open(self.fixture, "w") as f:
+            f.write("not json\n" + journal_lines(session(250)))
+        self.assertEqual(self.run_at(500), 3)
+
+    def test_read_window_is_bounded_after_a_long_outage(self):
+        self.run_at(200)
+        now = T0 + 200 + 5 * 86400
+        self.assertEqual(self.run_at(200 + 5 * 86400), 2)  # the unjudged days are reported
+        since = [x for x in open(self.args_log).read().split("\n") if x.startswith("--since=@")]
+        self.assertGreaterEqual(int(since[0].split("@")[1]), now - 2 * 86400 - 3600)
+
+    def test_journalctl_failure_is_held_like_any_error(self):
+        self.run_at(200)
+        open(os.path.join(self.d, "fail"), "w").close()
+        self.assertEqual(self.run_at(500), 2)
+        os.remove(os.path.join(self.d, "fail"))
+        self.assertEqual(self.run_at(800), 2)
+        self.assertEqual(self.run_at(500 + 901), 0)
+
+    def test_forged_lines_from_a_session_process_change_nothing(self):
+        self.run_at(200)
+        self.write(session(250, sender="1000", transport="syslog"),
+                   ts(260, None, sender="1000", transport="syslog"))
+        self.assertEqual(self.run_at(500), 0)
+
     def test_declared_session_is_exit_0_and_written_once(self):
         self.run_at(200)
         self.write(expect(240, 30, "deploy"), session(250, done_after=30))
-        self.assertEqual(self.run_at(500), 0)
-        self.assertEqual(self.run_at(800), 0)
+        self.assertEqual(self.run_at(500, "--declarer", DECLARER), 0)
+        self.assertEqual(self.run_at(800, "--declarer", DECLARER), 0)
         lines = self.declared_lines()
         self.assertEqual([(x["reason"], x["user"], x["end"]) for x in lines], [("deploy", "root", T0 + 280)])
 
@@ -286,14 +393,24 @@ class Runner(unittest.TestCase):
         self.assertEqual(self.run_at(500, "--known", KNOWN[0]), 0)
         self.assertEqual([x["reason"] for x in self.declared_lines()], ["known"])
 
-    def test_same_second_hit_found_late_pages(self):
+    def test_two_sessions_in_one_second_both_page_once(self):
         self.run_at(200)
-        self.write(session(250, sid="sess-a"))
-        self.run_at(251)
         self.write(session(250, sid="sess-a"), session(250, sid="sess-b", ip="100.64.0.10"))
-        self.assertEqual(self.run_at(300), 1)
-        judged = json.load(open(os.path.join(self.state, "sessions.judged")))
-        self.assertEqual(sorted(judged), ["sess-a", "sess-b"])
+        with unittest.mock.patch.object(sva, "_log") as log:
+            self.assertEqual(self.run_at(500), 1)
+            self.run_at(800)
+        alarms = [c.args[0] for c in log.call_args_list if c.args[0].startswith("ALARM session ")]
+        self.assertEqual(len(alarms), 2)
+
+    def test_declared_session_reds_the_note_stamp_for_the_hold(self):
+        self.run_at(200)
+        self.write(expect(240, 30, "deploy"), session(250))
+        self.assertEqual(self.run_at(500, "--declarer", DECLARER), 0)
+        note = os.path.join(self.state, "sessions-declared-clean")
+        for now, red in ((500, True), (500 + 901, False)):
+            with unittest.mock.patch.dict(os.environ, {"EXIT_CODE": "exited", "EXIT_STATUS": "0"}):
+                sva.main(["sessions-stamp", "--state-dir", self.state, "--hold", "900", "--now", str(T0 + now)])
+            self.assertEqual(os.stat(note).st_mtime == 1, red, now)
 
     def test_over_limit_declaration_pages_through_the_runner(self):
         self.run_at(200)
@@ -330,6 +447,14 @@ class StampAndUser(unittest.TestCase):
         self.assertEqual(self.stamp("exited", "0"), 0)
         self.assertGreater(self.mtime("sessions-hits-clean"), 1)
         self.assertGreater(self.mtime("sessions-clean"), 1)
+
+    def test_hit_and_error_reds_hits_and_leaves_health_to_go_stale(self):
+        self.stamp("exited", "0")
+        before = self.mtime("sessions-clean")
+        os.utime(os.path.join(self.d, "sessions-clean"), (before - 3600, before - 3600))
+        self.stamp("exited", "3")
+        self.assertEqual(self.mtime("sessions-hits-clean"), 1)
+        self.assertEqual(self.mtime("sessions-clean"), before - 3600)
 
     def test_hit_reds_hits_and_greens_health(self):
         self.stamp("exited", "1")
