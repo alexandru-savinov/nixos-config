@@ -69,11 +69,11 @@ pkgs.testers.runNixOSTest {
         ]
         machine.succeed("cat > /tmp/ts-lines <<'LINES'\n" + "\n".join(lines) + "\nLINES")
         # sleep keeps the process alive so journald can attribute the stream.
-        machine.succeed("systemd-run --unit=tailscaled --collect --wait -p Type=oneshot sh -c 'cat /tmp/ts-lines; sleep 1'")
+        machine.succeed("systemd-run --unit=tailscaled --collect --wait -p Type=oneshot ${pkgs.runtimeShell} -c '${pkgs.coreutils}/bin/cat /tmp/ts-lines; ${pkgs.coreutils}/bin/sleep 1'")
         machine.succeed("sleep 1")
 
     def declare(minutes, reason, as_user="diag"):
-        machine.succeed(f"systemd-run --uid={as_user} --collect --wait -p Type=oneshot logger -t choir-diag -- 'expect {minutes} {reason}'")
+        machine.succeed(f"systemd-run --uid={as_user} --collect --wait -p Type=oneshot ${pkgs.util-linux}/bin/logger -t choir-diag -- 'expect {minutes} {reason}'")
         machine.succeed("sleep 1")
 
     def mtime(name):
