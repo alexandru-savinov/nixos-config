@@ -1186,6 +1186,115 @@ def _engine(cmd: list[str], name: str) -> tuple[str | None, str | None]:
     return p.stdout, None
 
 
+# ── THE SESSIONS RULE ─────────────────────────────────────────────────────
+# Every Tailscale-SSH session on this host is a hit unless the diag account
+# declared it beforehand with `expect <minutes> <reason>` (the choir-diag
+# forced command logs every request under that tag; journald stamps the time
+# and the sender's uid, which a client cannot set). Limits: 1-60 minutes, one
+# open declaration at a time (a second is refused), three accepted per UTC day;
+# the fourth is itself a hit and covers nothing. A declared session is not a
+# hit but is reported (time, reason, account, node, end) for a quiet note.
+# tailscaled's wording is checked strictly: every connection line must pair
+# with one parsed audit line (same user, address and Tailscale identity,
+# within 2 s) and every audit line must parse and pair, or the evaluator
+# errors, so a changed log format pages through the deadman instead of going
+# quiet.
+TS_CONN_RE = re.compile(r'^ssh-session\((?P<sid>[A-Za-z0-9_.-]+)\): handling new SSH connection from '
+                        r'(?P<ts_user>\S+) \((?P<ip>[0-9a-fA-F.:]+)\) to ssh-user "(?P<user>[^"]+)"$')
+TS_AUDIT_RE = re.compile(r'^audit: SSH login: user=(?P<user>\S+) uid=(?P<uid>\d+) from=(?P<ip>[0-9a-fA-F.:]+) '
+                         r'ts_user=(?P<ts_user>\S+) node=(?P<node>\S+)$')
+TS_DONE_RE = re.compile(r'^ssh-session\((?P<sid>[A-Za-z0-9_.-]+)\): Session complete$')
+EXPECT_RE = re.compile(r'^expect (?P<minutes>[0-9]{1,2}) (?P<reason>[a-z0-9][a-z0-9-]{0,31})$')
+EXPECT_MAX_MINUTES = 60
+EXPECT_PER_DAY = 3
+PAIR_WINDOW_US = 2_000_000
+
+
+def sessions_scan(entries: list[dict], *, diag_uid: str, now: float) -> dict:
+    """Classify journald JSON entries (tailscaled.service and the choir-diag
+    tag, oldest first). Returns hits, declared (used declarations, one per
+    session), refused declarations and errors (unreadable input)."""
+    conns, audits, done, decls, refused, errors = [], [], {}, [], [], []
+    for e in entries:
+        msg = e.get("MESSAGE")
+        try:
+            t = int(e["__REALTIME_TIMESTAMP"])
+        except (KeyError, ValueError, TypeError):
+            errors.append("journal entry without a usable __REALTIME_TIMESTAMP")
+            continue
+        if not isinstance(msg, str):
+            if e.get("_SYSTEMD_UNIT") == "tailscaled.service":
+                errors.append("tailscaled entry with a non-text MESSAGE")
+            continue
+        if e.get("SYSLOG_IDENTIFIER") == "choir-diag" and e.get("_UID") == diag_uid:
+            m = EXPECT_RE.match(msg)
+            if m:
+                minutes = int(m["minutes"])
+                if 1 <= minutes <= EXPECT_MAX_MINUTES:
+                    decls.append({"start": t, "end": t + minutes * 60_000_000, "reason": m["reason"]})
+            continue
+        if e.get("_SYSTEMD_UNIT") != "tailscaled.service":
+            continue
+        if (m := TS_CONN_RE.match(msg)):
+            conns.append({"t": t, **m.groupdict()})
+        elif (m := TS_AUDIT_RE.match(msg)):
+            audits.append({"t": t, **m.groupdict()})
+        elif (m := TS_DONE_RE.match(msg)):
+            done[m["sid"]] = t
+        elif "SSH login" in msg or "new SSH connection" in msg or msg.startswith("audit:"):
+            errors.append(f"unreadable tailscaled session line: {msg[:160]!r}")
+
+    # Pair every connection with exactly one audit line, and the reverse.
+    used = set()
+    sessions = []
+    for c in conns:
+        match = None
+        for i, a in enumerate(audits):
+            if i in used:
+                continue
+            if (a["user"], a["ip"], a["ts_user"]) == (c["user"], c["ip"], c["ts_user"]) \
+                    and abs(a["t"] - c["t"]) <= PAIR_WINDOW_US:
+                match = i
+                break
+        if match is None:
+            errors.append(f"connection {c['sid']} has no matching audit line")
+            continue
+        used.add(match)
+        a = audits[match]
+        sessions.append({"start": c["t"], "sid": c["sid"], "user": c["user"], "uid": a["uid"],
+                         "ip": c["ip"], "ts_user": c["ts_user"], "node": a["node"]})
+    for i, a in enumerate(audits):
+        if i not in used:
+            errors.append(f"audit line at {a['t']} without a connection line")
+
+    # Accept declarations: one open at a time, EXPECT_PER_DAY per UTC day.
+    hits, accepted, per_day = [], [], {}
+    for d in decls:
+        if accepted and accepted[-1]["end"] > d["start"]:
+            refused.append({**d, "why": "another declaration is open"})
+            continue
+        day = time.strftime("%Y-%m-%d", time.gmtime(d["start"] / 1e6))
+        per_day[day] = per_day.get(day, 0) + 1
+        if per_day[day] > EXPECT_PER_DAY:
+            hits.append({"kind": "over-limit-declaration", "at": d["start"] // 1_000_000,
+                         "reason": d["reason"], "count": per_day[day]})
+            continue
+        accepted.append(d)
+
+    declared = []
+    for s in sessions:
+        cover = next((d for d in accepted if d["start"] <= s["start"] <= d["end"]), None)
+        base = {"at": s["start"] // 1_000_000, "user": s["user"], "uid": s["uid"], "ip": s["ip"],
+                "ts_user": s["ts_user"], "node": s["node"], "sid": s["sid"]}
+        if cover is None:
+            hits.append({"kind": "undeclared-session", **base})
+        else:
+            end = done.get(s["sid"])
+            declared.append({**base, "reason": cover["reason"],
+                             "end": end // 1_000_000 if end is not None else None})
+    return {"hits": hits, "declared": declared, "refused": refused, "errors": errors}
+
+
 def cmd_bans(a) -> int:
     """Exit 0 clean, 1 a ban was found, 2 the evaluator could not evaluate,
     3 BOTH: a ban was found and some source could not be read. Every readable
