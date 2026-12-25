@@ -146,7 +146,9 @@ pkgs.testers.runNixOSTest {
     with subtest("R5 a changed tailscaled wording is an evaluator error and reds health at once"):
         session("root", 0, ip="100.64.0.11", audit_word="SSH session")
         machine.fail("systemctl start soc-alarm-sessions.service")
-        machine.succeed("test \"$(systemctl show soc-alarm-sessions.service -p ExecMainStatus --value)\" = 2")
+        # 3 = error bit 2 plus bit 1: the R1/R2 hit is still inside its hold.
+        machine.succeed("test \"$(systemctl show soc-alarm-sessions.service -p ExecMainStatus --value)\" = 3")
+        assert mtime("sessions-hits-clean") == 1
         machine.succeed("journalctl -u soc-alarm-sessions.service -o cat | grep -q '^EVALUATOR ERROR (sessions)'")
         assert mtime("sessions-clean") == 1
 
