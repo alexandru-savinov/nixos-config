@@ -487,6 +487,8 @@
   services.soc-vigil-alarms.sessions = {
     enable = true;
     known = [ "sancta:alexandrus-macbook-air.tail4249a9.ts.net.:alexandru-savinov@github" ];
+    # Declarations come from this Mac through diag; they cover only its sessions.
+    declarer = [ "alexandrus-macbook-air.tail4249a9.ts.net.:alexandru-savinov@github" ];
   };
 
   # Named owner account for OpenSSH on the tailnet (hosts/sancta-choir/ssh-admin.nix).
@@ -582,7 +584,7 @@
     # The SOC contracts read the evaluator and independent watchdog stamps.
     # +1 for vigil-contracts-n8n/n8n.toml, which ./n8n.nix adds to
     # contractsDirs only while the studio n8n exists.
-    expectedContracts = 19 + (if config.sancta.studio.n8n.enable then 1 else 0);
+    expectedContracts = 20 + (if config.sancta.studio.n8n.enable then 1 else 0);
     telegramEnvFile = config.age.secrets.backup-telegram-env.path;
     listenAddress = "100.94.191.54";
   };

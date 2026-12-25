@@ -166,9 +166,22 @@ in
         default = [ ];
         description = ''
           Known cases as user:node:ts_user. Never root (the evaluator refuses
-          it). A matching session is reported like a declared one, never
-          silent, and pages nobody.
+          it). A matching session is reported like a declared one (journal,
+          sessions-declared.jsonl and the note stamp) and pages nobody.
         '';
+      };
+      declarer = mkOption {
+        type = types.listOf (types.strMatching "[^:]+:[^:]+");
+        default = [ ];
+        description = ''
+          node:ts_user whose sessions a diag declaration may cover: the
+          machine that declares. Empty: a declaration covers nothing.
+        '';
+      };
+      settle = mkOption {
+        type = types.ints.between 1 240;
+        default = 120;
+        description = "Seconds a session's journal lines get to arrive before the rule judges it.";
       };
     };
 
@@ -359,10 +372,14 @@ in
           cfg.sessions.diagUser
           "--hold"
           (toString cfg.sessions.hold)
-        ] ++ lib.concatMap (k: [ "--known" k ]) cfg.sessions.known);
-        # Exit 0/1 set the paging stamp and refresh health; exit 2 leaves the
-        # health stamp to go stale (soc-sessions-health pages).
-        ExecStopPost = "${python} ${script} sessions-stamp";
+          "--settle"
+          (toString cfg.sessions.settle)
+        ] ++ lib.concatMap (k: [ "--known" k ]) cfg.sessions.known
+        ++ lib.concatMap (k: [ "--declarer" k ]) cfg.sessions.declarer);
+        # Exit status bits: 1 a held hit (reds the paging stamp), 2 a held
+        # evaluator error (health is not refreshed, so soc-sessions-health
+        # pages). The note stamp follows the last declared or known session.
+        ExecStopPost = "${python} ${script} sessions-stamp --hold ${toString cfg.sessions.hold}";
         # Root reads the journal files it owns; no capability is needed.
         CapabilityBoundingSet = "";
         PrivateNetwork = true;

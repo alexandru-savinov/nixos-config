@@ -415,7 +415,7 @@ class Runner(unittest.TestCase):
     def test_over_limit_declaration_pages_through_the_runner(self):
         self.run_at(200)
         self.write(expect(300, 1), expect(400, 1), expect(500, 1), expect(600, 1))
-        self.assertEqual(self.run_at(700), 1)
+        self.assertEqual(self.run_at(800), 1)
 
     def test_reads_only_tailscaled_and_choir_diag_with_a_lookback(self):
         self.run_at(200)

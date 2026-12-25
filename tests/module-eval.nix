@@ -1996,6 +1996,13 @@ let
             && watchdogContract "soc-audit-retention" "audit-retention-clean"
             && watchdogContract "soc-sessions" "sessions-hits-clean"
             && watchdogContract "soc-sessions-health" "sessions-clean";
+          sessionsNote = let c = contracts.soc-sessions-note; in
+            c.verifica == "age" && c.nivel == "nota" && c.page && c.picat_dupa == 1 && c.prag == "15m"
+            && c.tinta == "/var/lib/${watchdog.serviceConfig.StateDirectory}/sessions-declared-clean";
+          sessionsUnit = let s = choir.systemd.services.soc-alarm-sessions.serviceConfig; in
+            lib.hasInfix " --declarer alexandrus-macbook-air.tail4249a9.ts.net.:alexandru-savinov@github" s.ExecStart
+            && lib.hasInfix " --settle 120 " s.ExecStart
+            && lib.hasSuffix " sessions-stamp --hold 900" s.ExecStopPost;
           watchdogBeforeVigil = builtins.elem "vigil.service" watchdog.wantedBy
             && builtins.elem "vigil.service" watchdog.before;
           auditRetention = with choir.security.auditd.settings;
@@ -3207,7 +3214,7 @@ let
             !off.sancta.studio.n8n.enable
             && !off.services.n8n-tailscale.enable
             && !off.services.n8n.enable
-            && off.services.vigil.expectedContracts == 19
+            && off.services.vigil.expectedContracts == 20
             && !(builtins.elem "n8n" (builtins.fromJSON off.systemd.services.vigil.environment.VIGIL_PUBLIC_NAMES));
           wallsPresentWhileOff = holds off modelWall && holds off bindWall;
 
@@ -3224,7 +3231,7 @@ let
             && n8nCfg.communityPackages == [ ]
             && n8nCfg.allowBuiltinModules == [ ]
             && n8nCfg.blockEnvAccessInCode
-            && onCfg.services.vigil.expectedContracts == 20
+            && onCfg.services.vigil.expectedContracts == 21
             && builtins.elem "n8n" (builtins.fromJSON onCfg.systemd.services.vigil.environment.VIGIL_PUBLIC_NAMES)
             && holds onCfg modelWall && holds onCfg bindWall && holds onCfg keyGate;
 
