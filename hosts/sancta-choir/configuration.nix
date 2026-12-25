@@ -75,6 +75,7 @@
     ../../modules/services/codex.nix
     ../../modules/services/host-github-credential.nix
     ../../modules/services/vigil.nix
+    ../../modules/services/vigil-units-stamp.nix
     ../../modules/services/claude-shared.nix
     ../../modules/services/tailscale.nix
     ../../modules/services/sancta-session-scope.nix
@@ -561,6 +562,8 @@
   # the shared fact in ./studio-n8n-gate.nix, which rpi5-full reads too.
   sancta.studio.n8n.enable = config.sancta.studio.n8n.onChoir;
 
+  services.vigil-units-stamp.enable = true;
+
   services.vigil = {
     enable = true;
     contractsDirs = [ ./vigil-contracts ];
@@ -575,7 +578,8 @@
     # The SOC contracts read the evaluator and independent watchdog stamps.
     # +1 for vigil-contracts-n8n/n8n.toml, which ./n8n.nix adds to
     # contractsDirs only while the studio n8n exists.
-    expectedContracts = 17 + (if config.sancta.studio.n8n.enable then 1 else 0);
+    # +1 units-failed.toml: the stamp from ../../modules/services/vigil-units-stamp.nix.
+    expectedContracts = 18 + (if config.sancta.studio.n8n.enable then 1 else 0);
     telegramEnvFile = config.age.secrets.backup-telegram-env.path;
     listenAddress = "100.94.191.54";
   };
