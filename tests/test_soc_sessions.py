@@ -144,6 +144,10 @@ class DeclarationLimits(unittest.TestCase):
         r = scan(expect(50, 30, ident="logger"), session(100))
         self.assertEqual(len(r["hits"]), 1)
 
+    def test_minutes_with_a_leading_zero_are_not_a_declaration(self):
+        r = scan(expect(50, 30, message="expect 05 deploy"), session(100))
+        self.assertEqual(len(r["hits"]), 1)
+
     def test_malformed_expect_is_ignored(self):
         r = scan(expect(50, 30, message="expect 30 two words"), session(100))
         self.assertEqual(len(r["hits"]), 1)
