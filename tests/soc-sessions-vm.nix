@@ -103,6 +103,7 @@ pkgs.testers.runNixOSTest {
         machine.succeed("systemctl start soc-alarm-sessions.service")
         assert mtime("sessions-hits-clean") > 1
         machine.succeed(f"grep -c '\"reason\": \"known\"' {state}/sessions-declared.jsonl | grep -qx 1")
+        assert mtime("sessions-declared-clean") > 1  # known: recorded, no note
 
     with subtest("G1 declared by diag: a root session is quiet and noted with its reason"):
         declare(1, "deploy")

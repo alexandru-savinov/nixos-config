@@ -482,11 +482,18 @@
   # and the root-exec rule already covers anything that runs as root.
   services.soc-vigil-alarms.namedAccounts = [ "alexandru" "agent" ];
   # Every Tailscale-SSH session pages unless declared first (`diag expect`).
-  # Known case until the "btop choir" row on the Mac moves to OpenSSH 2222
-  # (DUE btop-choir-row-to-2222): account sancta from that Mac only.
+  # Known cases: the owner's usual sancta login, from the Mac and from the
+  # phone, matched exactly by account, node and Tailscale identity. A match
+  # proves the device and the identity it is logged in as, not the person at
+  # it: any program on that device can open such a session. Known sessions
+  # are recorded in the journal and sessions-declared.jsonl, never paged;
+  # anything outside these exact triples pages.
   services.soc-vigil-alarms.sessions = {
     enable = true;
-    known = [ "sancta:alexandrus-macbook-air.tail4249a9.ts.net.:alexandru-savinov@github" ];
+    known = [
+      "sancta:alexandrus-macbook-air.tail4249a9.ts.net.:alexandru-savinov@github"
+      "sancta:iphone-15-pro-max.tail4249a9.ts.net.:alexandru-savinov@github"
+    ];
     # Declarations come from this Mac through diag; they cover only its sessions.
     declarer = [ "alexandrus-macbook-air.tail4249a9.ts.net.:alexandru-savinov@github" ];
   };

@@ -1267,9 +1267,10 @@ def _engine(cmd: list[str], name: str) -> tuple[str | None, str | None]:
 # open declaration at a time (a second is refused), three accepted per UTC day;
 # the fourth is itself a hit and covers nothing. A declaration covers only
 # sessions from the declaring node and Tailscale identity (--declarer). A
-# declared or known session is not a hit: it is logged, written to
-# sessions-declared.jsonl and reds the note stamp, which vigil sends as a
-# quiet Telegram line.
+# declared or known session is not a hit: it is logged and written to
+# sessions-declared.jsonl. A declared one also reds the note stamp, which
+# vigil sends as a quiet Telegram line. A known case matches the device and
+# its Tailscale identity, not the person at it.
 # A line counts as tailscaled's only when journald stamps it with tailscaled's
 # unit, sender uid 0 and the stdout transport, i.e. tailscaled's own output
 # stream: processes of a Tailscale-SSH session share tailscaled's cgroup, so
@@ -1541,7 +1542,7 @@ def cmd_sessions_stamp(a):
     (sessions-hits-clean, red on bit 1) and the health stamp (sessions-clean,
     red on bit 2), so each stays red for the whole hold; a kill or a stopped
     timer leaves the health stamp to go stale, which pages too. The note
-    stamp (sessions-declared-clean) is red while a declared or known session
+    stamp (sessions-declared-clean) is red while a declared session
     was first seen within the hold."""
     code = os.environ.get("EXIT_CODE")
     status = os.environ.get("EXIT_STATUS")

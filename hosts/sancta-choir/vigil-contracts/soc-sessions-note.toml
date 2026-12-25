@@ -1,9 +1,9 @@
 # A quiet Telegram line, not an incident page: red for the hold after the
-# sessions rule first sees a declared or known session (details in the
+# sessions rule first sees a declared session (details in the
 # soc-alarm-sessions journal and sessions-declared.jsonl).
 [contract]
 nume = "soc-sessions-note"
-ce = "Note: a declared or known Tailscale-SSH session on choir (details in the soc-alarm-sessions journal)"
+ce = "Note: a declared Tailscale-SSH session on choir (details in the soc-alarm-sessions journal)"
 driver = "operational"
 verifica = "age"
 tinta = "/var/lib/soc-vigil-alarms/sessions-declared-clean"
