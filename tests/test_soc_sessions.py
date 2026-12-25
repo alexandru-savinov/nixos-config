@@ -18,6 +18,7 @@ import importlib.util
 import json
 import os
 import shutil
+import sys
 import tempfile
 import unittest
 import unittest.mock
@@ -248,6 +249,16 @@ def journal_lines(*groups):
     return "".join(json.dumps(e) + "\n" for e in out)
 
 
+FAKE_FILTER = (
+    "import json,sys\n"
+    "since=[int(a.split(\"@\")[1]) for a in sys.argv[2:] if a.startswith(\"--since=@\")]\n"
+    "for line in open(sys.argv[1]):\n"
+    "    try: t=int(json.loads(line)[\"__REALTIME_TIMESTAMP\"])\n"
+    "    except Exception: t=None\n"
+    "    if t is None or not since or t>=since[0]*1000000: sys.stdout.write(line)\n"
+)
+
+
 class Runner(unittest.TestCase):
     """cmd_sessions end to end with a fake journalctl (a script that prints a fixture)."""
 
@@ -258,9 +269,12 @@ class Runner(unittest.TestCase):
         self.fixture = os.path.join(self.d, "journal.json")
         self.fake = os.path.join(self.d, "journalctl")
         self.args_log = os.path.join(self.d, "args")
+        # Like journalctl, the fake honours --since=@<epoch>: entries older
+        # than the read window are not returned.
         with open(self.fake, "w") as f:
             f.write(f"#!/bin/sh\nprintf '%s\\n' \"$@\" > {self.args_log}\n"
-                    f"[ -e {self.d}/fail ] && {{ echo boom >&2; exit 1; }}\ncat {self.fixture}\n")
+                    f"[ -e {self.d}/fail ] && {{ echo boom >&2; exit 1; }}\n"
+                    f"exec {sys.executable} -c '{FAKE_FILTER}' {self.fixture} \"$@\"\n")
         os.chmod(self.fake, 0o755)
         self.write()
 
@@ -411,6 +425,22 @@ class Runner(unittest.TestCase):
             with unittest.mock.patch.dict(os.environ, {"EXIT_CODE": "exited", "EXIT_STATUS": "0"}):
                 sva.main(["sessions-stamp", "--state-dir", self.state, "--hold", "900", "--now", str(T0 + now)])
             self.assertEqual(os.stat(note).st_mtime == 1, red, now)
+
+    def test_fourth_declaration_before_midnight_covers_nothing_after_midnight(self):
+        # Three accepted declarations on day D, a fourth (refused, it pages) at
+        # 23:59 for 60 minutes. After midnight it must still count as the
+        # fourth of day D, so an undeclared session at 00:40 pages.
+        midnight = 16 * 3600  # T0 is 08:00Z
+        self.run_at(200)
+        decls = [expect(300, 1), expect(3600, 1), expect(7200, 1), expect(midnight - 60, 60)]
+        self.write(*decls)
+        self.assertEqual(self.run_at(midnight - 60 + 300, "--declarer", DECLARER), 1)
+        self.write(*decls, session(midnight + 2400))
+        with unittest.mock.patch.object(sva, "_log") as log:
+            self.assertEqual(self.run_at(midnight + 2400 + 300, "--declarer", DECLARER), 1)
+        alarms = [c.args[0] for c in log.call_args_list if c.args[0].startswith("ALARM session ")]
+        self.assertEqual(len(alarms), 1)
+        self.assertIn("undeclared-session", alarms[0])
 
     def test_over_limit_declaration_pages_through_the_runner(self):
         self.run_at(200)
