@@ -588,14 +588,17 @@ def protect_gap_evidence(chattr, path):
             raise RuntimeError(f"chattr +a exited {result.returncode}: {detail[:300]}")
 
 
-# A replay after checkpoint status 10/11/12 is only a coverage GAP when the
-# retained logs do not reach back to the checkpoint. Overlap is proved, not
-# assumed: the checkpoint's start time is readable, the numbered rotation chain
-# has no missing member (no audit.log.N beyond the contiguous chain), every
-# rotated file holds at least one record, the files are in time order (each
-# older file's last record is not later than the next file's first), and the
-# oldest retained record is not later than the checkpoint. Anything else is a
-# gap and an incident. (Event loss inside auditd is the kernel-loss rule's.)
+# A replay after checkpoint status 10/11/12 is treated as rotation OVERLAP,
+# not a coverage GAP, only when all five conditions hold: the checkpoint's
+# start time is readable, the numbered rotation chain has no missing member (no
+# audit.log.N beyond the contiguous chain), every rotated file holds at least
+# one record, the files are in time order (each older file's last record is
+# not later than the next file's first), and the oldest retained record is not
+# later than the checkpoint. Together they show only that the retained trail
+# BEGINS at or before the checkpoint. They do not show that it still contains
+# the checkpoint event or that nothing after it is missing, and they prove
+# nothing against root. Anything else is a gap and an incident. (Event loss
+# inside auditd is the kernel-loss rule's.)
 NEWGAP_HOLD = 900
 
 
@@ -612,7 +615,8 @@ def _record_times(path):
 
 
 def overlap_proof(start, log_dir):
-    """(True, detail) when the retained trail provably covers the checkpoint."""
+    """(True, detail) when the five conditions hold, i.e. the retained trail
+    begins at or before the checkpoint (not that it is complete after it)."""
     if start == "unknown":
         return False, "checkpoint start unreadable"
     paths = audit_log_paths(log_dir)  # oldest first
