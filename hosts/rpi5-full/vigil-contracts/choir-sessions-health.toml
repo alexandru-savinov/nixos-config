@@ -1,0 +1,16 @@
+# Outside watch on choir's session pager: root on choir could stop the
+# evaluator's timer or silence choir's own paging. The Pi pages when choir's
+# soc-sessions-health row is missing, not fresh, or not green.
+[contract]
+nume = "choir-sessions-health"
+ce = "Security: choir's session pager is not running cleanly (seen from the Pi)"
+dimension = "timeliness"
+driver = "operational"
+verifica = "http"
+tinta = "http://100.94.191.54:8747/checks/soc-sessions-health"
+picat_dupa = 2
+peer = true
+astept = { status = 200, body = "\"fresh\":true,\"verdict\":\"verde\"" }
+
+[spune]
+nivel = "incident"
