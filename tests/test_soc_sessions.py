@@ -421,6 +421,38 @@ class Runner(unittest.TestCase):
             sva.main(["sessions-stamp", "--state-dir", self.state, "--hold", "900", "--now", str(T0 + now)])
         return os.stat(os.path.join(self.state, "sessions-declared-clean")).st_mtime == 1
 
+    def daily(self):
+        path = os.path.join(self.state, "sessions-known-daily.jsonl")
+        return [json.loads(x) for x in open(path)] if os.path.exists(path) else []
+
+    def test_known_logins_are_counted_once_per_day_after_midnight(self):
+        midnight = 16 * 3600  # T0 is 08:00Z
+        phone = "sancta:phone.example-tailnet.ts.net.:owner@example"
+        known = ["--known", KNOWN[0], "--known", phone]
+        self.run_at(200, *known)
+        lines = [session(1000, user="sancta", uid="993"), session(5000, user="sancta", uid="993")]
+        p = session(9000, user="sancta", uid="993")
+        p[2] = ts(9000, p[2]["MESSAGE"].replace(NODE, "phone.example-tailnet.ts.net."))
+        self.write(*lines, p)
+        self.run_at(10000, *known)
+        self.assertEqual(self.daily(), [])  # not before the day is over
+        self.run_at(midnight + 300, *known)
+        self.run_at(midnight + 600, *known)
+        self.assertEqual(self.daily(), [{"day": "2026-12-25", "counts": {KNOWN[0]: 2, phone: 1}}])
+
+    def test_a_day_without_known_logins_writes_no_line(self):
+        self.run_at(200, "--known", KNOWN[0])
+        self.run_at(16 * 3600 + 300, "--known", KNOWN[0])
+        self.assertEqual(self.daily(), [])
+
+    def test_a_late_first_run_after_midnight_still_counts_the_whole_day(self):
+        midnight = 16 * 3600
+        self.run_at(200, "--known", KNOWN[0])
+        self.write(session(1000, user="sancta", uid="993"))
+        self.run_at(1300, "--known", KNOWN[0])
+        self.run_at(midnight + 5400, "--known", KNOWN[0])  # 01:30, after an outage
+        self.assertEqual(self.daily(), [{"day": "2026-12-25", "counts": {KNOWN[0]: 1}}])
+
     def test_known_session_does_not_red_the_note_stamp(self):
         self.run_at(200)
         self.write(session(250, user="sancta", uid="993"))
