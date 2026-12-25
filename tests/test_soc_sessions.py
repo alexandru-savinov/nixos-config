@@ -428,6 +428,78 @@ class Runner(unittest.TestCase):
         self.assertLessEqual(int(since[0].split("@")[1]), T0 + 200 - 3600)
 
 
+class PagingTiming(Runner):
+    """The real numbers: soc-alarm-sessions and vigil both run on
+    OnUnitActiveSec=5min (period 300 s plus up to 30 s timer accuracy and run
+    time), and both sessions contracts are age checks with prag 15m. A stamp
+    pages when vigil samples it red (mtime 1) or older than 900 s. A single
+    event must be seen red by at least two consecutive vigil samples, so one
+    late sample cannot hide it and the Pi row (picat_dupa 2) still holds."""
+
+    HOLD = 900
+    PRAG = 900
+
+    def simulate(self, event, run_period, sample_period, phase):
+        stamps = {}  # name -> (healthy, virtual mtime)
+        clock = {"now": 0.0}
+
+        def fake_signal(path, healthy):
+            stamps[os.path.basename(path)] = (healthy, clock["now"])
+
+        runs = [T0 + 200 + k * run_period for k in range(40)]
+        with unittest.mock.patch.object(sva, "write_signal", fake_signal), \
+                unittest.mock.patch.object(sva, "_log"):
+            for i, r in enumerate(runs):
+                if i == 2:
+                    event(r)
+                clock["now"] = r
+                code = self.run_at(r - T0)
+                with unittest.mock.patch.dict(os.environ, {"EXIT_CODE": "exited", "EXIT_STATUS": str(code)}):
+                    sva.main(["sessions-stamp", "--state-dir", self.state, "--hold", str(self.HOLD),
+                              "--now", str(r)])
+                stamps[f"at-{r}"] = dict(stamps)
+        samples = [runs[1] + phase + k * sample_period for k in range(30)]
+
+        def red(name, s):
+            last = [r for r in runs if r <= s]
+            snap = stamps[f"at-{last[-1]}"]
+            healthy, mtime = snap[name]
+            return not healthy or s - mtime >= self.PRAG
+        return samples, red
+
+    def assert_two_red_samples(self, name, event):
+        for run_period in (300, 330):
+            for sample_period in (300, 330):
+                for phase in range(0, 330, 15):
+                    with self.subTest(name=name, run=run_period, sample=sample_period, phase=phase):
+                        self.tearDown()
+                        self.setUp()
+                        samples, red = self.simulate(event, run_period, sample_period, phase)
+                        seen = [red(name, s) for s in samples]
+                        best = run = 0
+                        for x in seen:
+                            run = run + 1 if x else 0
+                            best = max(best, run)
+                        self.assertGreaterEqual(best, 2, seen)
+
+    def test_one_unreadable_line_is_sampled_red_twice(self):
+        def event(r):
+            self.write(ts(r - T0 - 150, None))
+        self.assert_two_red_samples("sessions-clean", event)
+
+    def test_one_undeclared_session_is_sampled_red_twice(self):
+        def event(r):
+            self.write(session(r - T0 - 150))
+        self.assert_two_red_samples("sessions-hits-clean", event)
+
+    def test_an_evaluator_crash_is_held_like_an_error(self):
+        self.run_at(200)
+        with unittest.mock.patch.object(sva, "resolve_diag_uid", side_effect=RuntimeError("no diag")):
+            self.assertEqual(self.run_at(500), 2)
+        self.assertEqual(self.run_at(800), 2)
+        self.assertEqual(self.run_at(500 + 901), 0)
+
+
 class StampAndUser(unittest.TestCase):
     def setUp(self):
         self.d = tempfile.mkdtemp()
@@ -448,24 +520,29 @@ class StampAndUser(unittest.TestCase):
         self.assertGreater(self.mtime("sessions-hits-clean"), 1)
         self.assertGreater(self.mtime("sessions-clean"), 1)
 
-    def test_hit_and_error_reds_hits_and_leaves_health_to_go_stale(self):
+    def test_hit_and_error_reds_both(self):
         self.stamp("exited", "0")
         before = self.mtime("sessions-clean")
         os.utime(os.path.join(self.d, "sessions-clean"), (before - 3600, before - 3600))
         self.stamp("exited", "3")
         self.assertEqual(self.mtime("sessions-hits-clean"), 1)
-        self.assertEqual(self.mtime("sessions-clean"), before - 3600)
+        self.assertEqual(self.mtime("sessions-clean"), 1)
 
     def test_hit_reds_hits_and_greens_health(self):
         self.stamp("exited", "1")
         self.assertEqual(self.mtime("sessions-hits-clean"), 1)
         self.assertGreater(self.mtime("sessions-clean"), 1)
 
-    def test_evaluator_error_leaves_health_to_go_stale(self):
+    def test_evaluator_error_reds_health_at_once(self):
+        self.stamp("exited", "0")
+        self.stamp("exited", "2")
+        self.assertEqual(self.mtime("sessions-clean"), 1)
+
+    def test_a_kill_leaves_health_to_go_stale(self):
         self.stamp("exited", "0")
         before = self.mtime("sessions-clean")
         os.utime(os.path.join(self.d, "sessions-clean"), (before - 3600, before - 3600))
-        self.stamp("exited", "2")
+        self.stamp("killed", "TERM")
         self.assertEqual(self.mtime("sessions-clean"), before - 3600)
 
     def test_missing_hit_stamp_is_repaired_red(self):
