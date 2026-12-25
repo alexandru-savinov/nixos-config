@@ -1,0 +1,32 @@
+name: claude-code syscall filter (draft experiment)
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/claude-code-syscall-filter.yml'
+      - 'tests/claude-code-syscall-filter.nix'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  filter:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - name: Enable KVM for disposable Nix builders
+        run: |
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+      - uses: cachix/install-nix-action@08dcb3a5e62fa31e2da3d490afc4176ef55ecd72
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+            system-features = nixos-test big-parallel kvm
+      - name: Run claude-code old and new under the unit filter, with and without EPERM
+        run: |
+          nix build -L --no-link --max-jobs 1 --cores 2 --file tests/claude-code-syscall-filter.nix 2>&1 |
+            tee build.log
+          grep -E 'RESULT |SECCOMP |VERDICT ' build.log
