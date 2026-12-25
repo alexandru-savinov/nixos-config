@@ -125,7 +125,7 @@ let
           directory = ../hosts/sancta-choir/vigil-contracts;
         };
       in
-      builtins.length (builtins.attrNames endpoints) == 17
+      builtins.length (builtins.attrNames endpoints) == 18
       && endpoints ? choir-vigil-doctrine-guard
       && endpoints ? choir-vigil-soc-page
       # The SOC alarms reach the rpi5 dashboard as rows only (no `alerts`,
@@ -133,6 +133,7 @@ let
       && endpoints ? choir-vigil-soc-audit
       && endpoints ? choir-vigil-soc-audit-deadman
       && endpoints ? choir-vigil-soc-audit-coverage-gap
+      && endpoints ? choir-vigil-soc-audit-new-gap
       && endpoints ? choir-vigil-soc-audit-retention
       && endpoints ? choir-vigil-soc-bans
       && endpoints ? choir-vigil-soc-bans-health
@@ -180,7 +181,7 @@ let
       # gate off: the deployed map is unchanged
       && !choirBase.config.sancta.studio.n8n.enable
       && !(off ? choir-vigil-n8n)
-      && builtins.length (choirNames off) == 17
+      && builtins.length (choirNames off) == 18
       # gate on: the real map gains exactly the n8n endpoint and nothing else
       && choirOn.config.sancta.studio.n8n.enable
       && added == [ "choir-vigil-n8n" ]
