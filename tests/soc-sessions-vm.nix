@@ -129,7 +129,9 @@ pkgs.testers.runNixOSTest {
         assert mtime("sessions-clean") == before
 
     with subtest("R4 a stopped evaluator: the health stamp goes stale and vigil pages"):
-        machine.succeed("systemctl mask soc-alarm-sessions.timer")
+        # NixOS units live in /etc, so `mask` cannot replace them; stop it.
+        machine.succeed("systemctl stop soc-alarm-sessions.timer")
+        machine.fail("systemctl is-active --quiet soc-alarm-sessions.timer")
         machine.succeed(f"touch -d '20 minutes ago' {state}/sessions-clean")
         machine.succeed("rm -f /tmp/soc-pages; mkdir -p /tmp/c2 /tmp/v2 && cp ${healthContract} /tmp/c2/soc-sessions-health.toml")
         machine.fail("STATE_DIRECTORY=/tmp/v2 VIGIL_SAY=1 VIGIL_BIN=${capturePage} ${vigil}/bin/vigil check /tmp/c2 --expect 1")
