@@ -1210,7 +1210,7 @@ EXPECT_PER_DAY = 3
 PAIR_WINDOW_US = 2_000_000
 
 
-def sessions_scan(entries: list[dict], *, diag_uid: str, now: float) -> dict:
+def sessions_scan(entries: list[dict], *, diag_uid: str, now: float, known=()) -> dict:
     """Classify journald JSON entries (tailscaled.service and the choir-diag
     tag, oldest first). Returns hits, declared (used declarations, one per
     session), refused declarations and errors (unreadable input)."""
@@ -1277,22 +1277,116 @@ def sessions_scan(entries: list[dict], *, diag_uid: str, now: float) -> dict:
         per_day[day] = per_day.get(day, 0) + 1
         if per_day[day] > EXPECT_PER_DAY:
             hits.append({"kind": "over-limit-declaration", "at": d["start"] // 1_000_000,
+                         "sid": f"declaration-{d['start']}",
                          "reason": d["reason"], "count": per_day[day]})
             continue
         accepted.append(d)
 
+    # A known case is exact: account, node and Tailscale identity together,
+    # never root. It is reported like a declaration, never silent.
+    known_set = set()
+    for k in known:
+        user, node, ts_user = k.split(":", 2)
+        if user == "root" or not (user and node and ts_user):
+            raise ValueError(f"invalid known case {k!r} (user:node:ts_user, not root)")
+        known_set.add((user, node, ts_user))
     declared = []
     for s in sessions:
-        cover = next((d for d in accepted if d["start"] <= s["start"] <= d["end"]), None)
         base = {"at": s["start"] // 1_000_000, "user": s["user"], "uid": s["uid"], "ip": s["ip"],
                 "ts_user": s["ts_user"], "node": s["node"], "sid": s["sid"]}
+        end = done.get(s["sid"])
+        end = end // 1_000_000 if end is not None else None
+        if (s["user"], s["node"], s["ts_user"]) in known_set:
+            declared.append({**base, "reason": "known", "end": end})
+            continue
+        cover = next((d for d in accepted if d["start"] <= s["start"] <= d["end"]), None)
         if cover is None:
             hits.append({"kind": "undeclared-session", **base})
         else:
-            end = done.get(s["sid"])
-            declared.append({**base, "reason": cover["reason"],
-                             "end": end // 1_000_000 if end is not None else None})
+            declared.append({**base, "reason": cover["reason"], "end": end})
     return {"hits": hits, "declared": declared, "refused": refused, "errors": errors}
+
+
+SESSIONS_LOOKBACK = 3600  # declarations last at most 60 minutes
+
+
+def cmd_sessions(a) -> int:
+    """Exit 0 clean, 1 a hit inside the hold window, 2 the evaluator could not
+    evaluate. Reads tailscaled and the choir-diag tag from the start of the
+    checkpoint's UTC day minus one hour (so day counts and open declarations
+    are whole), and judges only sessions that started after the checkpoint.
+    The first run takes now as its checkpoint, so a deploy never pages on old
+    sessions. Declared and known sessions are appended once each to
+    sessions-declared.jsonl for the quiet note."""
+    if not a.state_dir or not os.path.isdir(a.state_dir):
+        raise RuntimeError("no state directory (set --state-dir or STATE_DIRECTORY)")
+    now = a.now if a.now is not None else time.time()
+    ckpt_path = os.path.join(a.state_dir, "sessions.checkpoint")
+    hit_path = os.path.join(a.state_dir, "sessions.last-hit")
+    notes_path = os.path.join(a.state_dir, "sessions-declared.jsonl")
+    saved = _read_text(ckpt_path)
+    ckpt = float(saved) if saved else now
+    day_start = ckpt - (ckpt % 86400)
+    since = int(min(day_start, ckpt) - SESSIONS_LOOKBACK)
+    out, err = _engine([a.journalctl, "-o", "json", "--no-pager", "-q", f"--since=@{since}",
+                        "_SYSTEMD_UNIT=tailscaled.service", "+", "SYSLOG_IDENTIFIER=choir-diag"],
+                       "journalctl")
+    if err:
+        raise RuntimeError(err)
+    entries = []
+    for n, line in enumerate(out.splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            entries.append(json.loads(line))
+        except json.JSONDecodeError as e:
+            raise RuntimeError(f"journal line {n} is not JSON: {e}") from None
+    entries.sort(key=lambda e: int(e.get("__REALTIME_TIMESTAMP") or 0))
+    r = sessions_scan(entries, diag_uid=a.diag_uid, now=now, known=a.known)
+    if r["errors"]:
+        raise RuntimeError("; ".join(r["errors"])[:600])
+    # A session is judged once: started at or after the checkpoint second and
+    # not in the ids judged at that boundary (journald may deliver a second
+    # session of the same second after this run).
+    judged_path = os.path.join(a.state_dir, "sessions.judged")
+    judged = set(json.loads(_read_text(judged_path) or "[]"))
+
+    def fresh(x):
+        return x["at"] >= ckpt and x.get("sid") not in judged
+
+    new_hits = [h for h in r["hits"] if fresh(h)]
+    for h in new_hits:
+        _log("ALARM session " + json.dumps(h, sort_keys=True))
+    for x in r["refused"]:
+        _log("sessions: refused declaration " + json.dumps({"at": x["start"] // 1_000_000, "reason": x["reason"]}))
+    seen = set()
+    if os.path.exists(notes_path):
+        with open(notes_path) as f:
+            seen = {json.loads(x)["sid"] for x in f if x.strip()}
+    with open(notes_path, "a") as f:
+        for d in r["declared"]:
+            # Reported at first sight (end only if already logged): waiting
+            # for the end would leave a long session unreported.
+            if fresh(d) and d["sid"] not in seen:
+                f.write(json.dumps(d, sort_keys=True) + "\n")
+                _log("sessions: declared " + json.dumps(d, sort_keys=True))
+    if new_hits:
+        _write_durably(hit_path, f"{max(h['at'] for h in new_hits)}\n")
+    # Advance the checkpoint to the newest judged start and keep the ids
+    # judged in that second (the first run keeps now).
+    done_now = [x for x in new_hits + r["declared"] if fresh(x)]
+    top = max([ckpt] + [x["at"] for x in done_now])
+    keep = {x["sid"] for x in done_now if x["at"] == top}
+    if top == ckpt:
+        keep |= judged
+    _write_durably(judged_path, json.dumps(sorted(keep)) + "\n")
+    _write_durably(ckpt_path, f"{top:.0f}\n")
+    last = _read_text(hit_path)
+    if last and now - float(last) < a.hold:
+        _log(f"sessions: red, last hit {now - float(last):.0f}s ago (hold {a.hold}s)")
+        return 1
+    _log("sessions: clean")
+    return 0
 
 
 def cmd_bans(a) -> int:
@@ -1388,6 +1482,15 @@ def main(argv: list[str]) -> int:
     # The second outcome: an evaluator that could not evaluate (exit 2) is
     # reported here, not on the bans stamp (see soc-bans-stamp.sh).
     bn.add_argument("--health-stamp", default=os.environ.get("SOC_HEALTH_STAMP"))
+    se = sub.add_parser("sessions")
+    se.add_argument("--journalctl", required=True)
+    se.add_argument("--state-dir", default=os.environ.get("STATE_DIRECTORY"))
+    # journald's _UID of the diag account: only its choir-diag lines declare.
+    se.add_argument("--diag-uid", required=True)
+    se.add_argument("--hold", type=int, required=True)
+    # user:node:ts_user, never root; reported like a declaration.
+    se.add_argument("--known", action="append", default=[])
+    se.add_argument("--now", type=float, default=None)  # tests only
     for name in ("audit-stamp", "audit-watchdog"):
         parser = sub.add_parser(name)
         parser.add_argument("--state-dir", default=os.environ.get("STATE_DIRECTORY"))
@@ -1398,7 +1501,7 @@ def main(argv: list[str]) -> int:
     a = ap.parse_args(argv)
     try:
         runners = {"audit": cmd_audit, "bans": cmd_bans, "audit-stamp": cmd_audit_stamp,
-                   "audit-watchdog": cmd_audit_watchdog}
+                   "audit-watchdog": cmd_audit_watchdog, "sessions": cmd_sessions}
         return runners[a.cmd](a)
     except Exception as e:  # noqa: BLE001 — any failure to evaluate is reported, never trusted
         _log(f"EVALUATOR ERROR ({a.cmd}): {type(e).__name__}: {e}")

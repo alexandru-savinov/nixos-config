@@ -281,6 +281,20 @@ class Runner(unittest.TestCase):
         self.assertEqual(self.run_at(500, "--known", KNOWN[0]), 0)
         self.assertEqual([x["reason"] for x in self.declared_lines()], ["known"])
 
+    def test_same_second_hit_found_late_pages(self):
+        self.run_at(200)
+        self.write(session(250, sid="sess-a"))
+        self.run_at(251)
+        self.write(session(250, sid="sess-a"), session(250, sid="sess-b", ip="100.64.0.10"))
+        self.assertEqual(self.run_at(300), 1)
+        judged = json.load(open(os.path.join(self.state, "sessions.judged")))
+        self.assertEqual(sorted(judged), ["sess-a", "sess-b"])
+
+    def test_over_limit_declaration_pages_through_the_runner(self):
+        self.run_at(200)
+        self.write(expect(300, 1), expect(400, 1), expect(500, 1), expect(600, 1))
+        self.assertEqual(self.run_at(700), 1)
+
     def test_reads_only_tailscaled_and_choir_diag_with_a_lookback(self):
         self.run_at(200)
         args = open(self.args_log).read().split("\n")
