@@ -115,9 +115,9 @@ pkgs.testers.runNixOSTest {
             results[(client, mode)] = (code, status)
             print(f"RESULT {client} {mode}: ExecMainCode={code} ExecMainStatus={status}")
     # Kernel seccomp audit records (type 1326) name the syscall number of each kill or errno.
-    log = machine.succeed("journalctl -k -b --no-pager -o cat")
+    klog = machine.succeed("journalctl -k -b --no-pager -o cat")
     seen = sorted({(m.group(1), m.group(2)) for m in
-                   re.finditer(r"type=1326.*?syscall=(\d+).*?code=(0x[0-9a-f]+)", log)})
+                   re.finditer(r"type=1326.*?syscall=(\d+).*?code=(0x[0-9a-f]+)", klog)})
     for syscall, action in seen:
         print(f"SECCOMP syscall={syscall} action={action}")
     # CLD_KILLED is ExecMainCode 2; SIGSYS is 31.
