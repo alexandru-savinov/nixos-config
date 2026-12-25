@@ -491,6 +491,9 @@
             if bad == [ ] then pkgs.runCommand "pi-vendor-packages" { } "touch $out"
             else builtins.throw "FAIL: rpi5-full packages not built from the Pi's nixpkgs: ${builtins.toJSON bad}";
           soc-audit-vm = import ./tests/soc-audit-vm.nix { inherit pkgs; };
+          # vigil's units-failed contract: the stamp it reads, both ways (fresh with no
+          # failed unit, epoch + 1 s with one), against the real unit.
+          vigil-units-stamp-vm = import ./tests/vigil-units-stamp-vm.nix { inherit pkgs; };
 
           # The absence guard's clock, driven in BOTH directions against the
           # unit's REAL ExecStart: a quiet producer must turn the unit red, and
