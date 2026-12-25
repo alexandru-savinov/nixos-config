@@ -491,6 +491,7 @@
             if bad == [ ] then pkgs.runCommand "pi-vendor-packages" { } "touch $out"
             else builtins.throw "FAIL: rpi5-full packages not built from the Pi's nixpkgs: ${builtins.toJSON bad}";
           soc-audit-vm = import ./tests/soc-audit-vm.nix { inherit pkgs; };
+          soc-sessions-vm = import ./tests/soc-sessions-vm.nix { inherit pkgs; };
 
           # The absence guard's clock, driven in BOTH directions against the
           # unit's REAL ExecStart: a quiet producer must turn the unit red, and
