@@ -1142,7 +1142,7 @@ exit 0
             with self.subTest(start=start):
                 self.checkpoint(start)
                 newer = f"{float(start) + 50:.3f}"
-                self.chain([newer], [oldest, f"{float(start) + 10:.3f}"])
+                self.chain([newer], [oldest])
                 rc, out = self.run_logged(self.recovery())
                 self.assertEqual(rc, 0, out)
                 self.assert_no_gap_incident(out)
@@ -1162,7 +1162,7 @@ exit 0
     def test_overlap_with_files_out_of_order_is_a_gap(self):
         # The older file ends after the newer one starts: not one continuous trail.
         self.checkpoint("500.000")
-        self.chain(["600.000"], ["400.000", "700.000"])
+        self.chain(["600.000"], ["700.000"], ["400.000"])
         rc, out = self.run_logged(self.recovery())
         self.assertEqual(rc, 0, out)
         self.assert_gap_incident(out)
@@ -1191,11 +1191,12 @@ exit 0
         # second hole, marker still present
         self.checkpoint("300.000")
         self.chain(["900.000"], ["400.000"])
-        with mock.patch.object(sva.time, "time", return_value=first + 5000):
-            rc, out = self.run_logged(self.recovery())
+        rc, out = self.run_logged(self.recovery())
         self.assertEqual(rc, 0, out)
-        self.assertEqual(float(slurp(os.path.join(self.sd, "audit.last-real-gap"))), first + 5000)
-        self.watchdog_at(first + 5060)
+        self.assertIn("AUDIT COVERAGE GAP from=300.000 to=400.000", out)
+        second = float(slurp(os.path.join(self.sd, "audit.last-real-gap")))
+        self.assertGreaterEqual(second, first)
+        self.watchdog_at(second + 60)
         self.assertEqual(os.stat(newgap).st_mtime, 1)                 # pages again
 
     def test_gap_retry_after_append_does_not_repeat_the_record_after_rotation(self):

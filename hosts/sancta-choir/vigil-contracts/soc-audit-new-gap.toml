@@ -1,0 +1,12 @@
+[contract]
+nume = "soc-audit-new-gap"
+ce = "Security: a new audit coverage gap (pages once per gap, also while an older one awaits acknowledgement)"
+driver = "operational"
+verifica = "age"
+tinta = "/var/lib/soc-vigil-alarms/audit-newgap-clean"
+picat_dupa = 1
+prag = "15m"
+page = true
+
+[spune]
+nivel = "incident"

@@ -588,15 +588,77 @@ def protect_gap_evidence(chattr, path):
             raise RuntimeError(f"chattr +a exited {result.returncode}: {detail[:300]}")
 
 
-def record_coverage_gap(state, checkpoint, log_dir, status, chattr):
-    marker = os.path.join(state, "audit.checkpoint-mismatch")
-    if not os.path.lexists(marker):
-        _write_durably(marker, f"{time.time():.0f}\n")
+# A replay after checkpoint status 10/11/12 is only a coverage GAP when the
+# retained logs do not reach back to the checkpoint. Overlap is proved, not
+# assumed: the checkpoint's start time is readable, the numbered rotation chain
+# has no missing member (no audit.log.N beyond the contiguous chain), every
+# rotated file holds at least one record, the files are in time order (each
+# older file's last record is not later than the next file's first), and the
+# oldest retained record is not later than the checkpoint. Anything else is a
+# gap and an incident. (Event loss inside auditd is the kernel-loss rule's.)
+NEWGAP_HOLD = 900
 
+
+def _record_times(path):
+    first = last = None
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            record = _HEADER.match(line.strip())
+            if record:
+                ts = float(record.group(2).split(":", 1)[0])
+                first = ts if first is None else first
+                last = ts
+    return first, last
+
+
+def overlap_proof(start, log_dir):
+    """(True, detail) when the retained trail provably covers the checkpoint."""
+    if start == "unknown":
+        return False, "checkpoint start unreadable"
+    paths = audit_log_paths(log_dir)  # oldest first
+    contiguous = {os.path.basename(p) for p in paths}
+    stray = sorted(n for n in os.listdir(log_dir)
+                   if re.fullmatch(r"audit\.log\.[0-9]+", n) and n not in contiguous)
+    if stray:
+        return False, f"rotation chain broken ({', '.join(stray)} beyond the contiguous chain)"
+    previous_last = None
+    oldest = None
+    for path in paths:
+        first, last = _record_times(path)
+        if first is None:
+            if path != paths[-1]:
+                return False, f"{os.path.basename(path)} holds no record"
+            continue
+        if previous_last is not None and previous_last > first:
+            return False, f"{os.path.basename(path)} starts before the previous file ends"
+        oldest = first if oldest is None else oldest
+        previous_last = last
+    if oldest is None:
+        return False, "no retained record"
+    if oldest > float(start):
+        return False, f"oldest retained record {oldest:.3f} is later than the checkpoint {start}"
+    return True, f"oldest retained {oldest:.3f} <= checkpoint {start}, {len(paths)} file(s) in order"
+
+
+def record_coverage_gap(state, checkpoint, log_dir, status, chattr):
     stamp = os.path.join(state, "audit.coverage-gap")
     pending = os.path.join(state, "audit.gap-pending")
     identity = [os.stat(checkpoint).st_ino, _sha256(checkpoint)]
     saved = json.loads(_read_text(pending) or "null")
+    if not (saved and saved["checkpoint"] == identity):
+        with open(checkpoint, encoding="utf-8", errors="replace") as fh:
+            match = re.search(r"^output=\S+ ([0-9]+\.[0-9]+):", fh.read(), re.MULTILINE)
+        proved, detail = overlap_proof(match.group(1) if match else "unknown", log_dir)
+        if proved:
+            _log(f"AUDIT CHECKPOINT OVERLAP status {status}, not a gap: {detail}")
+            return False
+        _log(f"audit checkpoint status {status} is a gap: {detail}")
+    marker = os.path.join(state, "audit.checkpoint-mismatch")
+    if not os.path.lexists(marker):
+        _write_durably(marker, f"{time.time():.0f}\n")
+    # Every real gap pages on its own (soc-audit-new-gap), also while the
+    # acknowledgement of an older one is still open.
+    _write_durably(os.path.join(state, "audit.last-real-gap"), f"{time.time():.0f}\n")
     fd = os.open(stamp, os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     try:
         # Also protect an existing file if creation was interrupted or it
@@ -628,6 +690,7 @@ def record_coverage_gap(state, checkpoint, log_dir, status, chattr):
     finally:
         os.close(fd)
     _log("AUDIT COVERAGE GAP " + entry.strip())
+    return True
 
 
 def _sha256(path: str) -> str:
@@ -1155,6 +1218,12 @@ def evaluate_audit_watchdog(a):
     coverage_incidents = ("audit.checkpoint-mismatch", "audit.kernel-loss")
     write_signal(os.path.join(state, "audit-gap-clean"),
                  not any(os.path.lexists(os.path.join(state, name)) for name in coverage_incidents))
+    last_gap = _read_text(os.path.join(state, "audit.last-real-gap"))
+    try:
+        recent_gap = last_gap is not None and time.time() - float(last_gap) < NEWGAP_HOLD
+    except ValueError:
+        recent_gap = True  # unreadable: fail closed
+    write_signal(os.path.join(state, "audit-newgap-clean"), not recent_gap)
     now = time.time()
     try:
         deadline = audit_retention_deadline(a, now)
