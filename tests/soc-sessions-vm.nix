@@ -143,14 +143,12 @@ pkgs.testers.runNixOSTest {
         machine.succeed("grep -q '\"nume\":\"soc-sessions\"' /tmp/soc-pages")
         machine.succeed("grep -q '\"tranzitie\":\"open\"' /tmp/soc-pages")
 
-    with subtest("R5 a changed tailscaled wording is an evaluator error, and health is not refreshed"):
-        before = mtime("sessions-clean")
-        machine.succeed("sleep 2")
+    with subtest("R5 a changed tailscaled wording is an evaluator error and reds health at once"):
         session("root", 0, ip="100.64.0.11", audit_word="SSH session")
         machine.fail("systemctl start soc-alarm-sessions.service")
         machine.succeed("test \"$(systemctl show soc-alarm-sessions.service -p ExecMainStatus --value)\" = 2")
         machine.succeed("journalctl -u soc-alarm-sessions.service -o cat | grep -q '^EVALUATOR ERROR (sessions)'")
-        assert mtime("sessions-clean") == before
+        assert mtime("sessions-clean") == 1
 
     with subtest("R4 a stopped evaluator: the health stamp goes stale and vigil pages"):
         # NixOS units live in /etc, so `mask` cannot replace them; stop it.

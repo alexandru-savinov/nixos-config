@@ -1420,6 +1420,18 @@ def _held(path, now, hold):
 
 
 def cmd_sessions(a) -> int:
+    """See _cmd_sessions. Any failure to evaluate is held like an error, so a
+    one-off crash stays red for the hold and is sampled."""
+    try:
+        return _cmd_sessions(a)
+    except Exception:
+        if a.state_dir and os.path.isdir(a.state_dir):
+            now = a.now if a.now is not None else time.time()
+            _write_durably(os.path.join(a.state_dir, "sessions.last-error"), f"{now:.0f}\n")
+        raise
+
+
+def _cmd_sessions(a) -> int:
     """Exit status bits: 1 a hit inside the hold, 2 an evaluator error inside
     the hold (3 both). Each run judges the sessions and errors that started in
     [checkpoint, now - settle), then moves the checkpoint to now - settle, so
@@ -1516,9 +1528,9 @@ def resolve_diag_uid(uid, user):
 
 def cmd_sessions_stamp(a):
     """ExecStopPost. A run that exited 0-3 sets the paging stamp
-    (sessions-hits-clean, red on bit 1) and refreshes the health stamp
-    (sessions-clean) unless bit 2 (an error) is set; an error or a kill leaves
-    the health stamp to go stale, which soc-sessions-health pages on. The note
+    (sessions-hits-clean, red on bit 1) and the health stamp (sessions-clean,
+    red on bit 2), so each stays red for the whole hold; a kill or a stopped
+    timer leaves the health stamp to go stale, which pages too. The note
     stamp (sessions-declared-clean) is red while a declared or known session
     was first seen within the hold."""
     code = os.environ.get("EXIT_CODE")
@@ -1531,8 +1543,9 @@ def cmd_sessions_stamp(a):
             write_signal(hits, False)
         elif not bits & 2:  # after an error alone the hit verdict is unknown: unchanged
             write_signal(hits, True)
-        if not bits & 2:
-            write_signal(os.path.join(a.state_dir, "sessions-clean"), True)
+        # An error held by the evaluator reds health at once, like a hit; a
+        # dead timer or a kill still pages through the stamp's age.
+        write_signal(os.path.join(a.state_dir, "sessions-clean"), not bits & 2)
     if not os.path.lexists(hits):
         write_signal(hits, False)
     write_signal(os.path.join(a.state_dir, "sessions-declared-clean"),

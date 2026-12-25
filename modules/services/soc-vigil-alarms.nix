@@ -377,8 +377,9 @@ in
         ] ++ lib.concatMap (k: [ "--known" k ]) cfg.sessions.known
         ++ lib.concatMap (k: [ "--declarer" k ]) cfg.sessions.declarer);
         # Exit status bits: 1 a held hit (reds the paging stamp), 2 a held
-        # evaluator error (health is not refreshed, so soc-sessions-health
-        # pages). The note stamp follows the last declared or known session.
+        # evaluator error (reds the health stamp; soc-sessions-health pages,
+        # as it does when the stamp ages out after a kill or a dead timer).
+        # The note stamp follows the last declared or known session.
         ExecStopPost = "${python} ${script} sessions-stamp --hold ${toString cfg.sessions.hold}";
         # Root reads the journal files it owns; no capability is needed.
         CapabilityBoundingSet = "";
