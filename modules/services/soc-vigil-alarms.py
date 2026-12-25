@@ -1424,11 +1424,14 @@ def cmd_sessions(a) -> int:
     one-off crash stays red for the hold and is sampled."""
     try:
         return _cmd_sessions(a)
-    except Exception:
-        if a.state_dir and os.path.isdir(a.state_dir):
-            now = a.now if a.now is not None else time.time()
-            _write_durably(os.path.join(a.state_dir, "sessions.last-error"), f"{now:.0f}\n")
-        raise
+    except Exception as e:  # noqa: BLE001 — any failure to evaluate is reported, never trusted
+        _log(f"EVALUATOR ERROR (sessions): {type(e).__name__}: {e}")
+        if not (a.state_dir and os.path.isdir(a.state_dir)):
+            return 2 | 4
+        now = a.now if a.now is not None else time.time()
+        _write_durably(os.path.join(a.state_dir, "sessions.last-error"), f"{now:.0f}\n")
+        # Bit 4: the run did not complete, so the hit verdict is unknown.
+        return 2 | 4 | (1 if _held(os.path.join(a.state_dir, "sessions.last-hit"), now, a.hold) else 0)
 
 
 def _cmd_sessions(a) -> int:
@@ -1458,7 +1461,11 @@ def _cmd_sessions(a) -> int:
     errors = []
     if lo > ckpt:
         errors.append(f"checkpoint is {int(now) - ckpt}s old: sessions before @{lo} were not judged")
-    since = lo - (lo % 86400) - SESSIONS_LOOKBACK
+    # Read whole the UTC day of any declaration that can still be open at lo
+    # (plus the hour before it, for the one-open rule), so a day's count is
+    # never rebuilt from a partial day.
+    first = lo - SESSIONS_LOOKBACK
+    since = first - (first % 86400) - SESSIONS_LOOKBACK
     out, err = _engine([a.journalctl, "-o", "json", "--no-pager", "-q", f"--since=@{since}",
                         "_SYSTEMD_UNIT=tailscaled.service", "+", "SYSLOG_IDENTIFIER=choir-diag"],
                        "journalctl")
@@ -1501,7 +1508,10 @@ def _cmd_sessions(a) -> int:
         _write_durably(hit_path, f"{now:.0f}\n")
     if errors:
         _write_durably(err_path, f"{now:.0f}\n")
-    if new_declared:
+    # Only declared sessions red the note stamp; known ones are recorded in
+    # the journal and sessions-declared.jsonl, so they never mask a
+    # declared session's own note.
+    if any(d["reason"] != "known" for d in new_declared):
         _write_durably(decl_path, f"{now:.0f}\n")
     _write_durably(ckpt_path, f"{cut}\n")
     code = 0
@@ -1537,11 +1547,11 @@ def cmd_sessions_stamp(a):
     status = os.environ.get("EXIT_STATUS")
     now = a.now if a.now is not None else time.time()
     hits = os.path.join(a.state_dir, "sessions-hits-clean")
-    if code == "exited" and status in ("0", "1", "2", "3"):
+    if code == "exited" and status in ("0", "1", "2", "3", "6", "7"):
         bits = int(status)
         if bits & 1:
             write_signal(hits, False)
-        elif not bits & 2:  # after an error alone the hit verdict is unknown: unchanged
+        elif not bits & 4:  # a completed run with no held hit; a crash leaves it unchanged
             write_signal(hits, True)
         # An error held by the evaluator reds health at once, like a hit; a
         # dead timer or a kill still pages through the stamp's age.

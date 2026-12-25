@@ -495,6 +495,7 @@ class PagingTiming(Runner):
         clock = {"now": 0.0}
 
         def fake_signal(path, healthy):
+            open(path, "a").close()  # the stamp exists, as after a real write
             stamps[os.path.basename(path)] = (healthy, clock["now"])
 
         runs = [T0 + 200 + k * run_period for k in range(40)]
