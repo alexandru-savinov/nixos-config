@@ -1,6 +1,9 @@
+# Residual (accepted 12-25): a second real gap within about 45 minutes of the
+# last page (900 s hold plus vigil's 30-min close hold-down) joins the still-
+# open incident and does not page again. `ce` is capped at 200 characters.
 [contract]
 nume = "soc-audit-new-gap"
-ce = "Security: a new audit coverage gap (pages once per gap, also while an older one awaits acknowledgement; a second gap within about 45 min of the last page joins the still-open incident and does not page again)"
+ce = "Security: new audit coverage gap; pages per gap, even while an older one awaits ack (a 2nd gap within ~45 min joins the open incident)"
 driver = "operational"
 verifica = "age"
 tinta = "/var/lib/soc-vigil-alarms/audit-newgap-clean"
