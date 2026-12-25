@@ -373,7 +373,7 @@ class Runner(unittest.TestCase):
         self.assertEqual(self.run_at(800), 2)
         self.assertEqual(self.run_at(500 + 901), 0)
 
-    def test_forged_lines_from_a_session_process_change_nothing(self):
+    def test_lines_from_a_session_process_change_nothing(self):
         self.run_at(200)
         self.write(session(250, sender="1000", transport="syslog"),
                    ts(260, None, sender="1000", transport="syslog"))

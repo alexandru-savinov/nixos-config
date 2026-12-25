@@ -9,6 +9,7 @@ let
   vigil = pkgs.callPackage ../pkgs/vigil.nix { };
   sessionsContract = ../hosts/sancta-choir/vigil-contracts/soc-sessions.toml;
   healthContract = ../hosts/sancta-choir/vigil-contracts/soc-sessions-health.toml;
+  noteContract = ../hosts/sancta-choir/vigil-contracts/soc-sessions-note.toml;
   capturePage = pkgs.writeShellScript "capture-soc-page" ''
     if [ "''${2:-}" != --chataction ]; then
       ${pkgs.coreutils}/bin/cat >> /tmp/soc-pages
@@ -51,6 +52,9 @@ pkgs.testers.runNixOSTest {
       sessions = {
         enable = true;
         known = [ "sancta:${node}:${tsUser}" ];
+        declarer = [ "${node}:${tsUser}" ];
+        # Short, so a run a few seconds after a session judges it.
+        settle = 2;
       };
     };
   };
@@ -60,7 +64,7 @@ pkgs.testers.runNixOSTest {
     seq = itertools.count(1)
     state = "/var/lib/soc-vigil-alarms"
 
-    def session(user, uid, ip="100.64.0.9", audit_word="SSH login"):
+    def session(user, uid, ip="100.64.0.9", audit_word="SSH login", as_user=None):
         sid = f"sess-test-{next(seq):04d}"
         lines = [
             f'ssh-session({sid}): handling new SSH connection from ${tsUser} ({ip}) to ssh-user "{user}"',
@@ -69,8 +73,14 @@ pkgs.testers.runNixOSTest {
         ]
         machine.succeed("cat > /tmp/ts-lines <<'LINES'\n" + "\n".join(lines) + "\nLINES")
         # sleep keeps the process alive so journald can attribute the stream.
-        machine.succeed("systemd-run --unit=tailscaled --collect --wait -p Type=oneshot ${pkgs.runtimeShell} -c '${pkgs.coreutils}/bin/cat /tmp/ts-lines; ${pkgs.coreutils}/bin/sleep 1'")
-        machine.succeed("sleep 1")
+        if as_user is None:
+            machine.succeed("systemd-run --unit=tailscaled --collect --wait -p Type=oneshot ${pkgs.runtimeShell} -c '${pkgs.coreutils}/bin/cat /tmp/ts-lines; ${pkgs.coreutils}/bin/sleep 1'")
+        else:
+            # A non-root process in the unit's cgroup, as in a Tailscale-SSH
+            # session: through its stdout stream and through syslog.
+            machine.succeed("chmod 644 /tmp/ts-lines")
+            machine.succeed(f"systemd-run --unit=tailscaled --uid={as_user} --collect --wait -p Type=oneshot ${pkgs.runtimeShell} -c '${pkgs.coreutils}/bin/cat /tmp/ts-lines; ${pkgs.util-linux}/bin/logger -t tailscaled -f /tmp/ts-lines; ${pkgs.coreutils}/bin/sleep 1'")
+        machine.succeed("sleep 3")  # past the settle time
 
     def declare(minutes, reason, as_user="diag"):
         machine.succeed(f"systemd-run --uid={as_user} --collect --wait -p Type=oneshot ${pkgs.util-linux}/bin/logger -t choir-diag -- 'expect {minutes} {reason}'")
@@ -101,6 +111,20 @@ pkgs.testers.runNixOSTest {
         assert mtime("sessions-hits-clean") > 1
         machine.succeed(f"grep -c '\"reason\": \"deploy\"' {state}/sessions-declared.jsonl | grep -qx 1")
         machine.succeed("journalctl -u soc-alarm-sessions.service -o cat | grep -q '^sessions: declared '")
+        assert mtime("sessions-declared-clean") == 1
+
+    with subtest("vigil sends the declared session as a note, not an incident"):
+        machine.succeed("mkdir -p /tmp/c3 /tmp/v3 && cp ${noteContract} /tmp/c3/soc-sessions-note.toml")
+        machine.execute("STATE_DIRECTORY=/tmp/v3 VIGIL_SAY=1 VIGIL_BIN=${capturePage} ${vigil}/bin/vigil check /tmp/c3 --expect 1")
+        machine.succeed("grep '\"nume\":\"soc-sessions-note\"' /tmp/soc-pages | grep -q '\"nivel\":\"nota\"'")
+        machine.succeed("rm -f /tmp/soc-pages")
+
+    with subtest("only tailscaled's own root stdout stream counts as tailscaled"):
+        session("forgeduser", 4321, ip="100.64.0.12", as_user="nobody")
+        machine.succeed("journalctl _SYSTEMD_UNIT=tailscaled.service _UID=$(id -u nobody) -o cat | grep -q forgeduser")
+        machine.succeed("systemctl start soc-alarm-sessions.service")
+        assert mtime("sessions-hits-clean") > 1
+        machine.fail("journalctl -u soc-alarm-sessions.service -o cat | grep -F forgeduser")
 
     with subtest("R1/R2 a declaration from another account counts for nothing: the session pages"):
         # Let the 1-minute diag declaration expire first.
