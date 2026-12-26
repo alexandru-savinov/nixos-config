@@ -18,6 +18,7 @@ import importlib.util
 import json
 import os
 import shutil
+import sys
 import tempfile
 import unittest
 import unittest.mock
@@ -230,7 +231,12 @@ class KnownCase(unittest.TestCase):
     def test_known_account_node_and_identity_is_quiet_but_reported(self):
         r = scan_known(session(100, user="sancta", uid="993"))
         self.assertEqual(r["hits"], [])
-        self.assertEqual([d["reason"] for d in r["declared"]], ["known"])
+        self.assertEqual([(d["reason"], d["known"]) for d in r["declared"]], [("known", True)])
+
+    def test_a_declaration_named_known_is_marked_declared_not_known(self):
+        r = scan_known(expect(50, 30, "known"), session(100))
+        self.assertEqual(r["hits"], [])
+        self.assertEqual([(d["reason"], d["known"], d["user"]) for d in r["declared"]], [("known", False, "root")])
 
     def test_known_account_from_another_node_is_a_hit(self):
         lines = session(100, user="sancta", uid="993")
@@ -248,6 +254,16 @@ def journal_lines(*groups):
     return "".join(json.dumps(e) + "\n" for e in out)
 
 
+FAKE_FILTER = (
+    "import json,sys\n"
+    "since=[int(a.split(\"@\")[1]) for a in sys.argv[2:] if a.startswith(\"--since=@\")]\n"
+    "for line in open(sys.argv[1]):\n"
+    "    try: t=int(json.loads(line)[\"__REALTIME_TIMESTAMP\"])\n"
+    "    except Exception: t=None\n"
+    "    if t is None or not since or t>=since[0]*1000000: sys.stdout.write(line)\n"
+)
+
+
 class Runner(unittest.TestCase):
     """cmd_sessions end to end with a fake journalctl (a script that prints a fixture)."""
 
@@ -258,9 +274,12 @@ class Runner(unittest.TestCase):
         self.fixture = os.path.join(self.d, "journal.json")
         self.fake = os.path.join(self.d, "journalctl")
         self.args_log = os.path.join(self.d, "args")
+        # Like journalctl, the fake honours --since=@<epoch>: entries older
+        # than the read window are not returned.
         with open(self.fake, "w") as f:
             f.write(f"#!/bin/sh\nprintf '%s\\n' \"$@\" > {self.args_log}\n"
-                    f"[ -e {self.d}/fail ] && {{ echo boom >&2; exit 1; }}\ncat {self.fixture}\n")
+                    f"[ -e {self.d}/fail ] && {{ echo boom >&2; exit 1; }}\n"
+                    f"exec {sys.executable} -c '{FAKE_FILTER}' {self.fixture} \"$@\"\n")
         os.chmod(self.fake, 0o755)
         self.write()
 
@@ -402,6 +421,122 @@ class Runner(unittest.TestCase):
         alarms = [c.args[0] for c in log.call_args_list if c.args[0].startswith("ALARM session ")]
         self.assertEqual(len(alarms), 2)
 
+    def stamp_at(self, now):
+        with unittest.mock.patch.dict(os.environ, {"EXIT_CODE": "exited", "EXIT_STATUS": "0"}):
+            sva.main(["sessions-stamp", "--state-dir", self.state, "--hold", "900", "--now", str(T0 + now)])
+        return os.stat(os.path.join(self.state, "sessions-declared-clean")).st_mtime == 1
+
+    def daily(self):
+        path = os.path.join(self.state, "sessions-known-daily.jsonl")
+        return [json.loads(x) for x in open(path)] if os.path.exists(path) else []
+
+    def test_known_logins_are_counted_once_per_day_after_midnight(self):
+        midnight = 16 * 3600  # T0 is 08:00Z
+        phone = "sancta:phone.example-tailnet.ts.net.:owner@example"
+        known = ["--known", KNOWN[0], "--known", phone]
+        self.run_at(200, *known)
+        lines = [session(1000, user="sancta", uid="993"), session(5000, user="sancta", uid="993")]
+        p = session(9000, user="sancta", uid="993")
+        p[2] = ts(9000, p[2]["MESSAGE"].replace(NODE, "phone.example-tailnet.ts.net."))
+        self.write(*lines, p)
+        self.run_at(10000, *known)
+        self.assertEqual(self.daily(), [])  # not before the day is over
+        self.run_at(midnight + 300, *known)
+        self.run_at(midnight + 600, *known)
+        self.assertEqual(self.daily(), [{"day": "2026-12-25", "counts": {KNOWN[0]: 2, phone: 1},
+                                          "first": {KNOWN[0]: T0 + 1000, phone: T0 + 9000},
+                                          "last": {KNOWN[0]: T0 + 5000, phone: T0 + 9000}}])
+
+    def test_a_day_without_known_logins_writes_a_line_with_zeros(self):
+        # Mythos r1 on #792: no line must never mean zero logins, so a dead
+        # count or a failed read is told apart from a quiet day.
+        phone = "sancta:phone.example-tailnet.ts.net.:owner@example"
+        self.run_at(200, "--known", KNOWN[0], "--known", phone)
+        self.run_at(16 * 3600 + 300, "--known", KNOWN[0], "--known", phone)
+        self.assertEqual(self.daily(), [{"day": "2026-12-25", "counts": {KNOWN[0]: 0, phone: 0},
+                                          "first": {KNOWN[0]: None, phone: None},
+                                          "last": {KNOWN[0]: None, phone: None}}])
+
+    def test_each_day_gets_exactly_one_line(self):
+        day = 86400
+        self.run_at(200, "--known", KNOWN[0])
+        for now in (16 * 3600 + 300, 16 * 3600 + 600, 16 * 3600 + day + 300, 16 * 3600 + day + 600):
+            self.run_at(now, "--known", KNOWN[0])
+        self.assertEqual([x["day"] for x in self.daily()], ["2026-12-25", "2026-12-26"])
+
+    def test_a_missing_day_marker_with_a_checkpoint_restarts_the_count(self):
+        # Mythos r1 B2: with a checkpoint present (a deploy over #790) and no
+        # sessions.known-day, the next day's first run writes the count.
+        midnight = 16 * 3600
+        self.run_at(200, "--known", KNOWN[0])
+        os.remove(os.path.join(self.state, "sessions.known-day"))
+        self.write(session(1000, user="sancta", uid="993"))
+        self.run_at(1300, "--known", KNOWN[0])
+        self.assertTrue(os.path.exists(os.path.join(self.state, "sessions.known-day")))
+        self.run_at(midnight + 300, "--known", KNOWN[0])
+        self.assertEqual([(x["day"], x["counts"]) for x in self.daily()], [("2026-12-25", {KNOWN[0]: 1})])
+
+    def test_the_day_is_summarised_only_after_the_settle_time(self):
+        midnight = 16 * 3600
+        self.run_at(200, "--known", KNOWN[0])
+        self.write(session(midnight - 30, user="sancta", uid="993"))
+        self.run_at(midnight + 60, "--known", KNOWN[0])  # settle is 120 s
+        self.assertEqual(self.daily(), [])
+        self.run_at(midnight + 300, "--known", KNOWN[0])
+        self.assertEqual([(x["day"], x["counts"]) for x in self.daily()], [("2026-12-25", {KNOWN[0]: 1})])
+
+    def test_a_failing_summary_does_not_delay_the_hit_or_the_checkpoint(self):
+        # Mythos r1 follow-up: the summary runs after the checkpoint write, so
+        # a failure there cannot hold back a hit found in the same run.
+        midnight = 16 * 3600
+        self.run_at(200, "--known", KNOWN[0])
+        os.mkdir(os.path.join(self.state, "sessions-known-daily.jsonl"))  # appending to it fails
+        self.write(session(midnight + 100))
+        with unittest.mock.patch.object(sva, "_log") as log:
+            self.assertEqual(self.run_at(midnight + 300, "--known", KNOWN[0]), 7)
+        self.assertTrue(os.path.exists(os.path.join(self.state, "sessions.last-hit")))
+        self.assertEqual(open(os.path.join(self.state, "sessions.checkpoint")).read().strip(),
+                         str(T0 + midnight + 300 - 120))
+        alarms = [c.args[0] for c in log.call_args_list if c.args[0].startswith("ALARM session ")]
+        self.assertEqual(len(alarms), 1)
+
+    def test_a_late_first_run_after_midnight_still_counts_the_whole_day(self):
+        midnight = 16 * 3600
+        self.run_at(200, "--known", KNOWN[0])
+        self.write(session(1000, user="sancta", uid="993"))
+        self.run_at(1300, "--known", KNOWN[0])
+        self.run_at(midnight + 5400, "--known", KNOWN[0])  # 01:30, after an outage
+        self.assertEqual([(x["day"], x["counts"]) for x in self.daily()], [("2026-12-25", {KNOWN[0]: 1})])
+
+    def test_known_session_does_not_red_the_note_stamp(self):
+        self.run_at(200)
+        self.write(session(250, user="sancta", uid="993"))
+        self.assertEqual(self.run_at(500, "--known", KNOWN[0]), 0)
+        self.assertEqual([x["reason"] for x in self.declared_lines()], ["known"])
+        self.assertFalse(self.stamp_at(500))
+
+    def test_declared_root_session_after_a_known_one_reds_the_note_on_its_own(self):
+        self.run_at(200)
+        self.write(session(250, user="sancta", uid="993"))
+        self.run_at(500, "--known", KNOWN[0], "--declarer", DECLARER)
+        self.assertFalse(self.stamp_at(500))
+        self.write(session(250, user="sancta", uid="993"), expect(800, 30, "deploy"), session(850))
+        self.run_at(1100, "--known", KNOWN[0], "--declarer", DECLARER)
+        self.assertTrue(self.stamp_at(1100))
+
+    def test_declaration_reason_known_does_not_quiet_a_declared_root_session(self):
+        # Mythos r1 B1: `expect 30 known` is a legal declaration. A root
+        # session it covers is declared, not known: it reds the note stamp
+        # and is not counted as a known login.
+        self.run_at(200, "--known", KNOWN[0], "--declarer", DECLARER)
+        self.write(expect(240, 30, "known"), session(250))
+        self.assertEqual(self.run_at(500, "--known", KNOWN[0], "--declarer", DECLARER), 0)
+        self.assertEqual([(x["reason"], x["known"], x["user"]) for x in self.declared_lines()],
+                         [("known", False, "root")])
+        self.assertTrue(self.stamp_at(500))
+        self.run_at(16 * 3600 + 300, "--known", KNOWN[0], "--declarer", DECLARER)
+        self.assertEqual([x["counts"] for x in self.daily()], [{KNOWN[0]: 0}])
+
     def test_declared_session_reds_the_note_stamp_for_the_hold(self):
         self.run_at(200)
         self.write(expect(240, 30, "deploy"), session(250))
@@ -411,6 +546,22 @@ class Runner(unittest.TestCase):
             with unittest.mock.patch.dict(os.environ, {"EXIT_CODE": "exited", "EXIT_STATUS": "0"}):
                 sva.main(["sessions-stamp", "--state-dir", self.state, "--hold", "900", "--now", str(T0 + now)])
             self.assertEqual(os.stat(note).st_mtime == 1, red, now)
+
+    def test_fourth_declaration_before_midnight_covers_nothing_after_midnight(self):
+        # Three accepted declarations on day D, a fourth (refused, it pages) at
+        # 23:59 for 60 minutes. After midnight it must still count as the
+        # fourth of day D, so an undeclared session at 00:40 pages.
+        midnight = 16 * 3600  # T0 is 08:00Z
+        self.run_at(200)
+        decls = [expect(300, 1), expect(3600, 1), expect(7200, 1), expect(midnight - 60, 60)]
+        self.write(*decls)
+        self.assertEqual(self.run_at(midnight - 60 + 300, "--declarer", DECLARER), 1)
+        self.write(*decls, session(midnight + 2400))
+        with unittest.mock.patch.object(sva, "_log") as log:
+            self.assertEqual(self.run_at(midnight + 2400 + 300, "--declarer", DECLARER), 1)
+        alarms = [c.args[0] for c in log.call_args_list if c.args[0].startswith("ALARM session ")]
+        self.assertEqual(len(alarms), 1)
+        self.assertIn("undeclared-session", alarms[0])
 
     def test_over_limit_declaration_pages_through_the_runner(self):
         self.run_at(200)
@@ -444,6 +595,7 @@ class PagingTiming(Runner):
         clock = {"now": 0.0}
 
         def fake_signal(path, healthy):
+            open(path, "a").close()  # the stamp exists, as after a real write
             stamps[os.path.basename(path)] = (healthy, clock["now"])
 
         runs = [T0 + 200 + k * run_period for k in range(40)]
@@ -492,10 +644,22 @@ class PagingTiming(Runner):
             self.write(session(r - T0 - 150))
         self.assert_two_red_samples("sessions-hits-clean", event)
 
+    def test_hit_stamp_never_goes_stale_during_an_error_hold(self):
+        # An error alone must not also look like an undeclared session.
+        def event(r):
+            self.write(ts(r - T0 - 150, None))
+        for run_period in (300, 330):
+            for phase in range(0, 330, 30):
+                with self.subTest(run=run_period, phase=phase):
+                    self.tearDown()
+                    self.setUp()
+                    samples, red = self.simulate(event, run_period, 300, phase)
+                    self.assertEqual([s for s in samples if red("sessions-hits-clean", s)], [])
+
     def test_an_evaluator_crash_is_held_like_an_error(self):
         self.run_at(200)
         with unittest.mock.patch.object(sva, "resolve_diag_uid", side_effect=RuntimeError("no diag")):
-            self.assertEqual(self.run_at(500), 2)
+            self.assertEqual(self.run_at(500), 6)  # bit 4: the run did not complete
         self.assertEqual(self.run_at(800), 2)
         self.assertEqual(self.run_at(500 + 901), 0)
 
@@ -532,6 +696,17 @@ class StampAndUser(unittest.TestCase):
         self.stamp("exited", "1")
         self.assertEqual(self.mtime("sessions-hits-clean"), 1)
         self.assertGreater(self.mtime("sessions-clean"), 1)
+
+    def test_error_alone_greens_the_hit_stamp(self):
+        self.stamp("exited", "1")
+        self.stamp("exited", "2")
+        self.assertGreater(self.mtime("sessions-hits-clean"), 1)
+
+    def test_a_crash_leaves_the_hit_stamp_unchanged(self):
+        self.stamp("exited", "1")
+        self.stamp("exited", "6")
+        self.assertEqual(self.mtime("sessions-hits-clean"), 1)
+        self.assertEqual(self.mtime("sessions-clean"), 1)
 
     def test_evaluator_error_reds_health_at_once(self):
         self.stamp("exited", "0")

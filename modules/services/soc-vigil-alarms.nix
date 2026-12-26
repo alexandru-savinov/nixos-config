@@ -166,8 +166,10 @@ in
         default = [ ];
         description = ''
           Known cases as user:node:ts_user. Never root (the evaluator refuses
-          it). A matching session is reported like a declared one (journal,
-          sessions-declared.jsonl and the note stamp) and pages nobody.
+          it). A match proves the device and its Tailscale identity, not the
+          person. A matching session is recorded in the journal and
+          sessions-declared.jsonl; it pages nobody and does not red the note
+          stamp.
         '';
       };
       declarer = mkOption {

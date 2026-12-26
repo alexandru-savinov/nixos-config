@@ -1267,9 +1267,12 @@ def _engine(cmd: list[str], name: str) -> tuple[str | None, str | None]:
 # open declaration at a time (a second is refused), three accepted per UTC day;
 # the fourth is itself a hit and covers nothing. A declaration covers only
 # sessions from the declaring node and Tailscale identity (--declarer). A
-# declared or known session is not a hit: it is logged, written to
-# sessions-declared.jsonl and reds the note stamp, which vigil sends as a
-# quiet Telegram line.
+# declared or known session is not a hit: it is logged and written to
+# sessions-declared.jsonl with `known` true or false. A declared one also
+# reds the note stamp, which vigil sends as a quiet Telegram line. A known
+# case matches the device and its Tailscale identity, not the person at it.
+# Known and declared are told apart only by the `known` field, never by the
+# reason text: a declaration may name any reason, "known" included.
 # A line counts as tailscaled's only when journald stamps it with tailscaled's
 # unit, sender uid 0 and the stdout transport, i.e. tailscaled's own output
 # stream: processes of a Tailscale-SSH session share tailscaled's cgroup, so
@@ -1398,7 +1401,7 @@ def sessions_scan(entries: list[dict], *, diag_uid: str, now: float, known=(), d
         end = done.get(s["sid"])
         end = end // 1_000_000 if end is not None else None
         if (s["user"], s["node"], s["ts_user"]) in known_set:
-            declared.append({**base, "reason": "known", "end": end})
+            declared.append({**base, "reason": "known", "known": True, "end": end})
             continue
         cover = None
         if (s["node"], s["ts_user"]) in declarers:
@@ -1406,7 +1409,7 @@ def sessions_scan(entries: list[dict], *, diag_uid: str, now: float, known=(), d
         if cover is None:
             hits.append({"kind": "undeclared-session", **base})
         else:
-            declared.append({**base, "reason": cover["reason"], "end": end})
+            declared.append({**base, "reason": cover["reason"], "known": False, "end": end})
     return {"hits": hits, "declared": declared, "refused": refused, "errors": errors}
 
 
@@ -1424,11 +1427,14 @@ def cmd_sessions(a) -> int:
     one-off crash stays red for the hold and is sampled."""
     try:
         return _cmd_sessions(a)
-    except Exception:
-        if a.state_dir and os.path.isdir(a.state_dir):
-            now = a.now if a.now is not None else time.time()
-            _write_durably(os.path.join(a.state_dir, "sessions.last-error"), f"{now:.0f}\n")
-        raise
+    except Exception as e:  # noqa: BLE001 — any failure to evaluate is reported, never trusted
+        _log(f"EVALUATOR ERROR (sessions): {type(e).__name__}: {e}")
+        if not (a.state_dir and os.path.isdir(a.state_dir)):
+            return 2 | 4
+        now = a.now if a.now is not None else time.time()
+        _write_durably(os.path.join(a.state_dir, "sessions.last-error"), f"{now:.0f}\n")
+        # Bit 4: the run did not complete, so the hit verdict is unknown.
+        return 2 | 4 | (1 if _held(os.path.join(a.state_dir, "sessions.last-hit"), now, a.hold) else 0)
 
 
 def _cmd_sessions(a) -> int:
@@ -1458,7 +1464,27 @@ def _cmd_sessions(a) -> int:
     errors = []
     if lo > ckpt:
         errors.append(f"checkpoint is {int(now) - ckpt}s old: sessions before @{lo} were not judged")
-    since = lo - (lo % 86400) - SESSIONS_LOOKBACK
+    # Read whole the UTC day of any declaration that can still be open at lo
+    # (plus the hour before it, for the one-open rule), so a day's count is
+    # never rebuilt from a partial day.
+    first = lo - SESSIONS_LOOKBACK
+    since = first - (first % 86400) - SESSIONS_LOOKBACK
+    # Once per UTC day the previous day's known logins are counted, so the
+    # read also covers that whole day until it has been summarised.
+    known_day_path = os.path.join(a.state_dir, "sessions.known-day")
+    today = int(now) - int(now) % 86400
+    prev = today - 86400
+    done_day = _read_text(known_day_path)
+    if done_day is None:
+        # First run, or the marker was lost: the day before cannot be shown
+        # complete, so counting starts with today.
+        _write_durably(known_day_path, f"{prev}\n")
+        done_day = str(prev)
+    # Only once the settle time after midnight has passed, so every session
+    # of the previous day has been read whole.
+    summarise = bool(a.known) and int(done_day) < prev and int(now) - today >= a.settle
+    if summarise:
+        since = min(since, prev)
     out, err = _engine([a.journalctl, "-o", "json", "--no-pager", "-q", f"--since=@{since}",
                         "_SYSTEMD_UNIT=tailscaled.service", "+", "SYSLOG_IDENTIFIER=choir-diag"],
                        "journalctl")
@@ -1501,9 +1527,34 @@ def _cmd_sessions(a) -> int:
         _write_durably(hit_path, f"{now:.0f}\n")
     if errors:
         _write_durably(err_path, f"{now:.0f}\n")
-    if new_declared:
+    # Only declared sessions red the note stamp; known ones are recorded in
+    # the journal and sessions-declared.jsonl, so they never mask a
+    # declared session's own note.
+    if any(not d["known"] for d in new_declared):
         _write_durably(decl_path, f"{now:.0f}\n")
     _write_durably(ckpt_path, f"{cut}\n")
+    if summarise and not err:
+        # After the checkpoint and the stamps, so a failure here cannot hold
+        # back a hit. One line per day, every configured triple present (zero
+        # included), so a missing line is never read as zero logins. Keys
+        # come from the configuration and values are numbers: no text read
+        # from the journal reaches this line. Readers take one line per day
+        # and never sum: a crash after the write repeats the same line.
+        counts = {k: 0 for k in a.known}
+        first = {k: None for k in a.known}
+        last = {k: None for k in a.known}
+        for d in r["declared"]:
+            key = f"{d['user']}:{d['node']}:{d['ts_user']}"
+            if d["known"] and key in counts and prev <= d["at"] < today:
+                counts[key] += 1
+                first[key] = d["at"] if first[key] is None else min(first[key], d["at"])
+                last[key] = d["at"] if last[key] is None else max(last[key], d["at"])
+        line = json.dumps({"day": time.strftime("%Y-%m-%d", time.gmtime(prev)), "counts": counts,
+                           "first": first, "last": last}, sort_keys=True)
+        with open(os.path.join(a.state_dir, "sessions-known-daily.jsonl"), "a") as f:
+            f.write(line + "\n")
+        _log("sessions: known daily " + line)
+        _write_durably(known_day_path, f"{prev}\n")
     code = 0
     if _held(hit_path, now, a.hold):
         _log(f"sessions: red, last hit {now - float(_read_text(hit_path)):.0f}s ago (hold {a.hold}s)")
@@ -1531,17 +1582,17 @@ def cmd_sessions_stamp(a):
     (sessions-hits-clean, red on bit 1) and the health stamp (sessions-clean,
     red on bit 2), so each stays red for the whole hold; a kill or a stopped
     timer leaves the health stamp to go stale, which pages too. The note
-    stamp (sessions-declared-clean) is red while a declared or known session
+    stamp (sessions-declared-clean) is red while a declared session
     was first seen within the hold."""
     code = os.environ.get("EXIT_CODE")
     status = os.environ.get("EXIT_STATUS")
     now = a.now if a.now is not None else time.time()
     hits = os.path.join(a.state_dir, "sessions-hits-clean")
-    if code == "exited" and status in ("0", "1", "2", "3"):
+    if code == "exited" and status in ("0", "1", "2", "3", "6", "7"):
         bits = int(status)
         if bits & 1:
             write_signal(hits, False)
-        elif not bits & 2:  # after an error alone the hit verdict is unknown: unchanged
+        elif not bits & 4:  # a completed run with no held hit; a crash leaves it unchanged
             write_signal(hits, True)
         # An error held by the evaluator reds health at once, like a hit; a
         # dead timer or a kill still pages through the stamp's age.

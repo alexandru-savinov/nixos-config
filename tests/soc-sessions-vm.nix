@@ -102,14 +102,17 @@ pkgs.testers.runNixOSTest {
         session("sancta", 993)
         machine.succeed("systemctl start soc-alarm-sessions.service")
         assert mtime("sessions-hits-clean") > 1
-        machine.succeed(f"grep -c '\"reason\": \"known\"' {state}/sessions-declared.jsonl | grep -qx 1")
+        machine.succeed(f"grep -c '\"known\": true' {state}/sessions-declared.jsonl | grep -qx 1")
+        assert mtime("sessions-declared-clean") > 1  # known: recorded, no note
 
     with subtest("G1 declared by diag: a root session is quiet and noted with its reason"):
-        declare(1, "deploy")
+        # The reason "known" on purpose (Mythos r1 B1 on #792): a declaration
+        # with that reason is still a declaration and must send the note.
+        declare(1, "known")
         session("root", 0)
         machine.succeed("systemctl start soc-alarm-sessions.service")
         assert mtime("sessions-hits-clean") > 1
-        machine.succeed(f"grep -c '\"reason\": \"deploy\"' {state}/sessions-declared.jsonl | grep -qx 1")
+        machine.succeed(f"grep '\"reason\": \"known\"' {state}/sessions-declared.jsonl | grep '\"user\": \"root\"' | grep -c '\"known\": false' | grep -qx 1")
         machine.succeed("journalctl -u soc-alarm-sessions.service -o cat | grep -q '^sessions: declared '")
         assert mtime("sessions-declared-clean") == 1
 
