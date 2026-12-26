@@ -1,0 +1,12 @@
+[contract]
+nume = "soc-sessions-health"
+ce = "Security: the sessions rule could not read or parse the journal (or its timer stopped)"
+driver = "operational"
+verifica = "age"
+tinta = "/var/lib/soc-vigil-alarms/sessions-clean"
+picat_dupa = 1
+prag = "15m"
+page = true
+
+[spune]
+nivel = "incident"

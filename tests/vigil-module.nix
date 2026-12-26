@@ -72,7 +72,7 @@ let
     state-parent = builtins.elem "d /var/lib/vigil 0755 vigil vigil -" config.systemd.tmpfiles.rules;
     ack-permissions = builtins.elem "d /var/lib/vigil/ack 0775 vigil users -" config.systemd.tmpfiles.rules;
     public-dashboard-allowlist = builtins.fromJSON service.environment.VIGIL_PUBLIC_NAMES ==
-      [ "aspirator-robot" "aspirator-scripts" "channel" "choir-host" "choir-tick" "disk-root" "ha-alive" "ha-served" "soul-mirror-pull" "soul-mirror-staleness" "tailscaled" "units-failed" ]
+      [ "aspirator-robot" "aspirator-scripts" "channel" "choir-host" "choir-sessions-health" "choir-sessions-row" "choir-tick" "disk-root" "ha-alive" "ha-served" "soul-mirror-pull" "soul-mirror-staleness" "tailscaled" "units-failed" ]
       && tick.environment.VIGIL_PUBLIC_NAMES == service.environment.VIGIL_PUBLIC_NAMES;
     rpi5-soul-mirror-staleness =
       let
@@ -125,7 +125,7 @@ let
           directory = ../hosts/sancta-choir/vigil-contracts;
         };
       in
-      builtins.length (builtins.attrNames endpoints) == 18
+      builtins.length (builtins.attrNames endpoints) == 22
       && endpoints ? choir-vigil-doctrine-guard
       && endpoints ? choir-vigil-soc-page
       # The SOC alarms reach the rpi5 dashboard as rows only (no `alerts`,
@@ -133,6 +133,10 @@ let
       && endpoints ? choir-vigil-soc-audit
       && endpoints ? choir-vigil-soc-audit-deadman
       && endpoints ? choir-vigil-soc-audit-coverage-gap
+      && endpoints ? choir-vigil-soc-audit-new-gap
+      && endpoints ? choir-vigil-soc-sessions
+      && endpoints ? choir-vigil-soc-sessions-health
+      && endpoints ? choir-vigil-soc-sessions-note
       && endpoints ? choir-vigil-soc-audit-retention
       && endpoints ? choir-vigil-soc-bans
       && endpoints ? choir-vigil-soc-bans-health
@@ -180,7 +184,7 @@ let
       # gate off: the deployed map is unchanged
       && !choirBase.config.sancta.studio.n8n.enable
       && !(off ? choir-vigil-n8n)
-      && builtins.length (choirNames off) == 18
+      && builtins.length (choirNames off) == 22
       # gate on: the real map gains exactly the n8n endpoint and nothing else
       && choirOn.config.sancta.studio.n8n.enable
       && added == [ "choir-vigil-n8n" ]

@@ -277,7 +277,7 @@ in
     enable = true;
     contractsDirs = [ ./vigil-contracts "/run/vigil-contracts" ];
     # disk-root.toml and units-failed.toml (stamp from vigil-units-stamp.nix).
-    expectedContracts = 12;
+    expectedContracts = 14;
     expectedRuntimeContracts = 2;
     telegramEnvFile = secret "backup-telegram-env";
     hassTokenFile = secret "ha-vigil-token";

@@ -482,6 +482,22 @@
   # `diag` is deliberately not listed: its sessions are frequent and read-only,
   # and the root-exec rule already covers anything that runs as root.
   services.soc-vigil-alarms.namedAccounts = [ "alexandru" "agent" ];
+  # Every Tailscale-SSH session pages unless declared first (`diag expect`).
+  # Known cases: the owner's usual sancta login, from the Mac and from the
+  # phone, matched exactly by account, node and Tailscale identity. A match
+  # proves the device and the identity it is logged in as, not the person at
+  # it: any program on that device can open such a session. Known sessions
+  # are recorded in the journal and sessions-declared.jsonl, never paged;
+  # anything outside these exact triples pages.
+  services.soc-vigil-alarms.sessions = {
+    enable = true;
+    known = [
+      "sancta:alexandrus-macbook-air.tail4249a9.ts.net.:alexandru-savinov@github"
+      "sancta:iphone-15-pro-max.tail4249a9.ts.net.:alexandru-savinov@github"
+    ];
+    # Declarations come from this Mac through diag; they cover only its sessions.
+    declarer = [ "alexandrus-macbook-air.tail4249a9.ts.net.:alexandru-savinov@github" ];
+  };
 
   # Named owner account for OpenSSH on the tailnet (hosts/sancta-choir/ssh-admin.nix).
   # A hardware-backed key (Secure Enclave, touch required by default):
@@ -579,7 +595,7 @@
     # +1 for vigil-contracts-n8n/n8n.toml, which ./n8n.nix adds to
     # contractsDirs only while the studio n8n exists.
     # +1 units-failed.toml: the stamp from ../../modules/services/vigil-units-stamp.nix.
-    expectedContracts = 18 + (if config.sancta.studio.n8n.enable then 1 else 0);
+    expectedContracts = 22 + (if config.sancta.studio.n8n.enable then 1 else 0);
     telegramEnvFile = config.age.secrets.backup-telegram-env.path;
     listenAddress = "100.94.191.54";
   };

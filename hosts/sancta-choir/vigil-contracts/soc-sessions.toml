@@ -1,0 +1,12 @@
+[contract]
+nume = "soc-sessions"
+ce = "Security: a Tailscale-SSH session on choir that nobody declared beforehand"
+driver = "operational"
+verifica = "age"
+tinta = "/var/lib/soc-vigil-alarms/sessions-hits-clean"
+picat_dupa = 1
+prag = "15m"
+page = true
+
+[spune]
+nivel = "incident"

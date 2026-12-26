@@ -494,6 +494,7 @@
           # vigil's units-failed contract: the stamp it reads, both ways (fresh with no
           # failed unit, epoch + 1 s with one), against the real unit.
           vigil-units-stamp-vm = import ./tests/vigil-units-stamp-vm.nix { inherit pkgs; };
+          soc-sessions-vm = import ./tests/soc-sessions-vm.nix { inherit pkgs; };
 
           # The absence guard's clock, driven in BOTH directions against the
           # unit's REAL ExecStart: a quiet producer must turn the unit red, and
