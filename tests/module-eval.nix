@@ -529,6 +529,17 @@ let
           services.advisory-check.feedUrl = "https://alerts.home-assistant.io/a%20b$c";
           services.home-assistant = { enable = true; config = { }; };
         };
+        # The ack file: off by default; when set, a runtime path (never the store)
+        # with its sha256.
+        ackHash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        withAckFile = opts: mk {
+          services.advisory-check = opts;
+          services.home-assistant = { enable = true; config = { }; };
+        };
+        withAck = withAckFile { ackFile = "/run/agenix/test-acks"; ackSha256 = ackHash; };
+        # The option is rejected by its type (a throw when the value is read).
+        ackTypeRejects = opts: !(builtins.tryEval (builtins.deepSeq (withAckFile opts).services.advisory-check true)).success;
+        ackAssertFails = want: opts: builtins.any (a: lib.hasInfix want a.message) (advisoryAssertFails (withAckFile opts));
         svc = withHa.systemd.services.advisory-check;
         sc = svc.serviceConfig;
         tc = withHa.systemd.timers.advisory-check.timerConfig;
@@ -600,6 +611,25 @@ let
             && (sc.MemoryDenyWriteExecute or null) == true && (sc.ProtectKernelLogs or null) == true
             && (sc.ProtectClock or null) == true && (sc.ProtectHostname or null) == true
             && (sc.ProtectProc or null) == "invisible";
+          # No ack file by default: ExecStart carries no ack arguments, as before.
+          ackOffByDefault = withHa.services.advisory-check.ackFile == null
+            && withHa.services.advisory-check.ackSha256 == null
+            && argAfter "--ack-file" withHa == null && argAfter "--ack-sha256" withHa == null
+            && argAfter "--ack-file" noHa == null;
+          # rpi5-full ships without an ack file.
+          ackOffOnRpi5 = self.nixosConfigurations.rpi5-full.config.services.advisory-check.ackFile == null;
+          # Set, the runtime path and its digest reach the script verbatim.
+          ackWired = argAfter "--ack-file" withAck == "/run/agenix/test-acks"
+            && argAfter "--ack-sha256" withAck == ackHash && advisoryAssertFails withAck == [ ];
+          # An ack file needs its digest, and a digest needs a file.
+          ackNeedsSha256 = ackAssertFails "ackFile needs ackSha256" { ackFile = "/run/agenix/test-acks"; };
+          ackSha256NeedsFile = ackAssertFails "ackSha256 needs ackFile" { ackSha256 = ackHash; };
+          # A runtime absolute path, never a store path or a relative one; the digest is
+          # 64 lowercase hex characters.
+          ackFileNotInStore = ackAssertFails "ackFile must not be in /nix/store" { ackFile = "/nix/store/x-acks"; ackSha256 = ackHash; };
+          ackFileAbsolute = ackTypeRejects { ackFile = "run/agenix/test-acks"; ackSha256 = ackHash; };
+          ackSha256Shape = ackTypeRejects { ackFile = "/run/agenix/test-acks"; ackSha256 = "abc"; }
+            && ackTypeRejects { ackFile = "/run/agenix/test-acks"; ackSha256 = lib.toUpper ackHash; };
         };
         failed = builtins.attrNames (lib.filterAttrs (_: v: !v) checks);
       in

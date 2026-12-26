@@ -383,4 +383,228 @@ assert_eq "true" "$(jq -r '.fetch_ok' "${d21}/status.json")" "stamp failure keep
 assert_eq "1" "$(jq '.findings | length' "${d21}/status.json")" "stamp failure keeps findings"
 [[ ! -e "${d21}/advisory-clean" ]] || fail "stamp failure must not create advisory-clean"
 
+# 22. Acknowledged findings: --ack-file FILE --ack-sha256 HEX. The file is
+#     {"nonce": "<hex>", "acks": [{id, package, reason, tracking_pr, created,
+#     expires}, ...]}. advisory-clean is touched iff there are no findings or
+#     every finding is covered by an unexpired ack; acks change neither
+#     advisory-ok nor the exit code (findings still exit 10), and status.json
+#     keeps every finding. All ids, packages and nonces here are made up.
+# Dates are relative to today (UTC), so no clock override is needed.
+day() { jq -nr --argjson n "$1" '(now + $n * 86400) | strftime("%Y-%m-%d")'; }
+sha256_of() { local h; h="$(sha256sum < "$1")"; printf '%s' "${h%% *}"; }
+nonce="0123456789abcdef0123456789abcdef"
+# ack ID PACKAGE CREATED_OFFSET EXPIRES_OFFSET (offsets in days from today)
+ack() {
+  jq -nc --arg id "$1" --arg p "$2" --arg c "$(day "$3")" --arg e "$(day "$4")" \
+    '{id: $id, package: $p, reason: "made-up reason", tracking_pr: "https://github.com/example/example/pull/1", created: $c, expires: $e}'
+}
+# alert ID INTEGRATIONS_JSON: an alert affecting 2025.10.0.
+alert() {
+  jq -nc --arg id "$1" --argjson integ "$2" \
+    '{id: $id, title: "t", alert_url: "https://alerts.home-assistant.io/alerts/\($id)/", integrations: $integ,
+      homeassistant: {package: "homeassistant", min: "2024.1.0", resolved_in_version: "2099.1.0"}}'
+}
+core_a="$(alert test-advisory-a '[{"package":"homeassistant"}]')"
+pkg_b="$(alert test-advisory-b '[{"package":"example-pkg"}]')"
+bare_c="$(alert test-advisory-c '[]')"
+# ack_raw DIR FEED_JSON FILE_CONTENT [ARGS...]: the ack file is written verbatim and
+# its sha256 passed as --ack-sha256; prints the exit code, stderr to DIR/stderr.
+ack_raw() {
+  local d="$1" feed="$2" content="$3"
+  shift 3
+  printf '%s\n' "$feed" > "${d}/feed.json"
+  printf '%s\n' "$content" > "${d}/acks.json"
+  run_case "$d" --ha-version "2025.10.0" --input-file "${d}/feed.json" \
+    --ack-file "${d}/acks.json" --ack-sha256 "$(sha256_of "${d}/acks.json")" "$@" 2> "${d}/stderr"
+}
+# ack_case DIR FEED_JSON ACKS_JSON [ARGS...]: a well-formed file with the test nonce.
+ack_case() {
+  local d="$1" feed="$2" acks="$3"
+  shift 3
+  ack_raw "$d" "$feed" "$(jq -nc --arg n "$nonce" --argjson a "$acks" '{nonce: $n, acks: $a}')" "$@"
+}
+acked() { jq -c '[.findings[] | .acknowledged]' "$1/status.json"; }
+# The run logs the sha256 of the bytes it read, and no content of the file.
+logs_hash_only() {
+  local d="$1" label="$2"
+  grep -qxF "advisory-check: ack file sha256 $(sha256_of "${d}/acks.json")" "${d}/stderr" \
+    || fail "${label}: no sha256 log line: $(cat "${d}/stderr")"
+  if grep -qE "${nonce}|test-advisory|example-pkg|example-other|made-up reason" "${d}/stderr"; then
+    fail "${label}: ack file content in the log: $(cat "${d}/stderr")"
+  fi
+}
+
+# 22a. Every finding acked: exit 10 still, both stamps, every finding kept and
+#      marked acknowledged, with the packages it was matched on.
+d22a="$(mktemp -d)"
+rc="$(ack_case "$d22a" "[${core_a}]" "[$(ack test-advisory-a homeassistant -1 13)]")"
+assert_eq "10" "$rc" "all acked exit code"
+assert_eq "true" "$(jq -r '.fetch_ok' "${d22a}/status.json")" "all acked fetch_ok"
+assert_eq "[true]" "$(acked "$d22a")" "all acked acknowledged"
+assert_eq '["homeassistant"]' "$(jq -c '.findings[0].packages' "${d22a}/status.json")" "all acked packages"
+[[ -f "${d22a}/advisory-ok" ]] || fail "all acked should touch advisory-ok"
+[[ -f "${d22a}/advisory-clean" ]] || fail "all acked should touch advisory-clean"
+logs_hash_only "$d22a" "all acked"
+# An alert naming no integration is matched as "homeassistant" (core).
+d22a2="$(mktemp -d)"
+rc="$(ack_case "$d22a2" "[${bare_c}]" "[$(ack test-advisory-c homeassistant 0 14)]")"
+assert_eq "10" "$rc" "bare alert acked exit code"
+assert_eq "[true]" "$(acked "$d22a2")" "bare alert acknowledged"
+[[ -f "${d22a2}/advisory-clean" ]] || fail "bare alert acked should touch advisory-clean"
+
+# 22b. A new finding beside an acked one removes advisory-clean.
+d22b="$(mktemp -d)"
+touch "${d22b}/advisory-clean"
+rc="$(ack_case "$d22b" "[${core_a},${pkg_b}]" "[$(ack test-advisory-a homeassistant -1 13)]" --components "example-pkg")"
+assert_eq "10" "$rc" "new beside acked exit code"
+assert_eq "2" "$(jq '.findings | length' "${d22b}/status.json")" "new beside acked finding count"
+assert_eq "[true,false]" "$(acked "$d22b")" "new beside acked acknowledged"
+[[ -f "${d22b}/advisory-ok" ]] || fail "new beside acked should touch advisory-ok"
+[[ ! -e "${d22b}/advisory-clean" ]] || fail "new beside acked must remove advisory-clean"
+
+# 22c. An expired ack no longer covers its finding: clean is removed, the finding
+#      counts again. An ack covers through its expires day (UTC), not after it.
+d22c="$(mktemp -d)"
+touch "${d22c}/advisory-clean"
+rc="$(ack_case "$d22c" "[${core_a}]" "[$(ack test-advisory-a homeassistant -20 -6)]")"
+assert_eq "10" "$rc" "expired ack exit code"
+assert_eq "[false]" "$(acked "$d22c")" "expired ack acknowledged"
+[[ -f "${d22c}/advisory-ok" ]] || fail "expired ack should touch advisory-ok"
+[[ ! -e "${d22c}/advisory-clean" ]] || fail "expired ack must remove advisory-clean"
+d22c2="$(mktemp -d)"
+rc="$(ack_case "$d22c2" "[${core_a}]" "[$(ack test-advisory-a homeassistant -15 -1)]")"
+assert_eq "10" "$rc" "ack expired yesterday exit code"
+assert_eq "[false]" "$(acked "$d22c2")" "ack expired yesterday acknowledged"
+[[ ! -e "${d22c2}/advisory-clean" ]] || fail "ack expired yesterday must not touch advisory-clean"
+d22c3="$(mktemp -d)"
+rc="$(ack_case "$d22c3" "[${core_a}]" "[$(ack test-advisory-a homeassistant -14 0)]")"
+assert_eq "[true]" "$(acked "$d22c3")" "ack expiring today acknowledged"
+[[ -f "${d22c3}/advisory-clean" ]] || fail "ack expiring today should touch advisory-clean"
+
+# 22d. A finding with several packages on this host is covered only when each of
+#      them has an ack (exact id + package; one ack never covers another package).
+multi="$(alert test-advisory-m '[{"package":"example-pkg"},{"package":"example-other"}]')"
+d22d="$(mktemp -d)"
+rc="$(ack_case "$d22d" "[${multi}]" "[$(ack test-advisory-m example-pkg -1 13)]" --components "example-pkg,example-other")"
+assert_eq "10" "$rc" "multi-package partly acked exit code"
+assert_eq '["example-pkg","example-other"]' "$(jq -c '.findings[0].packages' "${d22d}/status.json")" "multi-package packages"
+assert_eq "[false]" "$(acked "$d22d")" "multi-package partly acked"
+[[ ! -e "${d22d}/advisory-clean" ]] || fail "multi-package partly acked must not touch advisory-clean"
+d22d2="$(mktemp -d)"
+rc="$(ack_case "$d22d2" "[${multi}]" "[$(ack test-advisory-m example-pkg -1 13),$(ack test-advisory-m example-other -1 13)]" --components "example-pkg,example-other")"
+assert_eq "[true]" "$(acked "$d22d2")" "multi-package fully acked"
+[[ -f "${d22d2}/advisory-clean" ]] || fail "multi-package fully acked should touch advisory-clean"
+
+# 22e. An ack file with no entries: exit 0 and both stamps with no findings; a
+#      finding is unacknowledged.
+d22e="$(mktemp -d)"
+rc="$(ack_case "$d22e" "[${core_a}]" "[]" --ha-version "2099.1.0")"
+assert_eq "0" "$rc" "empty ack file clean exit code"
+[[ -f "${d22e}/advisory-clean" ]] || fail "empty ack file clean should touch advisory-clean"
+d22e2="$(mktemp -d)"
+rc="$(ack_case "$d22e2" "[${core_a}]" "[]")"
+assert_eq "10" "$rc" "empty ack file finding exit code"
+assert_eq "[false]" "$(acked "$d22e2")" "empty ack file finding acknowledged"
+# Without --ack-file (the default) findings are unacknowledged, as before.
+d22e3="$(mktemp -d)"
+printf '[%s]\n' "$core_a" > "${d22e3}/feed.json"
+rc="$(run_case "$d22e3" --ha-version "2025.10.0" --input-file "${d22e3}/feed.json")"
+assert_eq "10" "$rc" "no ack file exit code"
+assert_eq "[false]" "$(acked "$d22e3")" "no ack file acknowledged"
+[[ ! -e "${d22e3}/advisory-clean" ]] || fail "no ack file must not touch advisory-clean"
+
+# 22f. The ack file fails the run closed (exit 2, fetch_ok=false, no fresh stamps)
+#      with its own message, and never logs its content.
+check_failed() {
+  local d="$1" label="$2" want="$3"
+  assert_eq "false" "$(jq -r '.fetch_ok' "${d}/status.json")" "${label} fetch_ok"
+  [[ ! -e "${d}/advisory-ok" ]] || fail "${label} must not touch advisory-ok"
+  [[ ! -e "${d}/advisory-clean" ]] || fail "${label} must not touch advisory-clean"
+  grep -qF -- "$want" "${d}/stderr" || fail "${label} message: want '${want}', got: $(cat "${d}/stderr")"
+  if grep -qE "${nonce}|test-advisory|example-pkg|example-other|made-up reason" "${d}/stderr"; then
+    fail "${label}: ack file content in the log: $(cat "${d}/stderr")"
+  fi
+}
+ack_fails() {
+  local label="$1" feed="$2" acks="$3" want="$4" d rc
+  shift 4
+  d="$(mktemp -d)"
+  rc="$(ack_case "$d" "$feed" "$acks" "$@")"
+  assert_eq "2" "$rc" "${label} exit code"
+  check_failed "$d" "$label" "$want"
+}
+raw_fails() {
+  local label="$1" content="$2" want="$3" d rc
+  d="$(mktemp -d)"
+  rc="$(ack_raw "$d" "[${core_a}]" "$content")"
+  assert_eq "2" "$rc" "${label} exit code"
+  check_failed "$d" "$label" "$want"
+}
+good="$(ack test-advisory-a homeassistant -1 13)"
+# An ack that matches no current finding (stale: the list must not rot), expired
+# or not, a right id with the wrong package, and an integration not on this host.
+ack_fails "unmatched ack" "[${core_a}]" "[${good},$(ack test-advisory-gone homeassistant -1 13)]" "ack file: entry 1 matches no current finding"
+ack_fails "unmatched expired ack" "[${core_a}]" "[${good},$(ack test-advisory-gone homeassistant -20 -6)]" "ack file: entry 1 matches no current finding"
+ack_fails "wrong package" "[${core_a}]" "[$(ack test-advisory-a example-pkg -1 13)]" "ack file: entry 0 matches no current finding"
+ack_fails "integration not on this host" "[${core_a},${pkg_b}]" "[${good},$(ack test-advisory-b example-pkg -1 13)]" "ack file: entry 1 matches no current finding"
+ack_fails "ack with no findings" "[${core_a}]" "[${good}]" "ack file: entry 0 matches no current finding" --ha-version "2099.1.0"
+# HA disabled on the host: no finding can exist, so any ack is unmatched.
+d22g="$(mktemp -d)"
+jq -nc --arg n "$nonce" --argjson a "[${good}]" '{nonce: $n, acks: $a}' > "${d22g}/acks.json"
+rc="$(run_case "$d22g" --ack-file "${d22g}/acks.json" --ack-sha256 "$(sha256_of "${d22g}/acks.json")" 2> "${d22g}/stderr")"
+assert_eq "2" "$rc" "ack with HA disabled exit code"
+check_failed "$d22g" "ack with HA disabled" "ack file: entry 0 matches no current finding"
+# The file itself: missing, a digest mismatch, half the options, bad JSON, bad shape.
+d22h="$(mktemp -d)"
+rc="$(run_case "$d22h" --ha-version "2025.10.0" --input-file "${FIXTURES}/alerts-valid.json" \
+  --ack-file "${d22h}/missing.json" --ack-sha256 "$(printf '0%.0s' $(seq 1 64))" 2> "${d22h}/stderr")"
+assert_eq "2" "$rc" "missing ack file exit code"
+check_failed "$d22h" "missing ack file" "ack file: cannot read"
+d22i="$(mktemp -d)"
+jq -nc --arg n "$nonce" --argjson a "[${good}]" '{nonce: $n, acks: $a}' > "${d22i}/acks.json"
+printf '[%s]\n' "$core_a" > "${d22i}/feed.json"
+rc="$(run_case "$d22i" --ha-version "2025.10.0" --input-file "${d22i}/feed.json" \
+  --ack-file "${d22i}/acks.json" --ack-sha256 "$(printf 'a%.0s' $(seq 1 64))" 2> "${d22i}/stderr")"
+assert_eq "2" "$rc" "sha256 mismatch exit code"
+check_failed "$d22i" "sha256 mismatch" "ack file: sha256 does not match"
+logs_hash_only "$d22i" "sha256 mismatch"
+d22j="$(mktemp -d)"
+rc="$(run_case "$d22j" --ha-version "2025.10.0" --input-file "${FIXTURES}/alerts-valid.json" \
+  --ack-file "${d22i}/acks.json" 2> "${d22j}/stderr")"
+assert_eq "2" "$rc" "ack file without digest exit code"
+check_failed "$d22j" "ack file without digest" "ack file: --ack-file and --ack-sha256 go together"
+d22k="$(mktemp -d)"
+rc="$(run_case "$d22k" --ha-version "2025.10.0" --input-file "${FIXTURES}/alerts-valid.json" \
+  --ack-file "${d22i}/acks.json" --ack-sha256 "NOT-A-DIGEST" 2> "${d22k}/stderr")"
+assert_eq "2" "$rc" "malformed digest exit code"
+check_failed "$d22k" "malformed digest" "ack file: --ack-sha256 must be 64 lowercase hex characters"
+raw_fails "invalid JSON" '{"nonce":' "ack file: not valid JSON"
+raw_fails "empty file" '' "ack file: expected a JSON object"
+raw_fails "bare list" "[${good}]" "ack file: expected a JSON object"
+raw_fails "no nonce" "{\"acks\":[${good}]}" "ack file: top-level fields must be exactly acks, nonce"
+raw_fails "unknown top-level field" "{\"nonce\":\"${nonce}\",\"acks\":[${good}],\"extra\":1}" "ack file: top-level fields must be exactly acks, nonce"
+raw_fails "short nonce" "{\"nonce\":\"${nonce:1}\",\"acks\":[${good}]}" "ack file: nonce must be"
+raw_fails "non-hex nonce" "{\"nonce\":\"${nonce//a/g}\",\"acks\":[${good}]}" "ack file: nonce must be"
+raw_fails "acks not a list" "{\"nonce\":\"${nonce}\",\"acks\":${good}}" "ack file: acks must be an array"
+# Malformed entries.
+f=(--arg c "$(day -1)" --arg e "$(day 13)")
+mk() { jq -nc "${f[@]}" "$1"; }
+# shellcheck disable=SC2016 # a jq program; $c and $e are jq variables
+base_ack='{id: "test-advisory-a", package: "homeassistant", reason: "made-up reason", tracking_pr: "https://github.com/example/example/pull/1", created: $c, expires: $e}'
+ack_fails "entry not an object" "[${core_a}]" '["x"]' "ack file: entry 0: must be an object"
+ack_fails "missing field" "[${core_a}]" "[$(mk "$base_ack | del(.expires)")]" "ack file: entry 0: fields must be exactly"
+ack_fails "unknown field" "[${core_a}]" "[$(mk "$base_ack + {extra: \"x\"}")]" "ack file: entry 0: fields must be exactly"
+ack_fails "empty reason" "[${core_a}]" "[$(mk "$base_ack + {reason: \"\"}")]" "ack file: entry 0: reason"
+ack_fails "numeric id" "[${core_a}]" "[$(mk "$base_ack + {id: 7}")]" "ack file: entry 0: id"
+ack_fails "wildcard id" "[${core_a}]" "[$(mk "$base_ack + {id: \"test-advisory-*\"}")]" "ack file: entry 0: id"
+ack_fails "regex id" "[${core_a}]" "[$(mk "$base_ack + {id: \"test-advisory-.*\"}")]" "ack file: entry 0: id"
+ack_fails "wildcard package" "[${core_a}]" "[$(mk "$base_ack + {package: \"*\"}")]" "ack file: entry 0: package"
+ack_fails "bad tracking_pr" "[${core_a}]" "[$(mk "$base_ack + {tracking_pr: \"soon\"}")]" "ack file: entry 0: tracking_pr"
+ack_fails "bad date format" "[${core_a}]" "[$(mk "$base_ack + {expires: \"2026-1-5\"}")]" "ack file: entry 0: expires is not a valid date"
+ack_fails "impossible date" "[${core_a}]" "[$(mk "$base_ack + {created: \"2026-02-30\"}")]" "ack file: entry 0: created is not a valid date"
+ack_fails "span over 14 days" "[${core_a}]" "[$(ack test-advisory-a homeassistant -1 14)]" "ack file: entry 0: expires must be at most 14 days after created"
+ack_fails "expires before created" "[${core_a}]" "[$(ack test-advisory-a homeassistant 0 -1)]" "ack file: entry 0: expires must be after created"
+ack_fails "created in the future" "[${core_a}]" "[$(ack test-advisory-a homeassistant 1 5)]" "ack file: entry 0: created is in the future"
+ack_fails "duplicate entry" "[${core_a}]" "[${good},${good}]" "ack file: entries 0 and 1 are duplicates"
+
 printf 'PASS: all advisory-check tests passed\n'
