@@ -231,7 +231,12 @@ class KnownCase(unittest.TestCase):
     def test_known_account_node_and_identity_is_quiet_but_reported(self):
         r = scan_known(session(100, user="sancta", uid="993"))
         self.assertEqual(r["hits"], [])
-        self.assertEqual([d["reason"] for d in r["declared"]], ["known"])
+        self.assertEqual([(d["reason"], d["known"]) for d in r["declared"]], [("known", True)])
+
+    def test_a_declaration_named_known_is_marked_declared_not_known(self):
+        r = scan_known(expect(50, 30, "known"), session(100))
+        self.assertEqual(r["hits"], [])
+        self.assertEqual([(d["reason"], d["known"], d["user"]) for d in r["declared"]], [("known", False, "root")])
 
     def test_known_account_from_another_node_is_a_hit(self):
         lines = session(100, user="sancta", uid="993")
@@ -438,12 +443,62 @@ class Runner(unittest.TestCase):
         self.assertEqual(self.daily(), [])  # not before the day is over
         self.run_at(midnight + 300, *known)
         self.run_at(midnight + 600, *known)
-        self.assertEqual(self.daily(), [{"day": "2026-12-25", "counts": {KNOWN[0]: 2, phone: 1}}])
+        self.assertEqual(self.daily(), [{"day": "2026-12-25", "counts": {KNOWN[0]: 2, phone: 1},
+                                          "first": {KNOWN[0]: T0 + 1000, phone: T0 + 9000},
+                                          "last": {KNOWN[0]: T0 + 5000, phone: T0 + 9000}}])
 
-    def test_a_day_without_known_logins_writes_no_line(self):
+    def test_a_day_without_known_logins_writes_a_line_with_zeros(self):
+        # Mythos r1 on #792: no line must never mean zero logins, so a dead
+        # count or a failed read is told apart from a quiet day.
+        phone = "sancta:phone.example-tailnet.ts.net.:owner@example"
+        self.run_at(200, "--known", KNOWN[0], "--known", phone)
+        self.run_at(16 * 3600 + 300, "--known", KNOWN[0], "--known", phone)
+        self.assertEqual(self.daily(), [{"day": "2026-12-25", "counts": {KNOWN[0]: 0, phone: 0},
+                                          "first": {KNOWN[0]: None, phone: None},
+                                          "last": {KNOWN[0]: None, phone: None}}])
+
+    def test_each_day_gets_exactly_one_line(self):
+        day = 86400
         self.run_at(200, "--known", KNOWN[0])
-        self.run_at(16 * 3600 + 300, "--known", KNOWN[0])
+        for now in (16 * 3600 + 300, 16 * 3600 + 600, 16 * 3600 + day + 300, 16 * 3600 + day + 600):
+            self.run_at(now, "--known", KNOWN[0])
+        self.assertEqual([x["day"] for x in self.daily()], ["2026-12-25", "2026-12-26"])
+
+    def test_a_missing_day_marker_with_a_checkpoint_restarts_the_count(self):
+        # Mythos r1 B2: with a checkpoint present (a deploy over #790) and no
+        # sessions.known-day, the next day's first run writes the count.
+        midnight = 16 * 3600
+        self.run_at(200, "--known", KNOWN[0])
+        os.remove(os.path.join(self.state, "sessions.known-day"))
+        self.write(session(1000, user="sancta", uid="993"))
+        self.run_at(1300, "--known", KNOWN[0])
+        self.assertTrue(os.path.exists(os.path.join(self.state, "sessions.known-day")))
+        self.run_at(midnight + 300, "--known", KNOWN[0])
+        self.assertEqual([(x["day"], x["counts"]) for x in self.daily()], [("2026-12-25", {KNOWN[0]: 1})])
+
+    def test_the_day_is_summarised_only_after_the_settle_time(self):
+        midnight = 16 * 3600
+        self.run_at(200, "--known", KNOWN[0])
+        self.write(session(midnight - 30, user="sancta", uid="993"))
+        self.run_at(midnight + 60, "--known", KNOWN[0])  # settle is 120 s
         self.assertEqual(self.daily(), [])
+        self.run_at(midnight + 300, "--known", KNOWN[0])
+        self.assertEqual([(x["day"], x["counts"]) for x in self.daily()], [("2026-12-25", {KNOWN[0]: 1})])
+
+    def test_a_failing_summary_does_not_delay_the_hit_or_the_checkpoint(self):
+        # Mythos r1 follow-up: the summary runs after the checkpoint write, so
+        # a failure there cannot hold back a hit found in the same run.
+        midnight = 16 * 3600
+        self.run_at(200, "--known", KNOWN[0])
+        os.mkdir(os.path.join(self.state, "sessions-known-daily.jsonl"))  # appending to it fails
+        self.write(session(midnight + 100))
+        with unittest.mock.patch.object(sva, "_log") as log:
+            self.assertEqual(self.run_at(midnight + 300, "--known", KNOWN[0]), 7)
+        self.assertTrue(os.path.exists(os.path.join(self.state, "sessions.last-hit")))
+        self.assertEqual(open(os.path.join(self.state, "sessions.checkpoint")).read().strip(),
+                         str(T0 + midnight + 300 - 120))
+        alarms = [c.args[0] for c in log.call_args_list if c.args[0].startswith("ALARM session ")]
+        self.assertEqual(len(alarms), 1)
 
     def test_a_late_first_run_after_midnight_still_counts_the_whole_day(self):
         midnight = 16 * 3600
@@ -451,7 +506,7 @@ class Runner(unittest.TestCase):
         self.write(session(1000, user="sancta", uid="993"))
         self.run_at(1300, "--known", KNOWN[0])
         self.run_at(midnight + 5400, "--known", KNOWN[0])  # 01:30, after an outage
-        self.assertEqual(self.daily(), [{"day": "2026-12-25", "counts": {KNOWN[0]: 1}}])
+        self.assertEqual([(x["day"], x["counts"]) for x in self.daily()], [("2026-12-25", {KNOWN[0]: 1})])
 
     def test_known_session_does_not_red_the_note_stamp(self):
         self.run_at(200)
@@ -468,6 +523,19 @@ class Runner(unittest.TestCase):
         self.write(session(250, user="sancta", uid="993"), expect(800, 30, "deploy"), session(850))
         self.run_at(1100, "--known", KNOWN[0], "--declarer", DECLARER)
         self.assertTrue(self.stamp_at(1100))
+
+    def test_declaration_reason_known_does_not_quiet_a_declared_root_session(self):
+        # Mythos r1 B1: `expect 30 known` is a legal declaration. A root
+        # session it covers is declared, not known: it reds the note stamp
+        # and is not counted as a known login.
+        self.run_at(200, "--known", KNOWN[0], "--declarer", DECLARER)
+        self.write(expect(240, 30, "known"), session(250))
+        self.assertEqual(self.run_at(500, "--known", KNOWN[0], "--declarer", DECLARER), 0)
+        self.assertEqual([(x["reason"], x["known"], x["user"]) for x in self.declared_lines()],
+                         [("known", False, "root")])
+        self.assertTrue(self.stamp_at(500))
+        self.run_at(16 * 3600 + 300, "--known", KNOWN[0], "--declarer", DECLARER)
+        self.assertEqual([x["counts"] for x in self.daily()], [{KNOWN[0]: 0}])
 
     def test_declared_session_reds_the_note_stamp_for_the_hold(self):
         self.run_at(200)
