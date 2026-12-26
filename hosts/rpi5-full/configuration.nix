@@ -586,7 +586,11 @@ in
   #
   # The second override layer provides orjson through meteorjson, as HA
   # 2026.12.2 does; see ./meteorjson.nix.
-  services.home-assistant.package = pkgs.home-assistant.override {
+  #
+  # orjson 3.12 reworded one error message, and one HA test compares its exact
+  # text. The replaced line is upstream's own test change (home-assistant/core
+  # 5bc3a5bb0f7e711ad6e3d8b50a8c7f3702a0b0df); every test still runs.
+  services.home-assistant.package = (pkgs.home-assistant.override {
     packageOverrides = lib.composeExtensions (import ./meteorjson.nix { inherit pkgs; }) (_self: super: {
       python-roborock = super.python-roborock.overridePythonAttrs (old: {
         patches = (old.patches or [ ]) ++ [ ./python-roborock-network-errors.patch ];
@@ -608,7 +612,14 @@ in
         disabledTests = (old.disabledTests or [ ]) ++ [ "test_set_value" ];
       });
     });
-  };
+  }).overrideAttrs (old: {
+    postPatch = old.postPatch + ''
+      [ "$(grep -cF '"unexpected character: line 1 column 1 (char 0)"' tests/helpers/test_storage.py)" = 1 ]
+      substituteInPlace tests/helpers/test_storage.py --replace-fail \
+        '"unexpected character: line 1 column 1 (char 0)"' \
+        '"unexpected character, expected a JSON value: line 1 column 1 (char 0)"'
+    '';
+  });
 
   # Explicit external/internal URLs so HA doesn't auto-detect behind the
   # Tailscale Serve reverse proxy — auto-detection sees http://127.0.0.1:8123
