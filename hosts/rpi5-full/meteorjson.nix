@@ -9,6 +9,9 @@
 # Remove this file once rpi5-full's Home Assistant comes from a package set
 # that already contains meteorjson.
 #
+# The fork gets security fixes only until 31 May 2027. rpi5-full must have
+# moved off this file by then.
+#
 # meteorjson declares rust-version = 1.95. The 25.11 rustc is 1.91, so the
 # compiler and cargo come from nixos-unstable; maturin and the hooks stay on
 # 25.11.
@@ -77,7 +80,7 @@ self: _super: {
     src = pkgs.fetchFromGitHub {
       owner = "conda-forge";
       repo = "orjson-feedstock";
-      # https://github.com/conda-forge/orjson-feedstock/pull/1
+      # Merge commit of https://github.com/conda-forge/orjson-feedstock/pull/158
       rev = "51622bfa44eb4ee01cab2403ca89cf4a498330c7";
       hash = "sha256-5v/EDgETeUu7077eUUPn6K3MEx+UWNPdxeJuL5vE7FA=";
     };
