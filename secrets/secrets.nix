@@ -52,25 +52,10 @@ in
   # Tailscale - shared across all hosts (including sancta-claw + hermes-claw)
   "tailscale-auth-key.age".publicKeys = allPlusBoth;
 
-  # ── Kuzea secrets (sancta-claw only, least privilege) ──────────────────
-  # Encrypt on sancta-choir: agenix -e secrets/kuzea-caldav-credentials.age
-  # Format: CALDAV_USER=apple-id@example.com\nCALDAV_PASSWORD=xxxx-xxxx-xxxx-xxxx
-  "kuzea-caldav-credentials.age".publicKeys = clawKeys;
-
-  # Todoist API token for todoist-natural-language skill (PR #295)
-  "kuzea-todoist-credentials.age".publicKeys = clawKeys;
-
-  # Airtable Personal Access Token (read/write, direct api.airtable.com)
-  # Generate: airtable.com/create/tokens (scopes: records:read/write, schema:read)
-  "kuzea-airtable-credentials.age".publicKeys = clawKeys;
-
   # Open-WebUI secrets - shared across sancta-choir and rpi5
   "open-webui-secret-key.age".publicKeys = allKeys;
   "openrouter-api-key.age".publicKeys = allPlusBoth;
   "tavily-api-key.age".publicKeys = allKeys;
-
-  # Tavily API key for Kuzea web search (separate from open-webui)
-  "kuzea-tavily-api-key.age".publicKeys = clawKeys;
 
   # n8n workflow automation - shared across all hosts
   "n8n-encryption-key.age".publicKeys = allKeys;
@@ -161,12 +146,6 @@ in
   # creates the file would fail activation). Re-add the line AND create the .age
   # in the same change if you ever need HA !secret values.
 
-  # ── Zero_kuzea secrets (NullClaw bot on dedicated VPS) ─────────────────
-  # Uses sancta-claw recovery key (same trust level, both are throwaway VPS)
-  # Telegram bot token for Zero_kuzea bot — also re-keyed for hermes-claw
-  # so the Hermes Agent on hermes-claw can decrypt the same plaintext.
-  "zero-kuzea-telegram-bot-token.age".publicKeys = clawKeys ++ [ hermes-claw ];
-
   # Anthropic API key (setup key from OpenClaw Pro subscription).
   # `sancta-choir` added as a recipient so the Sancta worker on that host
   # (services.sancta-worker) can decrypt it with the host SSH key.
@@ -206,19 +185,4 @@ in
 
   # Enable with services.sancta-soc-page.githubTokenSecret on choir.
   "sancta-soc-page-gh-token.age".publicKeys = [ sancta-choir ];
-
-  # ── Hermes Agent combined env file (hermes-claw) ─────────────────────
-  # KEY=VALUE format for the upstream NixOS module's environmentFiles.
-  # Contains OPENROUTER_API_KEY + TELEGRAM_BOT_TOKEN (same plaintext as
-  # the per-value secrets above, combined into one env file).
-  "hermes-env.age".publicKeys = users ++ [ rpi5 hermes-claw ];
-
-  # SSH private key for the sancta-choir `herdr` user → hermes-claw, so a herdr
-  # pane can open an interactive Hermes session (`podman exec -it hermes-agent
-  # hermes chat`) co-located with the agent. Only sancta-choir decrypts it (it
-  # holds the private key); the matching PUBLIC key is committed into
-  # hosts/hermes-claw/configuration.nix root authorizedKeys. Mirrors the
-  # rpi5-backup-ssh-key pattern (private in agenix, public in target host).
-  # Generate: ssh-keygen -t ed25519 -C "herdr@sancta-choir -> hermes-claw"
-  "herdr-hermes-ssh-key.age".publicKeys = users ++ [ sancta-choir rpi5 ];
 }
