@@ -1268,9 +1268,11 @@ def _engine(cmd: list[str], name: str) -> tuple[str | None, str | None]:
 # the fourth is itself a hit and covers nothing. A declaration covers only
 # sessions from the declaring node and Tailscale identity (--declarer). A
 # declared or known session is not a hit: it is logged and written to
-# sessions-declared.jsonl. A declared one also reds the note stamp, which
-# vigil sends as a quiet Telegram line. A known case matches the device and
-# its Tailscale identity, not the person at it.
+# sessions-declared.jsonl with `known` true or false. A declared one also
+# reds the note stamp, which vigil sends as a quiet Telegram line. A known
+# case matches the device and its Tailscale identity, not the person at it.
+# Known and declared are told apart only by the `known` field, never by the
+# reason text: a declaration may name any reason, "known" included.
 # A line counts as tailscaled's only when journald stamps it with tailscaled's
 # unit, sender uid 0 and the stdout transport, i.e. tailscaled's own output
 # stream: processes of a Tailscale-SSH session share tailscaled's cgroup, so
@@ -1399,7 +1401,7 @@ def sessions_scan(entries: list[dict], *, diag_uid: str, now: float, known=(), d
         end = done.get(s["sid"])
         end = end // 1_000_000 if end is not None else None
         if (s["user"], s["node"], s["ts_user"]) in known_set:
-            declared.append({**base, "reason": "known", "end": end})
+            declared.append({**base, "reason": "known", "known": True, "end": end})
             continue
         cover = None
         if (s["node"], s["ts_user"]) in declarers:
@@ -1407,7 +1409,7 @@ def sessions_scan(entries: list[dict], *, diag_uid: str, now: float, known=(), d
         if cover is None:
             hits.append({"kind": "undeclared-session", **base})
         else:
-            declared.append({**base, "reason": cover["reason"], "end": end})
+            declared.append({**base, "reason": cover["reason"], "known": False, "end": end})
     return {"hits": hits, "declared": declared, "refused": refused, "errors": errors}
 
 
@@ -1472,10 +1474,15 @@ def _cmd_sessions(a) -> int:
     known_day_path = os.path.join(a.state_dir, "sessions.known-day")
     today = int(now) - int(now) % 86400
     prev = today - 86400
-    if not saved:
-        _write_durably(known_day_path, f"{prev}\n")  # first run: no earlier day to count
     done_day = _read_text(known_day_path)
-    summarise = bool(a.known) and done_day is not None and int(done_day) < prev
+    if done_day is None:
+        # First run, or the marker was lost: the day before cannot be shown
+        # complete, so counting starts with today.
+        _write_durably(known_day_path, f"{prev}\n")
+        done_day = str(prev)
+    # Only once the settle time after midnight has passed, so every session
+    # of the previous day has been read whole.
+    summarise = bool(a.known) and int(done_day) < prev and int(now) - today >= a.settle
     if summarise:
         since = min(since, prev)
     out, err = _engine([a.journalctl, "-o", "json", "--no-pager", "-q", f"--since=@{since}",
@@ -1514,21 +1521,6 @@ def _cmd_sessions(a) -> int:
             # for the end would leave a long session unreported.
             f.write(json.dumps(d, sort_keys=True) + "\n")
             _log("sessions: declared " + json.dumps(d, sort_keys=True))
-    if summarise and not err:
-        # Keys are the configured known triples only, values are counts: no
-        # text read from the journal reaches this line.
-        counts = {}
-        for d in r["declared"]:
-            key = f"{d['user']}:{d['node']}:{d['ts_user']}"
-            if d["reason"] == "known" and key in a.known and prev <= d["at"] < today:
-                counts[key] = counts.get(key, 0) + 1
-        if counts:
-            line = json.dumps({"day": time.strftime("%Y-%m-%d", time.gmtime(prev)), "counts": counts},
-                              sort_keys=True)
-            with open(os.path.join(a.state_dir, "sessions-known-daily.jsonl"), "a") as f:
-                f.write(line + "\n")
-            _log("sessions: known daily " + line)
-        _write_durably(known_day_path, f"{prev}\n")
     for msg in errors:
         _log(f"EVALUATOR ERROR (sessions): {msg[:300]}")
     if new_hits:
@@ -1538,9 +1530,31 @@ def _cmd_sessions(a) -> int:
     # Only declared sessions red the note stamp; known ones are recorded in
     # the journal and sessions-declared.jsonl, so they never mask a
     # declared session's own note.
-    if any(d["reason"] != "known" for d in new_declared):
+    if any(not d["known"] for d in new_declared):
         _write_durably(decl_path, f"{now:.0f}\n")
     _write_durably(ckpt_path, f"{cut}\n")
+    if summarise and not err:
+        # After the checkpoint and the stamps, so a failure here cannot hold
+        # back a hit. One line per day, every configured triple present (zero
+        # included), so a missing line is never read as zero logins. Keys
+        # come from the configuration and values are numbers: no text read
+        # from the journal reaches this line. Readers take one line per day
+        # and never sum: a crash after the write repeats the same line.
+        counts = {k: 0 for k in a.known}
+        first = {k: None for k in a.known}
+        last = {k: None for k in a.known}
+        for d in r["declared"]:
+            key = f"{d['user']}:{d['node']}:{d['ts_user']}"
+            if d["known"] and key in counts and prev <= d["at"] < today:
+                counts[key] += 1
+                first[key] = d["at"] if first[key] is None else min(first[key], d["at"])
+                last[key] = d["at"] if last[key] is None else max(last[key], d["at"])
+        line = json.dumps({"day": time.strftime("%Y-%m-%d", time.gmtime(prev)), "counts": counts,
+                           "first": first, "last": last}, sort_keys=True)
+        with open(os.path.join(a.state_dir, "sessions-known-daily.jsonl"), "a") as f:
+            f.write(line + "\n")
+        _log("sessions: known daily " + line)
+        _write_durably(known_day_path, f"{prev}\n")
     code = 0
     if _held(hit_path, now, a.hold):
         _log(f"sessions: red, last hit {now - float(_read_text(hit_path)):.0f}s ago (hold {a.hold}s)")
