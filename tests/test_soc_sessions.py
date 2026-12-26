@@ -219,6 +219,120 @@ class FormatDrift(unittest.TestCase):
 KNOWN = (f"sancta:{NODE}:{TS_USER}",)
 
 
+AUDIT_FORMAT = "audit: SSH login: user=%s uid=%s from=%s ts_user=%s node=%s"
+CONN_FORMAT = 'ssh-session(%s): handling new SSH connection from %s (%s) to ssh-user %q'
+
+
+def notice(seconds, fmt=AUDIT_FORMAT, dropped=None):
+    """tailscaled's own notice about dropped lines, without or with a count."""
+    text = '[RATELIMIT] format("%s")' % fmt.replace('"', '\\"')
+    return [ts(seconds, text if dropped is None else f"{text} ({dropped} dropped)")]
+
+
+def without(lines, part):
+    return [e for e in lines if part not in e["MESSAGE"]]
+
+
+def partly_logged(user="root", start=0):
+    """One whole login, then three logins of which two lost their audit line."""
+    return (session(start, sid="kept", user=user) + notice(start + 1)
+            + without(session(start + 10, sid="lost1", user=user), "audit:")
+            + without(session(start + 10, sid="lost2", user=user), "audit:")
+            + notice(start + 11, dropped=2) + session(start + 11, sid="after", user=user))
+
+
+def uncertain(r):
+    return [e for e in r["errors"] if e.get("uncertain")]
+
+
+class RateLimited(unittest.TestCase):
+    """tailscaled can drop its own lines. What is left must never be
+    completed by a guess: a login is judged by its own lines or is an error."""
+
+    def test_dropped_lines_are_an_error_with_the_count(self):
+        r = scan(partly_logged())
+        self.assertTrue(any("rate limit" in e["msg"] and "2 dropped" in e["msg"] for e in r["errors"]), r["errors"])
+        self.assertFalse(any("unreadable" in e["msg"] for e in r["errors"]), r["errors"])
+
+    def test_no_login_borrows_an_audit_line(self):
+        r = scan(partly_logged())
+        named = {x["sid"] for x in r["hits"] + r["declared"]}
+        self.assertEqual(named, {"kept"}, "the login before the gap is certain, the three around it are not")
+        self.assertEqual(len(uncertain(r)), 3)
+
+    def test_an_uncertain_login_that_is_not_root_is_an_error_too(self):
+        u = uncertain(scan(partly_logged(user="alice")))
+        self.assertEqual([e["root"] for e in u], [False] * 3)
+        self.assertEqual([e["root"] for e in uncertain(scan(partly_logged()))], [True] * 3)
+
+    def test_a_declaration_does_not_quiet_uncertain_logins(self):
+        r = scan([expect(-5, 30)], partly_logged())
+        self.assertEqual({d["sid"] for d in r["declared"]}, {"kept"})
+        self.assertEqual(len(uncertain(r)), 3)
+
+    def test_a_later_whole_login_that_carries_the_count_is_judged(self):
+        # The count comes with the next login, which can be hours later. Its
+        # own two lines are complete, so it is a normal hit.
+        r = scan(notice(1), notice(7200, dropped=4), session(7200, sid="later"))
+        self.assertEqual([h["sid"] for h in r["hits"]], ["later"])
+        self.assertEqual(uncertain(r), [])
+        self.assertTrue(any("4 dropped" in e["msg"] for e in r["errors"]))
+
+    def test_dropped_connection_lines_leave_audit_lines_uncertain(self):
+        r = scan(notice(0, CONN_FORMAT), without(session(1, sid="x"), "handling new"), notice(2, CONN_FORMAT, 1))
+        self.assertEqual(r["hits"], [])
+        self.assertEqual(len(uncertain(r)), 1)
+
+    def test_equal_counts_prove_nothing_while_both_formats_are_dropped(self):
+        # One login lost its audit line, another its connection line: one of
+        # each is left and they must not be joined.
+        lines = (without(session(1, sid="a"), "audit:"), without(session(1, sid="b"), "handling new"))
+        r = scan(notice(0), notice(0, CONN_FORMAT), *lines, notice(2, dropped=1), notice(2, CONN_FORMAT, 1))
+        self.assertEqual(r["hits"], [])
+        self.assertTrue(uncertain(r))
+        # The same while neither format has been logged again yet, and when
+        # the start of the dropping lies before what was read.
+        for part in ((notice(0), notice(0, CONN_FORMAT), *lines),
+                     (*lines, notice(2, dropped=1), notice(2, CONN_FORMAT, 1))):
+            r = scan(*part)
+            self.assertEqual(r["hits"], [])
+            self.assertTrue(uncertain(r))
+
+    def test_audit_lines_that_disagree_are_not_assigned(self):
+        r = scan(session(0, sid="a"), session(0, sid="b", node="other.example-tailnet.ts.net."))
+        self.assertEqual(r["hits"], [])
+        self.assertEqual(len(uncertain(r)), 2)
+
+    def test_two_whole_logins_together_are_both_judged(self):
+        r = scan(session(0, sid="a"), session(0, sid="b"))
+        self.assertEqual({h["sid"] for h in r["hits"]}, {"a", "b"})
+        self.assertEqual(r["errors"], [])
+
+    def test_a_notice_before_anything_is_lost_is_no_error(self):
+        # The notice without a count comes before anything is lost.
+        r = scan(session(0, sid="a"), session(1, sid="b"), notice(1))
+        self.assertEqual(r["errors"], [])
+        self.assertEqual(len(r["hits"]), 2)
+
+    def test_connection_lines_that_may_be_dropped_are_an_error_at_once(self):
+        # Without its connection line a login whose audit line is dropped too
+        # would leave no trace at all.
+        self.assertTrue(any("rate limit" in e["msg"] for e in scan(notice(0, CONN_FORMAT))["errors"]))
+
+    def test_another_format_changes_nothing(self):
+        r = scan(session(0, sid="a"), notice(1, "netcheck: %s"), notice(2, "netcheck: %s", 9))
+        self.assertEqual(r["errors"], [])
+        self.assertEqual([h["sid"] for h in r["hits"]], ["a"])
+
+    def test_a_notice_from_another_sender_is_ignored(self):
+        line = notice(0, dropped=3)[0]
+        self.assertEqual(scan([{**line, "_UID": "1002"}])["errors"], [])
+        self.assertTrue(scan([line])["errors"])
+
+    def test_a_notice_in_a_changed_wording_is_an_error(self):
+        self.assertTrue(scan([ts(0, "[RATELIMIT] audit: SSH login suppressed 3 times")])["errors"])
+
+
 def scan_known(*groups):
     entries = []
     for g in groups:
@@ -577,6 +691,42 @@ class Runner(unittest.TestCase):
         since = [x for x in args if x.startswith("--since=@")]
         self.assertEqual(len(since), 1)
         self.assertLessEqual(int(since[0].split("@")[1]), T0 + 200 - 3600)
+
+
+class RateLimitedRunner(Runner):
+    """What the owner's log says about incomplete lines, through cmd_sessions."""
+
+    def logged(self, seconds):
+        with unittest.mock.patch.object(sva, "_log") as log:
+            code = self.run_at(seconds)
+        return code, [c.args[0] for c in log.call_args_list]
+
+    def test_one_line_counts_the_logins_and_names_nobody(self):
+        self.run_at(0)
+        self.write(without(session(100, sid="lost1"), "audit:"), without(session(100, sid="lost2"), "audit:"),
+                   notice(101, dropped=2), session(101, sid="after"))
+        code, lines = self.logged(400)
+        self.assertEqual(code, 2, "an error and no hit")
+        told = [x for x in lines if "cannot be named" in x]
+        self.assertEqual(len(told), 1, lines)
+        self.assertIn("3 login(s) cannot be named (root? yes)", told[0])
+        for word in (NODE.rstrip("."), IP, TS_USER, "lost1", "after"):
+            self.assertFalse([x for x in lines if word in x], word)
+
+    def test_a_login_that_is_not_root_says_so(self):
+        self.run_at(0)
+        self.write(without(session(100, sid="lost1", user="alice"), "audit:"))
+        code, lines = self.logged(400)
+        self.assertEqual(code, 2)
+        self.assertTrue([x for x in lines if "1 login(s) cannot be named (root? no)" in x], lines)
+
+    def test_a_whole_login_outside_the_gap_still_pages(self):
+        self.run_at(0)
+        self.write(partly_logged(start=100), session(200, sid="alone"))
+        code, lines = self.logged(500)
+        self.assertEqual(code, 3)
+        hits = [x for x in lines if x.startswith("ALARM session")]
+        self.assertEqual(len(hits), 2, "the login before the gap and the one long after it")
 
 
 class PagingTiming(Runner):
