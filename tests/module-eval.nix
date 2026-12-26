@@ -3456,6 +3456,19 @@ let
       else
         builtins.throw "FAIL: rpi5-full HA orjson must be the meteorjson alias (orjson src ${py.orjson.src.url or "?"}, meteorjson ${py.meteorjson.version or "missing"}, maturin rustc ${builtins.toJSON (map (r: r.version) maturinRustc)})";
 
+    # HA's own tests run in the build; one compares orjson's error text, which
+    # 3.12 reworded. The package carries upstream's new line for it.
+    rpi5-full-ha-tests-run-with-new-orjson-text =
+      let
+        ha = self.nixosConfigurations.rpi5-full.config.services.home-assistant.package;
+      in
+      if ha.doInstallCheck
+        && nixpkgs.lib.hasInfix "unexpected character, expected a JSON value: line 1 column 1 (char 0)" ha.postPatch
+      then
+        true
+      else
+        builtins.throw "FAIL: rpi5-full HA must run its own tests, with upstream's orjson 3.13 error text in tests/helpers/test_storage.py";
+
     cache-trust-foreign-key-rejected = shouldFail "cache-trust: foreign key rejected" {
       modules = [
         ../modules/system/cache-trust.nix
