@@ -447,7 +447,8 @@ class Runner(unittest.TestCase):
                 self.assertEqual(self.run_at(500), 2)
 
     def test_an_unusable_checkpoint_is_an_error_and_the_last_day_is_judged(self):
-        for text in ("", "\n", "soon\n", "inf\n", f"{T0 + 10**6}\n", f"{T0 + 501}\n"):
+        for text in ("", "\n", "soon\n", "inf\n", f"{T0 + 10**6}\n", f"{T0 + 501}\n",
+                     f"{T0 + 500}.5\n", f"{T0 + 300}.0\n", f"+{T0 + 300}\n", "-1\n", "1_0\n", "\u0661\n"):
             with self.subTest(text=text):
                 self.tearDown()
                 self.setUp()
@@ -475,6 +476,34 @@ class Runner(unittest.TestCase):
                 self.assertEqual(self.run_at(500), 3)
                 self.assertEqual(open(path).read().strip(), str(T0 + 380))
                 self.assertEqual(self.run_at(500 + 901), 0, "it recovers by itself")
+
+    def test_any_file_left_by_an_earlier_run_means_the_checkpoint_was_lost(self):
+        for name in ("sessions.known-day", "sessions.last-hit", "sessions.last-error",
+                     "sessions.last-declared", "sessions-declared.jsonl", "sessions-known-daily.jsonl"):
+            with self.subTest(name=name):
+                self.tearDown()
+                self.setUp()
+                with open(os.path.join(self.state, name), "w") as f:
+                    f.write("" if name.endswith("jsonl") else f"{T0 - 86400}\n")
+                self.write(session(250))
+                self.assertEqual(self.run_at(500), 3)
+                self.assertEqual(self.run_at(500 + 901), 0, "it recovers by itself")
+
+    def test_a_first_run_that_cannot_write_its_checkpoint_skips_nothing(self):
+        # Only the error is on disk then. The next run cannot tell this from a
+        # lost checkpoint, so it says so and judges the last day.
+        write = sva._write_durably
+
+        def refuse(path, text):
+            if path.endswith("sessions.checkpoint"):
+                raise OSError("no space")
+            write(path, text)
+        with unittest.mock.patch.object(sva, "_write_durably", refuse):
+            self.assertEqual(self.run_at(200), 6)
+        self.assertEqual(os.listdir(self.state), ["sessions.last-error"])
+        self.write(session(250))
+        self.assertEqual(self.run_at(500), 3)
+        self.assertEqual(self.run_at(500 + 901), 0, "it recovers by itself")
 
     def test_a_first_run_that_stops_early_is_still_the_first_run(self):
         # It stops after each of its two first writes: the next run must not
