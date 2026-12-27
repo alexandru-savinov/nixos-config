@@ -564,9 +564,23 @@ function fontScript(html) {
   return html.slice(start + open.length, end);
 }
 
-// Run the font page's script on a fake page. widthOf(family, italic) is the width of its test text,
-// or null when that font is not there; the first family that is there wins, as in a browser.
+// Run the font page's script on a fake page. widthOf(name) is the width of the test text in a font
+// file or a generic family, or null when it is not there. Families resolve through the page's own
+// @font-face rules, as in a browser: the file of the asked style, else the family's other file (a
+// slanted regular font, as wide as the upright one), else the next family.
 function fontStatus(html, widthOf, turns) {
+  const faces = [...html.matchAll(/@font-face \{ font-family: "([^"]+)"; font-style: (normal|italic); font-weight: normal; src: url\(\/font\/([a-z.-]+)\)/g)]
+    .map(([, family, style, file]) => ({ family, style, file }));
+  assert.equal(faces.length, html.split("@font-face").length - 1, "every @font-face is understood");
+  const familyWidth = (family, style) => {
+    const own = faces.filter(x => x.family === family);
+    if (!own.length) return widthOf(family);
+    for (const x of [...own.filter(y => y.style === style), ...own.filter(y => y.style !== style)]) {
+      const w = widthOf(x.file);
+      if (w !== null) return w;
+    }
+    return null;
+  };
   const lines = {}, queue = [];
   for (const m of html.matchAll(/<p class="st" id="([a-z-]+)">([^<]+)<\/p>/g)) lines[m[1]] = { innerHTML: m[2] };
   const document = {
@@ -575,7 +589,7 @@ function fontStatus(html, widthOf, turns) {
       style: {},
       get offsetWidth() {
         for (const f of this.style.fontFamily.split(",")) {
-          const w = widthOf(f.trim().replace(/['"]/g, ""), this.style.fontStyle === "italic");
+          const w = familyWidth(f.trim().replace(/['"]/g, ""), this.style.fontStyle || "normal");
           if (w !== null) return w;
         }
         return 0;
@@ -629,9 +643,11 @@ test("font page: each status line says only what was measured", t => {
 
   const base = { monospace: 900, "sans-serif": 700 };
   const OK = /^Шрифт загрузился: обычный и курсив\.$/, NO = /^Шрифт не загрузился/;
-  const run = (faces, turns = 1000) => fontStatus(html, (f, it) => base[f] ?? faces(f, it), turns);
+  const run = (files, turns = 1000) => fontStatus(html, f => base[f] ?? files(f), turns);
+  const widths = { "literata-regular.ttf": 800, "literata-italic.ttf": 780, "bitter-regular.ttf": 850, "bitter-italic.ttf": 830 };
+  const only = (...names) => f => names.includes(f) ? widths[f] : null;
 
-  let r = run(f => ({ "NV Literata": 800, "NV Bitter": 850 })[f] ?? null);
+  let r = run(only(...FONT_FILES));
   assert.match(r.lines["st-literata"], OK);
   assert.match(r.lines["st-bitter"], OK);
   assert.equal(r.pending, 0);
@@ -644,13 +660,17 @@ test("font page: each status line says only what was measured", t => {
   r = run(() => null, 0);
   assert.match(r.lines["st-literata"], /^Проверяем/);
 
-  r = run((f, it) => f === "NV Literata" && !it ? 800 : f === "NV Bitter" && it ? 850 : null);
+  // One file of a family is missing: the browser shows its sibling instead, which must not count.
+  r = run(only("literata-regular.ttf", "bitter-italic.ttf"));
   assert.match(r.lines["st-literata"], /^Загрузился только обычный шрифт, без курсива/);
   assert.match(r.lines["st-bitter"], /^Загрузился только курсив/);
+  r = run(only("literata-italic.ttf", "bitter-regular.ttf"));
+  assert.match(r.lines["st-literata"], /^Загрузился только курсив/);
+  assert.match(r.lines["st-bitter"], /^Загрузился только обычный шрифт, без курсива/);
 
   // A font that arrives after some checks is still seen.
   let asked = 0;
-  r = run(f => f === "NV Literata" && ++asked > 12 ? 800 : null);
+  r = run(f => f.startsWith("literata") && ++asked > 12 ? widths[f] : null);
   assert.match(r.lines["st-literata"], OK);
   assert.match(r.lines["st-bitter"], NO);
 
