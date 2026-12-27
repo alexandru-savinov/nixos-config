@@ -3431,6 +3431,44 @@ let
       else
         builtins.throw "FAIL: rpi5-full trusted-public-keys has keys outside modules/system/cache-trust.nix's allow-list: ${builtins.toJSON foreign}";
 
+    # rpi5-full's Home Assistant must load meteorjson for every `import orjson`
+    # (hosts/rpi5-full/meteorjson.nix): orjson itself is the alias package, and
+    # the fork is compiled with a rustc that meets its rust-version (1.95).
+    rpi5-full-ha-orjson-is-meteorjson =
+      let
+        ha = self.nixosConfigurations.rpi5-full.config.services.home-assistant.package;
+        py = ha.python.pkgs;
+        haOrjson = builtins.filter (d: (d.pname or "") == "orjson") ha.propagatedBuildInputs;
+        maturinHooks = builtins.filter (h: (h.name or "") == "maturin-build-hook.sh") py.meteorjson.nativeBuildInputs;
+        maturinRustc = builtins.concatMap
+          (h: builtins.filter (x: (x.pname or "") == "rustc") h.propagatedBuildInputs)
+          maturinHooks;
+        ok =
+          haOrjson == [ py.orjson ]
+          && nixpkgs.lib.hasInfix "conda-forge/orjson-feedstock" py.orjson.src.url
+          && builtins.elem py.meteorjson py.orjson.propagatedBuildInputs
+          && py.meteorjson.version == "3.13.0"
+          && maturinRustc != [ ]
+          && builtins.all (r: builtins.compareVersions r.version "1.95" >= 0) maturinRustc;
+      in
+      if ok then
+        true
+      else
+        builtins.throw "FAIL: rpi5-full HA orjson must be the meteorjson alias (orjson src ${py.orjson.src.url or "?"}, meteorjson ${py.meteorjson.version or "missing"}, maturin rustc ${builtins.toJSON (map (r: r.version) maturinRustc)})";
+
+    # HA's own tests run in the build; one compares orjson's error text, which
+    # 3.12 reworded. The package carries upstream's new line for it.
+    rpi5-full-ha-tests-run-with-new-orjson-text =
+      let
+        ha = self.nixosConfigurations.rpi5-full.config.services.home-assistant.package;
+      in
+      if ha.doInstallCheck
+        && nixpkgs.lib.hasInfix "unexpected character, expected a JSON value: line 1 column 1 (char 0)" ha.postPatch
+      then
+        true
+      else
+        builtins.throw "FAIL: rpi5-full HA must run its own tests, with upstream's orjson 3.13 error text in tests/helpers/test_storage.py";
+
     cache-trust-foreign-key-rejected = shouldFail "cache-trust: foreign key rejected" {
       modules = [
         ../modules/system/cache-trust.nix
