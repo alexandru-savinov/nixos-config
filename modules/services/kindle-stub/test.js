@@ -555,6 +555,15 @@ test("server: the other books' JPEG pictures come from IMG_DIR; oversized reques
 const FONT_FILES = ["literata-regular.ttf", "literata-italic.ttf", "bitter-regular.ttf", "bitter-italic.ttf"];
 const LICENCES = ["literata-ofl.txt", "bitter-ofl.txt"];
 
+// The font page's one script, between its fixed markers.
+function fontScript(html) {
+  const open = "<script>\n", close = "\n</script></body></html>\n";
+  const start = html.indexOf(open), end = html.indexOf(close);
+  assert.ok(start >= 0 && end > start && html.endsWith(close));
+  assert.equal(html.indexOf("<script", start + 1), -1, "one script");
+  return html.slice(start + open.length, end);
+}
+
 // Run the font page's script on a fake page. widthOf(family, italic) is the width of its test text,
 // or null when that font is not there; the first family that is there wins, as in a browser.
 function fontStatus(html, widthOf, turns) {
@@ -574,8 +583,7 @@ function fontStatus(html, widthOf, turns) {
     }),
     body: { appendChild() {}, removeChild() {} },
   };
-  const script = /<script>([\s\S]*)<\/script>/.exec(html)[1];
-  vm.runInNewContext(script, { document, setTimeout: f => queue.push(f) });
+  vm.runInNewContext(fontScript(html), { document, setTimeout: f => queue.push(f) });
   for (let i = 0; i < turns && queue.length; i++) queue.shift()();
   return { lines: Object.fromEntries(Object.entries(lines).map(([k, v]) => [k, v.innerHTML])), pending: queue.length };
 }
@@ -589,7 +597,8 @@ test("font page: one paragraph of the book in three fonts, scrollable, ES5, lice
   const text = samples[0][2];
   assert.ok(samples.every(m => m[2] === text));
   assert.ok(fs.readFileSync(path.join(out, "book", "d-1.html"), "utf8").includes("<p>" + text + "</p>"));
-  const count = text.replace(/<[^>]*>/g, "").match(/[а-яё-]+/gi).length;
+  // The tags in it (<i>) have no Cyrillic letters or hyphens, so they are not counted.
+  const count = text.match(/[а-яё-]+/gi).length;
   assert.ok(count >= 60 && count <= 90, "words: " + count);
   for (const part of [/<i>[^<]+<\/i>/, /«[^»]+»,?\s—\s/]) assert.match(text, part);
 
@@ -598,7 +607,7 @@ test("font page: one paragraph of the book in three fonts, scrollable, ES5, lice
   assert.match(html, /background: #fff; color: #000/);
   for (const f of FONT_FILES) assert.ok(html.includes('url(/font/' + f + ')'), f);
   for (const f of LICENCES) assert.ok(html.includes('href="/font/' + f + '"'), f);
-  assert.doesNotMatch(/<script>([\s\S]*)<\/script>/.exec(html)[1], /=>|`|\b(?:let|const|class|Promise)\b|document\.fonts/);
+  assert.doesNotMatch(fontScript(html), /=>|`|\b(?:let|const|class|Promise)\b|document\.fonts/);
 
   for (const f of [...FONT_FILES, ...LICENCES]) {
     assert.ok(fs.readFileSync(path.join(out, "font", f)).equals(fs.readFileSync(path.join(fonts, f))), f);
