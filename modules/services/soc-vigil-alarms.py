@@ -1519,13 +1519,17 @@ def _cmd_sessions(a) -> int:
     notes_path = os.path.join(a.state_dir, "sessions-declared.jsonl")
     known_day_path = os.path.join(a.state_dir, "sessions.known-day")
     errors = []
+    left = [known_day_path, hit_path, err_path, decl_path, notes_path,
+            os.path.join(a.state_dir, "sessions-known-daily.jsonl")]
     try:
         saved = _read_text(ckpt_path)
-        ckpt = None if saved is None else int(float(saved))
-        usable = ckpt is not None and ckpt <= int(now)
-    except (ValueError, OverflowError):  # not a number, or not even text
+        # Exactly what a run writes: a whole number, checked before converting.
+        usable = saved is not None and re.fullmatch(r"[0-9]+", saved) is not None
+        ckpt = int(saved) if usable else None
+        usable = usable and ckpt <= int(now)
+    except ValueError:  # not even text, or far too long a number
         saved, usable = "", False
-    if saved is None and not os.path.exists(known_day_path):
+    if saved is None and not any(os.path.lexists(p) for p in left):
         # The first run. Its checkpoint is written before anything else, so a
         # first run that stops early is not read as a lost checkpoint later.
         ckpt = int(now)
