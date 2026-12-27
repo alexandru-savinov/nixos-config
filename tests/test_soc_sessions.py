@@ -40,7 +40,7 @@ IP = "100.64.0.9"
 
 
 def at(seconds):
-    return str((T0 + seconds) * 1_000_000)
+    return str(int((T0 + seconds) * 1_000_000))
 
 
 def ts(seconds, message, sender="0", transport="stdout"):
@@ -314,6 +314,25 @@ class RateLimited(unittest.TestCase):
         self.assertEqual(r["errors"], [])
         self.assertEqual(len(r["hits"]), 2)
 
+    def test_whole_logins_in_a_row_longer_than_the_pairing_window_are_all_judged(self):
+        r = scan(*[session(i, sid=f"s{i}") for i in range(5)], notice(4))
+        self.assertEqual(r["errors"], [])
+        self.assertEqual([h["sid"] for h in r["hits"]], [f"s{i}" for i in range(5)])
+
+    def test_every_login_needs_an_audit_line_within_the_pairing_window(self):
+        for user, uid, opened in (("root", "0", [expect(-5, 30)]), ("sancta", "993", [])):
+            first, second = session(0, sid="a", user=user, uid=uid), session(3, sid="b", user=user, uid=uid)
+            lines = first[:1] + [{**second[0], "__REALTIME_TIMESTAMP": at(1.5)}] + second[2:] * 2
+            r = scan_known(opened, lines)
+            self.assertEqual((r["hits"], r["declared"]), ([], []), user)
+            self.assertEqual(len(uncertain(r)), 2, user)
+
+    def test_audit_lines_a_little_later_than_their_logins_still_pair(self):
+        a, b = session(0, sid="a"), session(1, sid="b")
+        r = scan(a[:1], b[:1], [{**a[2], "__REALTIME_TIMESTAMP": at(1.5)}, {**b[2], "__REALTIME_TIMESTAMP": at(3)}])
+        self.assertEqual(r["errors"], [])
+        self.assertEqual([h["sid"] for h in r["hits"]], ["a", "b"])
+
     def test_connection_lines_that_may_be_dropped_are_an_error_at_once(self):
         # Without its connection line a login whose audit line is dropped too
         # would leave no trace at all.
@@ -414,6 +433,32 @@ class Runner(unittest.TestCase):
         if not os.path.exists(path):
             return []
         return [json.loads(x) for x in open(path)]
+
+    def test_incomplete_lines_on_both_sides_of_the_checkpoint_are_an_error(self):
+        # The run that judges a line reports it, whichever side has more lines.
+        audit, conn = session(199)[2:], session(201, sid="x")[:1]
+        conns, late = session(199, sid="y")[:1] + session(199, sid="z")[:1], session(201)[2:]
+        for before, after in ((audit * 2, conn), (conns, late)):
+            with self.subTest(before=len(before), after=len(after)):
+                self.tearDown()
+                self.setUp()
+                self.assertEqual(self.run_at(200), 0)
+                self.write(before, after)
+                self.assertEqual(self.run_at(500), 2)
+
+    def test_an_unusable_checkpoint_is_an_error_and_the_last_day_is_judged(self):
+        for text in ("", "\n", "soon\n", "inf\n", f"{T0 + 10**6}\n", f"{T0 + 501}\n"):
+            with self.subTest(text=text):
+                self.tearDown()
+                self.setUp()
+                self.run_at(200)
+                path = os.path.join(self.state, "sessions.checkpoint")
+                with open(path, "w") as f:
+                    f.write(text)
+                self.write(session(250))
+                self.assertEqual(self.run_at(500), 3)
+                self.assertEqual(open(path).read().strip(), str(T0 + 380))
+                self.assertEqual(self.run_at(500 + 901), 0, "it recovers by itself")
 
     def test_first_run_takes_a_baseline_and_pages_nothing_old(self):
         self.write(session(100))
