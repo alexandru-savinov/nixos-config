@@ -460,6 +460,48 @@ class Runner(unittest.TestCase):
                 self.assertEqual(open(path).read().strip(), str(T0 + 380))
                 self.assertEqual(self.run_at(500 + 901), 0, "it recovers by itself")
 
+    def test_a_checkpoint_that_is_no_text_or_gone_is_treated_the_same(self):
+        for data in (b"\xff\xfe\x00", None):
+            with self.subTest(data=data):
+                self.tearDown()
+                self.setUp()
+                self.run_at(200)
+                path = os.path.join(self.state, "sessions.checkpoint")
+                os.remove(path)
+                if data is not None:
+                    with open(path, "wb") as f:
+                        f.write(data)
+                self.write(session(250))
+                self.assertEqual(self.run_at(500), 3)
+                self.assertEqual(open(path).read().strip(), str(T0 + 380))
+                self.assertEqual(self.run_at(500 + 901), 0, "it recovers by itself")
+
+    def test_a_first_run_that_stops_early_is_still_the_first_run(self):
+        # It stops after each of its two first writes: the next run must not
+        # take what is there for a lost checkpoint and judge the old session.
+        write = sva._write_durably
+        for stop in ("after one file", "after both files"):
+            with self.subTest(stop=stop):
+                self.tearDown()
+                self.setUp()
+                written = []
+
+                def once(path, text):
+                    if written and stop == "after one file" and not path.endswith("last-error"):
+                        raise OSError("stopped")
+                    written.append(os.path.basename(path))
+                    write(path, text)
+                self.write(session(100))
+                with unittest.mock.patch.object(sva, "_write_durably", once), \
+                        unittest.mock.patch.object(sva, "_engine", side_effect=RuntimeError("stopped")):
+                    self.assertEqual(self.run_at(200), 6)
+                self.write(session(100), session(250))
+                with unittest.mock.patch.object(sva, "_log") as log:
+                    self.run_at(500)
+                logged = [c.args[0] for c in log.call_args_list]
+                self.assertEqual(len([x for x in logged if x.startswith("ALARM session ")]), 1, logged)
+                self.assertFalse([x for x in logged if "last day" in x], logged)
+
     def test_first_run_takes_a_baseline_and_pages_nothing_old(self):
         self.write(session(100))
         self.assertEqual(self.run_at(200), 0)
@@ -772,6 +814,30 @@ class RateLimitedRunner(Runner):
         self.assertEqual(code, 3)
         hits = [x for x in lines if x.startswith("ALARM session")]
         self.assertEqual(len(hits), 2, "the login before the gap and the one long after it")
+
+    def uncertain_for(self, notice_at):
+        """Seconds from two notices without a closing line to the first run that
+        judges a whole login again."""
+        self.tearDown()
+        self.setUp()
+        self.run_at(notice_at - 300)
+        lines = [notice(notice_at), notice(notice_at, CONN_FORMAT)]
+        for now in range(notice_at + 300, notice_at + 3 * 86400, 300):
+            login = session(now - 150, sid=f"s{now}")
+            self.write(*lines, login)
+            with unittest.mock.patch.object(sva, "_log") as log:
+                self.run_at(now)
+            if any(c.args[0].startswith("ALARM session ") for c in log.call_args_list):
+                return now - notice_at
+        return None
+
+    def test_open_notices_end_with_the_read_window(self):
+        # They count only while they are read. The read starts at 23:00Z: one
+        # hour before the UTC day of the hour before the judged interval.
+        eleven_pm = 15 * 3600  # T0 is 08:00Z
+        longest, shortest = self.uncertain_for(eleven_pm), self.uncertain_for(eleven_pm - 300)
+        self.assertLessEqual(longest, 26 * 3600 + 600)
+        self.assertLessEqual(shortest, 2 * 3600 + 1200)
 
 
 class PagingTiming(Runner):
