@@ -93,6 +93,7 @@ import argparse
 import fcntl
 import hashlib
 import ipaddress
+import itertools
 import json
 import os
 import pwd
@@ -1287,8 +1288,9 @@ def _engine(cmd: list[str], name: str) -> tuple[str | None, str | None]:
 # it is no error; the notice with a count comes with a later line. Lines
 # are therefore paired per group (same user, address and identity, each within
 # 2 s of the next), and only a group that is complete is judged: as many
-# connection lines as audit lines, and all audit lines naming the same uid and
-# node. Every other login is an error that names no device, whatever account it
+# connection lines as audit lines, each connection line with its own audit
+# line within 2 s, and all audit lines naming the same uid and node. Every
+# other login is an error that names no device, whatever account it
 # used and whether or not it was declared. Equal counts prove nothing while
 # both formats are being dropped, so such a group is an error too.
 TS_CONN_RE = re.compile(r'^ssh-session\((?P<sid>[A-Za-z0-9_.-]+)\): handling new SSH connection from '
@@ -1341,7 +1343,9 @@ def sessions_scan(entries: list[dict], *, diag_uid: str, now: float, known=(), d
     tag, oldest first). Returns hits, declared (one per covered session),
     refused declarations and errors. Each error carries `t`, the entry's
     microsecond time (None when the entry has none), so the caller counts it
-    once, in the run that judges that time."""
+    once, in the run that judges that time. An uncertain login also carries
+    `times`, the times of all its lines: it counts in every run that judges
+    one of them."""
     conns, audits, done, decls, refused, errors = [], [], {}, [], [], []
     limits = {"connection": [], "audit": []}
 
@@ -1405,15 +1409,20 @@ def sessions_scan(entries: list[dict], *, diag_uid: str, now: float, known=(), d
         cs = [x for x in g if "sid" in x]
         as_ = [x for x in g if "sid" not in x]
         blind = all(any(lo <= g[-1]["t"] and g[0]["t"] <= hi for lo, hi in gaps[kind]) for kind in gaps)
-        if len(cs) == len(as_) and len({(x["uid"], x["node"]) for x in as_}) == 1 and not blind:
+        # Both lists are in time order, so if any one-to-one pairing within the
+        # window exists, first with first, second with second is one.
+        paired = len(cs) == len(as_) and all(abs(c["t"] - x["t"]) <= PAIR_WINDOW_US for c, x in zip(cs, as_))
+        if paired and len({(x["uid"], x["node"]) for x in as_}) == 1 and not blind:
             for c in cs:
                 sessions.append({"start": c["t"], "sid": c["sid"], "user": c["user"], "uid": as_[0]["uid"],
                                  "ip": c["ip"], "ts_user": c["ts_user"], "node": as_[0]["node"]})
             continue
         # One error per login: at least as many as the longer of the two lists.
-        for x in max(cs, as_, key=len):
-            error(x["t"], "a login cannot be named: its log lines are incomplete",
-                  uncertain=True, root=x["user"] == "root")
+        # Together their times hold every line of the group.
+        for pair in itertools.zip_longest(cs, as_):
+            lines = [x for x in pair if x is not None]
+            error(lines[0]["t"], "a login cannot be named: its log lines are incomplete",
+                  uncertain=True, root=lines[0]["user"] == "root", times=[x["t"] for x in lines])
     sessions.sort(key=lambda x: x["start"])
 
     # Accept declarations: one open at a time, EXPECT_PER_DAY per UTC day.
@@ -1509,10 +1518,20 @@ def _cmd_sessions(a) -> int:
     decl_path = os.path.join(a.state_dir, "sessions.last-declared")
     notes_path = os.path.join(a.state_dir, "sessions-declared.jsonl")
     saved = _read_text(ckpt_path)
-    ckpt = int(float(saved)) if saved else int(now)
+    errors = []
+    ckpt = int(now)
+    if saved is not None:
+        try:
+            ckpt = int(float(saved))
+        except (ValueError, OverflowError):
+            ckpt = None
+        if ckpt is None or ckpt > int(now):
+            # It cannot say what was judged, so the last day is judged again:
+            # a session may page twice, but none is skipped.
+            errors.append("checkpoint is not a past time: judging the last day again")
+            ckpt = int(now) - SESSIONS_MAX_GAP
     cut = max(ckpt, int(now - a.settle))
     lo = max(ckpt, int(now) - SESSIONS_MAX_GAP)
-    errors = []
     if lo > ckpt:
         errors.append(f"checkpoint is {int(now) - ckpt}s old: sessions before @{lo} were not judged")
     # Read whole the UTC day of any declaration that can still be open at lo
@@ -1558,7 +1577,8 @@ def _cmd_sessions(a) -> int:
     def judged(x):
         return lo <= x["at"] < cut
 
-    new_errors = [x for x in r["errors"] if x["t"] is None or lo <= x["t"] // 1_000_000 < cut]
+    new_errors = [x for x in r["errors"] if x["t"] is None
+                  or any(lo <= t // 1_000_000 < cut for t in x.get("times", [x["t"]]))]
     errors += [x["msg"] for x in new_errors if not x.get("uncertain")]
     # Logins with incomplete lines are told as one line: how many, and whether
     # root is among them. Never which device: that would be a guess.
