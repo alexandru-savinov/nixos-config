@@ -93,6 +93,7 @@ import argparse
 import fcntl
 import hashlib
 import ipaddress
+import itertools
 import json
 import os
 import pwd
@@ -1282,10 +1283,22 @@ def _engine(cmd: list[str], name: str) -> tuple[str | None, str | None]:
 # within 2 s) and every audit line must parse and pair, or it is an evaluator
 # error. An error is held like a hit, so a changed log format pages through
 # the health contract, while hits found in the same run still page.
+# tailscaled can drop its own lines and logs a [RATELIMIT] notice about it.
+# The notice without a count comes before anything is lost, so for audit lines
+# it is no error; the notice with a count comes with a later line. Lines
+# are therefore paired per group (same user, address and identity, each within
+# 2 s of the next), and only a group that is complete is judged: as many
+# connection lines as audit lines, each connection line with its own audit
+# line within 2 s, and all audit lines naming the same uid and node. Every
+# other login is an error that names no device, whatever account it
+# used and whether or not it was declared. Equal counts prove nothing while
+# both formats are being dropped, so such a group is an error too.
 TS_CONN_RE = re.compile(r'^ssh-session\((?P<sid>[A-Za-z0-9_.-]+)\): handling new SSH connection from '
                         r'(?P<ts_user>\S+) \((?P<ip>[0-9a-fA-F.:]+)\) to ssh-user "(?P<user>[^"]+)"$')
 TS_AUDIT_RE = re.compile(r'^audit: SSH login: user=(?P<user>\S+) uid=(?P<uid>\d+) from=(?P<ip>[0-9a-fA-F.:]+) '
                          r'ts_user=(?P<ts_user>\S+) node=(?P<node>\S+)$')
+# The format text is printed with Go's %q, so quotes in it are escaped.
+TS_LIMIT_RE = re.compile(r'^\[RATELIMIT\] format\("(?P<format>(?:[^"\\]|\\.)*)"\)(?: \((?P<count>\d+) dropped\))?$')
 TS_DONE_RE = re.compile(r'^ssh-session\((?P<sid>[A-Za-z0-9_.-]+)\): Session complete$')
 # Same grammar as the expect verb in hosts/sancta-choir/choir-diag.sh. Every
 # diag request is logged before it is validated, so this match is the gate.
@@ -1300,16 +1313,44 @@ def _tailscaled_line(e: dict) -> bool:
             and e.get("_TRANSPORT") == "stdout")
 
 
+def _limited_kind(fmt: str) -> str | None:
+    """Which of the two paired lines a rate-limited log format belongs to."""
+    if "new SSH connection" in fmt:
+        return "connection"
+    if "SSH login" in fmt or fmt.startswith("audit:"):
+        return "audit"
+    return None
+
+
+def _drop_intervals(notices: list[tuple[int, bool]]) -> list[tuple[float, float]]:
+    """[(from, to)] in which a format was dropped, from its notices (time, has
+    a count) in time order. A missing start or end leaves that side open."""
+    out, start, seen_any = [], None, False
+    for t, ended in notices:
+        if ended:
+            out.append((start if start is not None else (out[-1][1] if seen_any else float("-inf")), t))
+            start = None
+        elif start is None:
+            start = t
+        seen_any = True
+    if start is not None:
+        out.append((start, float("inf")))
+    return out
+
+
 def sessions_scan(entries: list[dict], *, diag_uid: str, now: float, known=(), declarer=()) -> dict:
     """Classify journald JSON entries (tailscaled.service and the choir-diag
     tag, oldest first). Returns hits, declared (one per covered session),
     refused declarations and errors. Each error carries `t`, the entry's
     microsecond time (None when the entry has none), so the caller counts it
-    once, in the run that judges that time."""
+    once, in the run that judges that time. An uncertain login also carries
+    `times`, the times of all its lines: it counts in every run that judges
+    one of them."""
     conns, audits, done, decls, refused, errors = [], [], {}, [], [], []
+    limits = {"connection": [], "audit": []}
 
-    def error(t, msg):
-        errors.append({"t": t, "msg": msg})
+    def error(t, msg, **more):
+        errors.append({"t": t, "msg": msg, **more})
 
     for e in entries:
         msg = e.get("MESSAGE")
@@ -1333,7 +1374,14 @@ def sessions_scan(entries: list[dict], *, diag_uid: str, now: float, known=(), d
             # for non-printable text: unreadable, so possibly a session.
             error(t, "tailscaled entry with a non-text MESSAGE")
             continue
-        if (m := TS_CONN_RE.match(msg)):
+        if (m := TS_LIMIT_RE.match(msg)) and (kind := _limited_kind(m["format"])):
+            count = m["count"]
+            limits[kind].append((t, count is not None))
+            if count is not None:
+                error(t, f"tailscaled rate limit: {count} dropped {kind} line(s)")
+            elif kind == "connection":
+                error(t, "tailscaled rate limit: connection lines may be dropped from here")
+        elif (m := TS_CONN_RE.match(msg)):
             conns.append({"t": t, **m.groupdict()})
         elif (m := TS_AUDIT_RE.match(msg)):
             audits.append({"t": t, **m.groupdict()})
@@ -1342,28 +1390,40 @@ def sessions_scan(entries: list[dict], *, diag_uid: str, now: float, known=(), d
         elif "SSH login" in msg or "new SSH connection" in msg or msg.startswith("audit:"):
             error(t, f"unreadable tailscaled session line: {msg[:160]!r}")
 
-    # Pair every connection with exactly one audit line, and the reverse.
-    used = set()
+    # Pair connection and audit lines group by group; see the rule above.
+    gaps = {kind: _drop_intervals(seen) for kind, seen in limits.items()}
+    keyed = {}
+    for x in conns + audits:
+        keyed.setdefault((x["user"], x["ip"], x["ts_user"]), []).append(x)
+    groups = []
+    for lines in keyed.values():
+        lines.sort(key=lambda x: x["t"])
+        last = None
+        for x in lines:
+            if last is None or x["t"] - last > PAIR_WINDOW_US:
+                groups.append([])
+            groups[-1].append(x)
+            last = x["t"]
     sessions = []
-    for c in conns:
-        match = None
-        for i, a in enumerate(audits):
-            if i in used:
-                continue
-            if (a["user"], a["ip"], a["ts_user"]) == (c["user"], c["ip"], c["ts_user"]) \
-                    and abs(a["t"] - c["t"]) <= PAIR_WINDOW_US:
-                match = i
-                break
-        if match is None:
-            error(c["t"], f"connection {c['sid']} has no matching audit line")
+    for g in groups:
+        cs = [x for x in g if "sid" in x]
+        as_ = [x for x in g if "sid" not in x]
+        blind = all(any(lo <= g[-1]["t"] and g[0]["t"] <= hi for lo, hi in gaps[kind]) for kind in gaps)
+        # Both lists are in time order, so if any one-to-one pairing within the
+        # window exists, first with first, second with second is one.
+        paired = len(cs) == len(as_) and all(abs(c["t"] - x["t"]) <= PAIR_WINDOW_US for c, x in zip(cs, as_))
+        if paired and len({(x["uid"], x["node"]) for x in as_}) == 1 and not blind:
+            for c in cs:
+                sessions.append({"start": c["t"], "sid": c["sid"], "user": c["user"], "uid": as_[0]["uid"],
+                                 "ip": c["ip"], "ts_user": c["ts_user"], "node": as_[0]["node"]})
             continue
-        used.add(match)
-        a = audits[match]
-        sessions.append({"start": c["t"], "sid": c["sid"], "user": c["user"], "uid": a["uid"],
-                         "ip": c["ip"], "ts_user": c["ts_user"], "node": a["node"]})
-    for i, a in enumerate(audits):
-        if i not in used:
-            error(a["t"], f"audit line at {a['t']} without a connection line")
+        # One error per login: at least as many as the longer of the two lists.
+        # Together their times hold every line of the group.
+        for pair in itertools.zip_longest(cs, as_):
+            lines = [x for x in pair if x is not None]
+            error(lines[0]["t"], "a login cannot be named: its log lines are incomplete",
+                  uncertain=True, root=lines[0]["user"] == "root", times=[x["t"] for x in lines])
+    sessions.sort(key=lambda x: x["start"])
 
     # Accept declarations: one open at a time, EXPECT_PER_DAY per UTC day.
     hits, accepted, per_day = [], [], {}
@@ -1457,11 +1517,30 @@ def _cmd_sessions(a) -> int:
     err_path = os.path.join(a.state_dir, "sessions.last-error")
     decl_path = os.path.join(a.state_dir, "sessions.last-declared")
     notes_path = os.path.join(a.state_dir, "sessions-declared.jsonl")
-    saved = _read_text(ckpt_path)
-    ckpt = int(float(saved)) if saved else int(now)
+    known_day_path = os.path.join(a.state_dir, "sessions.known-day")
+    errors = []
+    left = [known_day_path, hit_path, err_path, decl_path, notes_path,
+            os.path.join(a.state_dir, "sessions-known-daily.jsonl")]
+    try:
+        saved = _read_text(ckpt_path)
+        # Exactly what a run writes: a whole number, checked before converting.
+        usable = saved is not None and re.fullmatch(r"[0-9]+", saved) is not None
+        ckpt = int(saved) if usable else None
+        usable = usable and ckpt <= int(now)
+    except ValueError:  # not even text, or far too long a number
+        saved, usable = "", False
+    if saved is None and not any(os.path.lexists(p) for p in left):
+        # The first run. Its checkpoint is written before anything else, so a
+        # first run that stops early is not read as a lost checkpoint later.
+        ckpt = int(now)
+        _write_durably(ckpt_path, f"{ckpt}\n")
+    elif not usable:
+        # It cannot say what was judged, so the last day is judged again: a
+        # session may page twice, but none is skipped.
+        errors.append("checkpoint is missing or not a past time: judging the last day again")
+        ckpt = int(now) - SESSIONS_MAX_GAP
     cut = max(ckpt, int(now - a.settle))
     lo = max(ckpt, int(now) - SESSIONS_MAX_GAP)
-    errors = []
     if lo > ckpt:
         errors.append(f"checkpoint is {int(now) - ckpt}s old: sessions before @{lo} were not judged")
     # Read whole the UTC day of any declaration that can still be open at lo
@@ -1471,7 +1550,6 @@ def _cmd_sessions(a) -> int:
     since = first - (first % 86400) - SESSIONS_LOOKBACK
     # Once per UTC day the previous day's known logins are counted, so the
     # read also covers that whole day until it has been summarised.
-    known_day_path = os.path.join(a.state_dir, "sessions.known-day")
     today = int(now) - int(now) % 86400
     prev = today - 86400
     done_day = _read_text(known_day_path)
@@ -1507,7 +1585,16 @@ def _cmd_sessions(a) -> int:
     def judged(x):
         return lo <= x["at"] < cut
 
-    errors += [x["msg"] for x in r["errors"] if x["t"] is None or lo <= x["t"] // 1_000_000 < cut]
+    new_errors = [x for x in r["errors"] if x["t"] is None
+                  or any(lo <= t // 1_000_000 < cut for t in x.get("times", [x["t"]]))]
+    errors += [x["msg"] for x in new_errors if not x.get("uncertain")]
+    # Logins with incomplete lines are told as one line: how many, and whether
+    # root is among them. Never which device: that would be a guess.
+    unnamed = [x for x in new_errors if x.get("uncertain")]
+    if unnamed:
+        root = "yes" if any(x["root"] for x in unnamed) else "no"
+        errors.append(f"at least {len(unnamed)} login(s) cannot be named (root? {root}): "
+                      "their log lines are incomplete")
     new_hits = [h for h in r["hits"] if judged(h)]
     for h in new_hits:
         _log("ALARM session " + json.dumps(h, sort_keys=True))

@@ -40,7 +40,7 @@ IP = "100.64.0.9"
 
 
 def at(seconds):
-    return str((T0 + seconds) * 1_000_000)
+    return str(int((T0 + seconds) * 1_000_000))
 
 
 def ts(seconds, message, sender="0", transport="stdout"):
@@ -219,6 +219,139 @@ class FormatDrift(unittest.TestCase):
 KNOWN = (f"sancta:{NODE}:{TS_USER}",)
 
 
+AUDIT_FORMAT = "audit: SSH login: user=%s uid=%s from=%s ts_user=%s node=%s"
+CONN_FORMAT = 'ssh-session(%s): handling new SSH connection from %s (%s) to ssh-user %q'
+
+
+def notice(seconds, fmt=AUDIT_FORMAT, dropped=None):
+    """tailscaled's own notice about dropped lines, without or with a count."""
+    text = '[RATELIMIT] format("%s")' % fmt.replace('"', '\\"')
+    return [ts(seconds, text if dropped is None else f"{text} ({dropped} dropped)")]
+
+
+def without(lines, part):
+    return [e for e in lines if part not in e["MESSAGE"]]
+
+
+def partly_logged(user="root", start=0):
+    """One whole login, then three logins of which two lost their audit line."""
+    return (session(start, sid="kept", user=user) + notice(start + 1)
+            + without(session(start + 10, sid="lost1", user=user), "audit:")
+            + without(session(start + 10, sid="lost2", user=user), "audit:")
+            + notice(start + 11, dropped=2) + session(start + 11, sid="after", user=user))
+
+
+def uncertain(r):
+    return [e for e in r["errors"] if e.get("uncertain")]
+
+
+class RateLimited(unittest.TestCase):
+    """tailscaled can drop its own lines. What is left must never be
+    completed by a guess: a login is judged by its own lines or is an error."""
+
+    def test_dropped_lines_are_an_error_with_the_count(self):
+        r = scan(partly_logged())
+        self.assertTrue(any("rate limit" in e["msg"] and "2 dropped" in e["msg"] for e in r["errors"]), r["errors"])
+        self.assertFalse(any("unreadable" in e["msg"] for e in r["errors"]), r["errors"])
+
+    def test_no_login_borrows_an_audit_line(self):
+        r = scan(partly_logged())
+        named = {x["sid"] for x in r["hits"] + r["declared"]}
+        self.assertEqual(named, {"kept"}, "the login before the gap is certain, the three around it are not")
+        self.assertEqual(len(uncertain(r)), 3)
+
+    def test_an_uncertain_login_that_is_not_root_is_an_error_too(self):
+        u = uncertain(scan(partly_logged(user="alice")))
+        self.assertEqual([e["root"] for e in u], [False] * 3)
+        self.assertEqual([e["root"] for e in uncertain(scan(partly_logged()))], [True] * 3)
+
+    def test_a_declaration_does_not_quiet_uncertain_logins(self):
+        r = scan([expect(-5, 30)], partly_logged())
+        self.assertEqual({d["sid"] for d in r["declared"]}, {"kept"})
+        self.assertEqual(len(uncertain(r)), 3)
+
+    def test_a_later_whole_login_that_carries_the_count_is_judged(self):
+        # The count comes with the next login, which can be hours later. Its
+        # own two lines are complete, so it is a normal hit.
+        r = scan(notice(1), notice(7200, dropped=4), session(7200, sid="later"))
+        self.assertEqual([h["sid"] for h in r["hits"]], ["later"])
+        self.assertEqual(uncertain(r), [])
+        self.assertTrue(any("4 dropped" in e["msg"] for e in r["errors"]))
+
+    def test_dropped_connection_lines_leave_audit_lines_uncertain(self):
+        r = scan(notice(0, CONN_FORMAT), without(session(1, sid="x"), "handling new"), notice(2, CONN_FORMAT, 1))
+        self.assertEqual(r["hits"], [])
+        self.assertEqual(len(uncertain(r)), 1)
+
+    def test_equal_counts_prove_nothing_while_both_formats_are_dropped(self):
+        # One login lost its audit line, another its connection line: one of
+        # each is left and they must not be joined.
+        lines = (without(session(1, sid="a"), "audit:"), without(session(1, sid="b"), "handling new"))
+        r = scan(notice(0), notice(0, CONN_FORMAT), *lines, notice(2, dropped=1), notice(2, CONN_FORMAT, 1))
+        self.assertEqual(r["hits"], [])
+        self.assertTrue(uncertain(r))
+        # The same while neither format has been logged again yet, and when
+        # the start of the dropping lies before what was read.
+        for part in ((notice(0), notice(0, CONN_FORMAT), *lines),
+                     (*lines, notice(2, dropped=1), notice(2, CONN_FORMAT, 1))):
+            r = scan(*part)
+            self.assertEqual(r["hits"], [])
+            self.assertTrue(uncertain(r))
+
+    def test_audit_lines_that_disagree_are_not_assigned(self):
+        r = scan(session(0, sid="a"), session(0, sid="b", node="other.example-tailnet.ts.net."))
+        self.assertEqual(r["hits"], [])
+        self.assertEqual(len(uncertain(r)), 2)
+
+    def test_two_whole_logins_together_are_both_judged(self):
+        r = scan(session(0, sid="a"), session(0, sid="b"))
+        self.assertEqual({h["sid"] for h in r["hits"]}, {"a", "b"})
+        self.assertEqual(r["errors"], [])
+
+    def test_a_notice_before_anything_is_lost_is_no_error(self):
+        # The notice without a count comes before anything is lost.
+        r = scan(session(0, sid="a"), session(1, sid="b"), notice(1))
+        self.assertEqual(r["errors"], [])
+        self.assertEqual(len(r["hits"]), 2)
+
+    def test_whole_logins_in_a_row_longer_than_the_pairing_window_are_all_judged(self):
+        r = scan(*[session(i, sid=f"s{i}") for i in range(5)], notice(4))
+        self.assertEqual(r["errors"], [])
+        self.assertEqual([h["sid"] for h in r["hits"]], [f"s{i}" for i in range(5)])
+
+    def test_every_login_needs_an_audit_line_within_the_pairing_window(self):
+        for user, uid, opened in (("root", "0", [expect(-5, 30)]), ("sancta", "993", [])):
+            first, second = session(0, sid="a", user=user, uid=uid), session(3, sid="b", user=user, uid=uid)
+            lines = first[:1] + [{**second[0], "__REALTIME_TIMESTAMP": at(1.5)}] + second[2:] * 2
+            r = scan_known(opened, lines)
+            self.assertEqual((r["hits"], r["declared"]), ([], []), user)
+            self.assertEqual(len(uncertain(r)), 2, user)
+
+    def test_audit_lines_a_little_later_than_their_logins_still_pair(self):
+        a, b = session(0, sid="a"), session(1, sid="b")
+        r = scan(a[:1], b[:1], [{**a[2], "__REALTIME_TIMESTAMP": at(1.5)}, {**b[2], "__REALTIME_TIMESTAMP": at(3)}])
+        self.assertEqual(r["errors"], [])
+        self.assertEqual([h["sid"] for h in r["hits"]], ["a", "b"])
+
+    def test_connection_lines_that_may_be_dropped_are_an_error_at_once(self):
+        # Without its connection line a login whose audit line is dropped too
+        # would leave no trace at all.
+        self.assertTrue(any("rate limit" in e["msg"] for e in scan(notice(0, CONN_FORMAT))["errors"]))
+
+    def test_another_format_changes_nothing(self):
+        r = scan(session(0, sid="a"), notice(1, "netcheck: %s"), notice(2, "netcheck: %s", 9))
+        self.assertEqual(r["errors"], [])
+        self.assertEqual([h["sid"] for h in r["hits"]], ["a"])
+
+    def test_a_notice_from_another_sender_is_ignored(self):
+        line = notice(0, dropped=3)[0]
+        self.assertEqual(scan([{**line, "_UID": "1002"}])["errors"], [])
+        self.assertTrue(scan([line])["errors"])
+
+    def test_a_notice_in_a_changed_wording_is_an_error(self):
+        self.assertTrue(scan([ts(0, "[RATELIMIT] audit: SSH login suppressed 3 times")])["errors"])
+
+
 def scan_known(*groups):
     entries = []
     for g in groups:
@@ -300,6 +433,103 @@ class Runner(unittest.TestCase):
         if not os.path.exists(path):
             return []
         return [json.loads(x) for x in open(path)]
+
+    def test_incomplete_lines_on_both_sides_of_the_checkpoint_are_an_error(self):
+        # The run that judges a line reports it, whichever side has more lines.
+        audit, conn = session(199)[2:], session(201, sid="x")[:1]
+        conns, late = session(199, sid="y")[:1] + session(199, sid="z")[:1], session(201)[2:]
+        for before, after in ((audit * 2, conn), (conns, late)):
+            with self.subTest(before=len(before), after=len(after)):
+                self.tearDown()
+                self.setUp()
+                self.assertEqual(self.run_at(200), 0)
+                self.write(before, after)
+                self.assertEqual(self.run_at(500), 2)
+
+    def test_an_unusable_checkpoint_is_an_error_and_the_last_day_is_judged(self):
+        for text in ("", "\n", "soon\n", "inf\n", f"{T0 + 10**6}\n", f"{T0 + 501}\n",
+                     f"{T0 + 500}.5\n", f"{T0 + 300}.0\n", f"+{T0 + 300}\n", "-1\n", "1_0\n", "\u0661\n"):
+            with self.subTest(text=text):
+                self.tearDown()
+                self.setUp()
+                self.run_at(200)
+                path = os.path.join(self.state, "sessions.checkpoint")
+                with open(path, "w") as f:
+                    f.write(text)
+                self.write(session(250))
+                self.assertEqual(self.run_at(500), 3)
+                self.assertEqual(open(path).read().strip(), str(T0 + 380))
+                self.assertEqual(self.run_at(500 + 901), 0, "it recovers by itself")
+
+    def test_a_checkpoint_that_is_no_text_or_gone_is_treated_the_same(self):
+        for data in (b"\xff\xfe\x00", None):
+            with self.subTest(data=data):
+                self.tearDown()
+                self.setUp()
+                self.run_at(200)
+                path = os.path.join(self.state, "sessions.checkpoint")
+                os.remove(path)
+                if data is not None:
+                    with open(path, "wb") as f:
+                        f.write(data)
+                self.write(session(250))
+                self.assertEqual(self.run_at(500), 3)
+                self.assertEqual(open(path).read().strip(), str(T0 + 380))
+                self.assertEqual(self.run_at(500 + 901), 0, "it recovers by itself")
+
+    def test_any_file_left_by_an_earlier_run_means_the_checkpoint_was_lost(self):
+        for name in ("sessions.known-day", "sessions.last-hit", "sessions.last-error",
+                     "sessions.last-declared", "sessions-declared.jsonl", "sessions-known-daily.jsonl"):
+            with self.subTest(name=name):
+                self.tearDown()
+                self.setUp()
+                with open(os.path.join(self.state, name), "w") as f:
+                    f.write("" if name.endswith("jsonl") else f"{T0 - 86400}\n")
+                self.write(session(250))
+                self.assertEqual(self.run_at(500), 3)
+                self.assertEqual(self.run_at(500 + 901), 0, "it recovers by itself")
+
+    def test_a_first_run_that_cannot_write_its_checkpoint_skips_nothing(self):
+        # Only the error is on disk then. The next run cannot tell this from a
+        # lost checkpoint, so it says so and judges the last day.
+        write = sva._write_durably
+
+        def refuse(path, text):
+            if path.endswith("sessions.checkpoint"):
+                raise OSError("no space")
+            write(path, text)
+        with unittest.mock.patch.object(sva, "_write_durably", refuse):
+            self.assertEqual(self.run_at(200), 6)
+        self.assertEqual(os.listdir(self.state), ["sessions.last-error"])
+        self.write(session(250))
+        self.assertEqual(self.run_at(500), 3)
+        self.assertEqual(self.run_at(500 + 901), 0, "it recovers by itself")
+
+    def test_a_first_run_that_stops_early_is_still_the_first_run(self):
+        # It stops after each of its two first writes: the next run must not
+        # take what is there for a lost checkpoint and judge the old session.
+        write = sva._write_durably
+        for stop in ("after one file", "after both files"):
+            with self.subTest(stop=stop):
+                self.tearDown()
+                self.setUp()
+                written = []
+
+                def once(path, text):
+                    if written and stop == "after one file" and not path.endswith("last-error"):
+                        raise OSError("stopped")
+                    written.append(os.path.basename(path))
+                    write(path, text)
+                self.write(session(100))
+                with unittest.mock.patch.object(sva, "_write_durably", once), \
+                        unittest.mock.patch.object(sva, "_engine", side_effect=RuntimeError("stopped")):
+                    self.assertEqual(self.run_at(200), 6)
+                self.write(session(100), session(250))
+                with unittest.mock.patch.object(sva, "_log") as log:
+                    self.run_at(500)
+                logged = [c.args[0] for c in log.call_args_list]
+                self.assertEqual(len([x for x in logged if x.startswith("ALARM session ")]), 1, logged)
+                self.assertFalse([x for x in logged if "last day" in x], logged)
 
     def test_first_run_takes_a_baseline_and_pages_nothing_old(self):
         self.write(session(100))
@@ -577,6 +807,66 @@ class Runner(unittest.TestCase):
         since = [x for x in args if x.startswith("--since=@")]
         self.assertEqual(len(since), 1)
         self.assertLessEqual(int(since[0].split("@")[1]), T0 + 200 - 3600)
+
+
+class RateLimitedRunner(Runner):
+    """What the owner's log says about incomplete lines, through cmd_sessions."""
+
+    def logged(self, seconds):
+        with unittest.mock.patch.object(sva, "_log") as log:
+            code = self.run_at(seconds)
+        return code, [c.args[0] for c in log.call_args_list]
+
+    def test_one_line_counts_the_logins_and_names_nobody(self):
+        self.run_at(0)
+        self.write(without(session(100, sid="lost1"), "audit:"), without(session(100, sid="lost2"), "audit:"),
+                   notice(101, dropped=2), session(101, sid="after"))
+        code, lines = self.logged(400)
+        self.assertEqual(code, 2, "an error and no hit")
+        told = [x for x in lines if "cannot be named" in x]
+        self.assertEqual(len(told), 1, lines)
+        self.assertIn("3 login(s) cannot be named (root? yes)", told[0])
+        for word in (NODE.rstrip("."), IP, TS_USER, "lost1", "after"):
+            self.assertFalse([x for x in lines if word in x], word)
+
+    def test_a_login_that_is_not_root_says_so(self):
+        self.run_at(0)
+        self.write(without(session(100, sid="lost1", user="alice"), "audit:"))
+        code, lines = self.logged(400)
+        self.assertEqual(code, 2)
+        self.assertTrue([x for x in lines if "1 login(s) cannot be named (root? no)" in x], lines)
+
+    def test_a_whole_login_outside_the_gap_still_pages(self):
+        self.run_at(0)
+        self.write(partly_logged(start=100), session(200, sid="alone"))
+        code, lines = self.logged(500)
+        self.assertEqual(code, 3)
+        hits = [x for x in lines if x.startswith("ALARM session")]
+        self.assertEqual(len(hits), 2, "the login before the gap and the one long after it")
+
+    def uncertain_for(self, notice_at):
+        """Seconds from two notices without a closing line to the first run that
+        judges a whole login again."""
+        self.tearDown()
+        self.setUp()
+        self.run_at(notice_at - 300)
+        lines = [notice(notice_at), notice(notice_at, CONN_FORMAT)]
+        for now in range(notice_at + 300, notice_at + 3 * 86400, 300):
+            login = session(now - 150, sid=f"s{now}")
+            self.write(*lines, login)
+            with unittest.mock.patch.object(sva, "_log") as log:
+                self.run_at(now)
+            if any(c.args[0].startswith("ALARM session ") for c in log.call_args_list):
+                return now - notice_at
+        return None
+
+    def test_open_notices_end_with_the_read_window(self):
+        # They count only while they are read. The read starts at 23:00Z: one
+        # hour before the UTC day of the hour before the judged interval.
+        eleven_pm = 15 * 3600  # T0 is 08:00Z
+        longest, shortest = self.uncertain_for(eleven_pm), self.uncertain_for(eleven_pm - 300)
+        self.assertLessEqual(longest, 26 * 3600 + 600)
+        self.assertLessEqual(shortest, 2 * 3600 + 1200)
 
 
 class PagingTiming(Runner):
