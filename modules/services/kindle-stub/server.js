@@ -7,6 +7,7 @@
 //   READER_DIR     generated shelf (shelf.html, b-<slug>.html, books.json, book/*.html)
 //   WIFISTUB       file with the UUID body the Kindle Wi-Fi check expects
 //   IMG_DIR        directory with the JPEG pictures books.json lists as imgs (read per request)
+// The font test page (fonts.html) and its files (font/) are in READER_DIR too, loaded at start.
 // The PNG figures books.json lists as figs are in READER_DIR/img (in the store) and loaded at start.
 //   SUBNET_PREFIX  e.g. "192.168.30." for the /check page
 "use strict";
@@ -51,6 +52,11 @@ for (const bk of JSON.parse(fs.readFileSync(path.join(READER_DIR, "books.json"),
     PAGES.set(id, fs.readFileSync(path.join(READER_DIR, "book", id + ".html"), "utf8"));
   }
 }
+
+// "/fonts" and "/font/<name>": exactly these files.
+const FONT_PAGE = fs.readFileSync(path.join(READER_DIR, "fonts.html"));
+const FONTS = new Map(["literata-regular.ttf", "literata-italic.ttf", "literata-ofl.txt", "bitter-regular.ttf", "bitter-italic.ttf", "bitter-ofl.txt"]
+  .map(function (f) { return [f, fs.readFileSync(path.join(READER_DIR, "font", f))]; }));
 
 const CH_RE = /^([12]|d|t|f)-[0-9]{1,2}$/;
 const F_RE = /^(0(\.[0-9]{1,4})?|1(\.0{1,4})?)$/; // 0..1, at most 4 decimals
@@ -141,6 +147,12 @@ const server = http.createServer(function (q, r) {
       r.writeHead(404);
       r.end();
     }
+  } else if (p === "/fonts") {
+    send(r, 200, FONT_PAGE);
+  } else if ((m = /^\/font\/([a-z-]{1,32}\.(ttf|txt))$/.exec(p)) && FONTS.has(m[1])) {
+    const font = FONTS.get(m[1]);
+    r.writeHead(200, { "Content-Type": m[2] === "ttf" ? "font/ttf" : "text/plain; charset=utf-8", "Content-Length": font.length, "Cache-Control": "max-age=604800" });
+    r.end(font);
   } else if (p === "/pos") {
     const pos = qi < 0 ? null : parsePos(url.slice(qi + 1));
     if (!pos) {

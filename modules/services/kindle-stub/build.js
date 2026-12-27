@@ -4,11 +4,12 @@
 //   «Приключения Тома Сойера» (Twain, tr. Engelhardt 1911, PD-old)
 //   Flatland (Abbott 1884, 2nd ed., Project Gutenberg #201 text, the author's figures)
 // usage: node build.js <page.tpl.html> <outdir> <kapitan.wiki> <dochka.wiki> <pictures.json> <tom.wiki>
-//                      <flatland.txt> <flatland-images-dir>
+//                      <flatland.txt> <flatland-images-dir> <fonts-dir>
 //
 // Output: book/<id>.html per chapter and contents page, b-<slug>.html (resume) per book,
 // shelf.html ("/"), and books.json, which tells the server which ids exist, where
-// each book's position is saved, and which pictures it may serve.
+// each book's position is saved, and which pictures it may serve. Besides the books:
+// fonts.html ("/fonts", a page to compare fonts on the Kindle) and its files in font/.
 //
 // pictures.json: { <slug>: { cover, pictures: [{ chapter, img, anchor, caption, credit }] } }.
 // Each picture goes right after the paragraph of its chapter whose text ends with `anchor`
@@ -56,7 +57,7 @@ function modernizeRussian(text, undecided) {
 module.exports = { modernizeRussian };
 if (require.main !== module) return;
 
-const [tplPath, out, kapitanPath, dochkaPath, picsPath, tomPath, flatlandPath, flatlandImgs] = process.argv.slice(2);
+const [tplPath, out, kapitanPath, dochkaPath, picsPath, tomPath, flatlandPath, flatlandImgs, fontsDir] = process.argv.slice(2);
 const PICS = JSON.parse(fs.readFileSync(picsPath, "utf8"));
 const tpl = fs.readFileSync(tplPath, "utf8");
 
@@ -685,6 +686,76 @@ shelf += "];function ls(k){try{return localStorage.getItem(k)}catch(e){return nu
   "if(c&&L[c])document.getElementById(\"at-\"+B[i][0]).innerHTML=\"&#9656; читаете: \"+L[c]+(f>=0&&f<=1?\", \"+Math.round(f*100)+\"%\":\"\")}" +
   "})();</script></body></html>";
 fs.writeFileSync(path.join(out, "shelf.html"), shelf);
+
+// "/fonts" -> one paragraph in the reader's present font and in two candidates, at the reader's
+// default size and line height. The page scrolls, unlike a chapter, and nothing links to it.
+// The line under a candidate says whether its font loaded; until the script has measured that,
+// it says that it could not be checked. ES5 only, as in page.tpl.html.
+const FONT_FILES = ["literata-regular.ttf", "literata-italic.ttf", "literata-ofl.txt", "bitter-regular.ttf", "bitter-italic.ttf", "bitter-ofl.txt"];
+const FONT_SAMPLE = "<p>Делать было нечего.";
+const sample = books.find(b => b.slug === "dochka").chapters.flatMap(c => c.paras).filter(h => h.startsWith(FONT_SAMPLE));
+if (sample.length !== 1) throw new Error("fonts: the sample paragraph matches " + sample.length + " times");
+const face = (name, file, style) => '@font-face { font-family: "' + name + '"; font-style: ' + style +
+  "; font-weight: normal; src: url(/font/" + file + ') format("truetype"); }\n';
+const candidate = (letter, id, name) => "<h2>" + letter + ". " + name + "</h2>\n" +
+  '<div class="s ' + letter.toLowerCase() + '">' + sample[0] + "</div>\n" +
+  '<p class="st" id="st-' + id + '">Проверить, загрузился ли шрифт, не удалось.</p>\n';
+fs.writeFileSync(path.join(out, "fonts.html"), '<!DOCTYPE html>\n<html><head><meta charset="utf-8">\n' +
+  '<meta name="viewport" content="width=device-width, initial-scale=1">\n<title>Шрифты</title>\n<style>\n' +
+  face("NV Literata", "literata-regular.ttf", "normal") + face("NV Literata", "literata-italic.ttf", "italic") +
+  face("NV Bitter", "bitter-regular.ttf", "normal") + face("NV Bitter", "bitter-italic.ttf", "italic") +
+  `html, body { margin: 0; padding: 0; }
+body { background: #fff; color: #000; font-family: Georgia, serif; padding: 0 22px 40px 22px; }
+h1 { font: bold 26px sans-serif; margin: 18px 0 0 0; }
+h2 { font: bold 22px sans-serif; margin: 28px 0 8px 0; padding-top: 10px; border-top: 2px solid #000; }
+.s { font-size: 28px; line-height: 1.45; }
+.s p { margin: 0; text-indent: 1.4em; }
+.b { font-family: "NV Literata", Georgia, serif; }
+.c { font-family: "NV Bitter", Georgia, serif; }
+.st, .lic { font: 20px sans-serif; margin: 10px 0 0 0; }
+.lic { margin-top: 36px; padding-top: 10px; border-top: 2px solid #000; }
+.lic a { color: #000; }
+</style></head>
+<body>
+<h1>Какой шрифт читать удобнее?</h1>
+<h2>A. Как сейчас</h2>
+<div class="s a">` + sample[0] + "</div>\n" + candidate("B", "literata", "Literata") + candidate("C", "bitter", "Bitter") +
+  `<p class="lic">NV Literata: Copyright 2017 The Literata Project Authors, <a href="/font/literata-ofl.txt">SIL Open Font License 1.1</a>.
+NV Bitter: Copyright 2011 The Bitter Project Authors, <a href="/font/bitter-ofl.txt">SIL Open Font License 1.1</a>.</p>
+<script>
+(function () {
+  var d = document, F = [["st-literata", "NV Literata"], ["st-bitter", "NV Bitter"]], left = 30;
+  var t = d.createElement("span");
+  t.innerHTML = "Съешь же ещё этих мягких французских булок, да выпей чаю";
+  t.style.position = "absolute"; t.style.left = "-9999px"; t.style.top = "0";
+  t.style.whiteSpace = "nowrap"; t.style.fontSize = "60px";
+  d.body.appendChild(t);
+  function width(family, style) { t.style.fontStyle = style; t.style.fontFamily = family; return t.offsetWidth; }
+  // A loaded font gives one width whatever stands behind it, and not the width of either fallback.
+  function loaded(name, style) {
+    var m = width('"' + name + '", monospace', style), s = width('"' + name + '", sans-serif', style);
+    return m === s && m !== width("monospace", style) && s !== width("sans-serif", style);
+  }
+  function check() {
+    var i, r, k, text, wait = false;
+    left--;
+    for (i = 0; i < F.length; i++) {
+      r = loaded(F[i][1], "normal"); k = loaded(F[i][1], "italic");
+      if (r && k) text = "Шрифт загрузился: обычный и курсив.";
+      else if (left > 0) { text = "Проверяем, загрузился ли шрифт…"; wait = true; }
+      else if (r) text = "Загрузился только обычный шрифт, без курсива.";
+      else if (k) text = "Загрузился только курсив, без обычного шрифта.";
+      else text = "Шрифт не загрузился: выше показан запасной.";
+      d.getElementById(F[i][0]).innerHTML = text;
+    }
+    if (wait) setTimeout(check, 1000); else d.body.removeChild(t);
+  }
+  check();
+})();
+</script></body></html>
+`);
+fs.mkdirSync(path.join(out, "font"), { recursive: true });
+for (const f of FONT_FILES) fs.writeFileSync(path.join(out, "font", f), fs.readFileSync(path.join(fontsDir, f)));
 
 // the server accepts /r/<id> and /pos only for these ids
 fs.writeFileSync(path.join(out, "books.json"), JSON.stringify(books.map(bk => ({

@@ -8,7 +8,7 @@ const { spawn, spawnSync } = require("node:child_process");
 const zlib = require("node:zlib");
 const { test } = require("node:test");
 
-const [build, tpl, kapitan, dochka, pictures, tom, flatland, figures, server] = process.argv.slice(2);
+const [build, tpl, kapitan, dochka, pictures, tom, flatland, figures, fonts, server] = process.argv.slice(2);
 
 // editFlatland gets the Flatland text with LF line ends (the pinned file has a BOM and CRLF).
 function fixture(t, editPictures, editText, editFlatland) {
@@ -23,7 +23,7 @@ function fixture(t, editPictures, editText, editFlatland) {
   const flat = path.join(dir, "flatland.txt");
   fs.writeFileSync(flat, editFlatland ? editFlatland(fs.readFileSync(flatland, "utf8").replace(/\r\n/g, "\n")) : fs.readFileSync(flatland));
   const out = path.join(dir, "reader");
-  const result = spawnSync(process.execPath, [build, tpl, out, kapitan, dochka, pics, text, flat, figures], { encoding: "utf8" });
+  const result = spawnSync(process.execPath, [build, tpl, out, kapitan, dochka, pics, text, flat, figures, fonts], { encoding: "utf8" });
   return { out, result };
 }
 
@@ -366,7 +366,7 @@ test("Flatland: a figure file that is missing or not a PNG fails the build", t =
   t.after(() => fs.rmSync(dir, { recursive: true }));
   // Read and write rather than copy: the store's files are read-only.
   for (const f of fs.readdirSync(figures)) fs.writeFileSync(path.join(dir, f), fs.readFileSync(path.join(figures, f)));
-  const run = () => spawnSync(process.execPath, [build, tpl, path.join(dir, "out"), kapitan, dochka, pictures, tom, flatland, dir], { encoding: "utf8" });
+  const run = () => spawnSync(process.execPath, [build, tpl, path.join(dir, "out"), kapitan, dochka, pictures, tom, flatland, dir, fonts], { encoding: "utf8" });
   const fails = re => { const r = run(); assert.notEqual(r.status, 0, String(re)); assert.match(r.stderr, re); };
   const good = fs.readFileSync(path.join(dir, "ill_007.png"));
   const SIG = good.subarray(0, 8);
@@ -473,7 +473,7 @@ async function serve(t, out, imgDir) {
     const r = await fetch("http://127.0.0.1:" + port + p, { headers });
     return { status: r.status, type: r.headers.get("content-type"), body: Buffer.from(await r.arrayBuffer()) };
   };
-  return { state, get };
+  return { state, port, get };
 }
 
 test("server: /pos, /r and /img accept the Flatland ids and figures the build emits, and nothing else", async t => {
@@ -550,4 +550,129 @@ test("server: the other books' JPEG pictures come from IMG_DIR; oversized reques
   assert.equal((await get("/", { "x-big": "y".repeat(20000) })).status, 431);
   assert.equal((await get("/pos?ch=f-1&f=0.5&n=" + "9".repeat(16))).status, 400);
   assert.equal((await get("/r/f-1")).status, 200);
+});
+
+const FONT_FILES = ["literata-regular.ttf", "literata-italic.ttf", "bitter-regular.ttf", "bitter-italic.ttf"];
+const LICENCES = ["literata-ofl.txt", "bitter-ofl.txt"];
+
+// Run the font page's script on a fake page. widthOf(family, italic) is the width of its test text,
+// or null when that font is not there; the first family that is there wins, as in a browser.
+function fontStatus(html, widthOf, turns) {
+  const lines = {}, queue = [];
+  for (const m of html.matchAll(/<p class="st" id="([a-z-]+)">([^<]+)<\/p>/g)) lines[m[1]] = { innerHTML: m[2] };
+  const document = {
+    getElementById: id => lines[id],
+    createElement: () => ({
+      style: {},
+      get offsetWidth() {
+        for (const f of this.style.fontFamily.split(",")) {
+          const w = widthOf(f.trim().replace(/['"]/g, ""), this.style.fontStyle === "italic");
+          if (w !== null) return w;
+        }
+        return 0;
+      },
+    }),
+    body: { appendChild() {}, removeChild() {} },
+  };
+  const script = /<script>([\s\S]*)<\/script>/.exec(html)[1];
+  vm.runInNewContext(script, { document, setTimeout: f => queue.push(f) });
+  for (let i = 0; i < turns && queue.length; i++) queue.shift()();
+  return { lines: Object.fromEntries(Object.entries(lines).map(([k, v]) => [k, v.innerHTML])), pending: queue.length };
+}
+
+test("font page: one paragraph of the book in three fonts, scrollable, ES5, licence named", t => {
+  const { out, result } = fixture(t);
+  assert.equal(result.status, 0, result.stderr);
+  const html = fs.readFileSync(path.join(out, "fonts.html"), "utf8");
+  const samples = [...html.matchAll(/<div class="s ([abc])"><p>(.*)<\/p><\/div>/g)];
+  assert.deepEqual(samples.map(m => m[1]), ["a", "b", "c"]);
+  const text = samples[0][2];
+  assert.ok(samples.every(m => m[2] === text));
+  assert.ok(fs.readFileSync(path.join(out, "book", "d-1.html"), "utf8").includes("<p>" + text + "</p>"));
+  const count = text.replace(/<[^>]*>/g, "").match(/[а-яё-]+/gi).length;
+  assert.ok(count >= 60 && count <= 90, "words: " + count);
+  for (const part of [/<i>[^<]+<\/i>/, /«[^»]+»,?\s—\s/]) assert.match(text, part);
+
+  assert.doesNotMatch(html, /overflow/);
+  assert.doesNotMatch(html, /(?:https?:)?\/\/(?!\s)[a-z]/i);
+  assert.match(html, /background: #fff; color: #000/);
+  for (const f of FONT_FILES) assert.ok(html.includes('url(/font/' + f + ')'), f);
+  for (const f of LICENCES) assert.ok(html.includes('href="/font/' + f + '"'), f);
+  assert.doesNotMatch(/<script>([\s\S]*)<\/script>/.exec(html)[1], /=>|`|\b(?:let|const|class|Promise)\b|document\.fonts/);
+
+  for (const f of [...FONT_FILES, ...LICENCES]) {
+    assert.ok(fs.readFileSync(path.join(out, "font", f)).equals(fs.readFileSync(path.join(fonts, f))), f);
+  }
+  assert.match(fs.readFileSync(path.join(out, "font", "literata-ofl.txt"), "utf8"), /Copyright 2017 The Literata Project Authors[\s\S]*SIL OPEN FONT LICENSE Version 1\.1/);
+  assert.match(fs.readFileSync(path.join(out, "font", "bitter-ofl.txt"), "utf8"), /Copyright 2011 The Bitter Project Authors[\s\S]*SIL OPEN FONT LICENSE Version 1\.1/);
+  // Not on the shelf.
+  assert.doesNotMatch(fs.readFileSync(path.join(out, "shelf.html"), "utf8"), /font\//);
+});
+
+test("font page: each status line says only what was measured", t => {
+  const { out, result } = fixture(t);
+  assert.equal(result.status, 0, result.stderr);
+  const html = fs.readFileSync(path.join(out, "fonts.html"), "utf8");
+  // Without scripts the page itself must not claim a loaded font.
+  const still = [...html.matchAll(/<p class="st" id="([a-z-]+)">([^<]+)<\/p>/g)];
+  assert.deepEqual(still.map(m => m[1]), ["st-literata", "st-bitter"]);
+  for (const m of still) assert.match(m[2], /^Проверить, загрузился ли шрифт, не удалось/);
+
+  const base = { monospace: 900, "sans-serif": 700 };
+  const OK = /^Шрифт загрузился: обычный и курсив\.$/, NO = /^Шрифт не загрузился/;
+  const run = (faces, turns = 1000) => fontStatus(html, (f, it) => base[f] ?? faces(f, it), turns);
+
+  let r = run(f => ({ "NV Literata": 800, "NV Bitter": 850 })[f] ?? null);
+  assert.match(r.lines["st-literata"], OK);
+  assert.match(r.lines["st-bitter"], OK);
+  assert.equal(r.pending, 0);
+
+  r = run(() => null);
+  assert.match(r.lines["st-literata"], NO);
+  assert.match(r.lines["st-bitter"], NO);
+  assert.equal(r.pending, 0, "the checks end");
+
+  r = run(() => null, 0);
+  assert.match(r.lines["st-literata"], /^Проверяем/);
+
+  r = run((f, it) => f === "NV Literata" && !it ? 800 : f === "NV Bitter" && it ? 850 : null);
+  assert.match(r.lines["st-literata"], /^Загрузился только обычный шрифт, без курсива/);
+  assert.match(r.lines["st-bitter"], /^Загрузился только курсив/);
+
+  // A font that arrives after some checks is still seen.
+  let asked = 0;
+  r = run(f => f === "NV Literata" && ++asked > 12 ? 800 : null);
+  assert.match(r.lines["st-literata"], OK);
+  assert.match(r.lines["st-bitter"], NO);
+
+  // A browser that draws every family with one font of its own shows no difference: not loaded.
+  r = fontStatus(html, () => 800, 1000);
+  assert.match(r.lines["st-literata"], NO);
+});
+
+test("server: /fonts and a fixed list of font files", async t => {
+  const { out, result } = fixture(t);
+  assert.equal(result.status, 0, result.stderr);
+  fs.mkdirSync(path.join(out, "font"), { recursive: true });
+  fs.writeFileSync(path.join(out, "font", "extra.ttf"), "x"); // there, but not on the list
+  const { port, get } = await serve(t, out);
+
+  const page = await get("/fonts");
+  assert.equal(page.status, 200);
+  assert.equal(page.type, "text/html; charset=utf-8");
+  assert.ok(page.body.equals(fs.readFileSync(path.join(out, "fonts.html"))));
+  for (const [f, type] of [...FONT_FILES.map(f => [f, "font/ttf"]), ...LICENCES.map(f => [f, "text/plain; charset=utf-8"])]) {
+    const r = await fetch("http://127.0.0.1:" + port + "/font/" + f);
+    const body = Buffer.from(await r.arrayBuffer());
+    assert.equal(r.status, 200, f);
+    assert.equal(r.headers.get("content-type"), type, f);
+    assert.equal(r.headers.get("content-length"), String(body.length), f);
+    assert.match(r.headers.get("cache-control"), /^max-age=[1-9]/, f);
+    assert.ok(body.equals(fs.readFileSync(path.join(fonts, f))), f);
+  }
+  for (const p of ["/fonts/", "/font/", "/font/extra.ttf", "/font/unknown.ttf", "/font/bitter-regular.TTF", "/font/__proto__",
+    "/font/..%2Fbooks.json", "/font/%2e%2e/books.json", "/font/bitter-regular.ttf/", "/font/literata-regular"]) {
+    assert.equal((await get(p)).status, 404, p);
+  }
+  assert.equal((await get("/r/d-1")).status, 200);
 });
