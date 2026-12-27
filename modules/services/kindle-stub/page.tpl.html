@@ -11,6 +11,16 @@
   #bar a { display: inline-block; height: 40px; line-height: 40px; min-width: 60px; margin: 5px 4px 0 4px;
            border: 2px solid #fff; text-align: center; color: #fff; text-decoration: none; }
   body.day #bar a { border-color: #000; color: #000; }
+  #bar a.f { font-size: 17px; min-width: 72px; padding: 0 3px; vertical-align: top; }
+  #bar a#fa { margin-right: 0; }
+  #bar a#fc { margin-left: 0; border-left: 0; }
+  #bar a.on { background: #fff; color: #000; }
+  body.day #bar a.on { background: #000; color: #fff; }
+  /* Bitter: each file is a family of its own, so the script can tell which one loaded (as on /fonts). */
+  @font-face { font-family: "bitter-regular"; font-style: normal; font-weight: normal; src: url(/font/bitter-regular.ttf) format("truetype"); }
+  @font-face { font-family: "bitter-italic"; font-style: italic; font-weight: normal; src: url(/font/bitter-italic.ttf) format("truetype"); }
+  #col.fr { font-family: "bitter-regular", Georgia, serif; }
+  #col.fi i, #col.fi .cap, #col.fi .at { font-family: "bitter-italic", Georgia, serif; }
   #pg { display: inline-block; margin-left: 10px; font-weight: normal; }
   #vp { position: relative; overflow: hidden; }
   #col { position: absolute; top: 0; left: 0; line-height: 1.45; }
@@ -37,7 +47,7 @@
   #col li .at { font-style: italic; white-space: nowrap; }
 </style></head>
 <body>
-<div id="bar"><a href="/r/%%TOC%%" id="toc">&#8801;</a><a href="#" id="minus">A&minus;</a><a href="#" id="plus">A+</a><a href="#" id="mode">&#9728;</a><span id="pg"></span></div>
+<div id="bar"><a href="/r/%%TOC%%" id="toc">&#8801;</a><a href="#" id="minus">A&minus;</a><a href="#" id="plus">A+</a><a href="#" id="mode">&#9728;</a><a href="#" id="fa" class="f on">Georgia</a><a href="#" id="fc" class="f">Bitter</a><span id="pg"></span></div>
 <div id="vp"><div id="col">
 %%BODY%%
 </div></div>
@@ -53,7 +63,7 @@
   var s = ls("k_fs"); if (s) fs = parseInt(s, 10) || 28;
   if (ls("k_night") === "0") night = false;
   // Read the saved position before the first layout, which would otherwise overwrite it.
-  var savedCh = ls("%%KEY%%_ch"), savedF = parseFloat(ls("%%KEY%%_frac") || ""), sent = "";
+  var savedCh = ls("%%KEY%%_ch"), savedF = parseFloat(ls("%%KEY%%_frac") || ""), savedZ = ls("%%KEY%%_size") || "", sent = "";
   function okF(f) { return typeof f === "number" && f >= 0 && f <= 1; }
   function hashF() { var m = /^#f=([01](\.[0-9]{1,4})?)$/.exec(location.hash || ""); return m ? parseFloat(m[1]) : NaN; }
 
@@ -144,8 +154,103 @@
   }
 
   function frac() { return pages > 1 ? page / (pages - 1) : 0; }
-  function layout(keep) {
-    var f = frac();
+
+  // Font switch. Bitter is fetched only once it is chosen, and the text changes to it only when the file
+  // is there; until then, or if it never comes, the text stays in the present font.
+  // The two fonts break pages differently, so neither the page number nor the share of the chapter (all
+  // that is saved without a choice) names the same passage in both. mark does: the first character of the
+  // page, as a text piece and an offset in it. It is undefined until looked for, null when only at, the
+  // share, counts (a page without text beside a picture, a browser that cannot measure text), and "end" in
+  // a chapter opened at its end: it stays there in every font and size until a page is turned.
+  // Once a font was chosen, only the reader's own page turn moves mark and at. A new font or text size
+  // lays the same place out again, and a font that arrives saves nothing.
+  var choice = ls("k_font"), font = "", tries = 0, timer = null, probe = null, mark, at = 0, PIECES = pieces(col, []);
+  // Pieces in the order of the book: read before placeArt moves a picture and its caption.
+  function pieces(el, list) {
+    for (var i = 0, c = el.childNodes, n = c ? c.length : 0; i < n; i++) {
+      if (c[i].nodeType === 3) { if (/\S/.test(c[i].data)) list.push(c[i]); } else pieces(c[i], list);
+    }
+    return list;
+  }
+  // The page a character is on. A collapsed space has no box: take the next character that has one.
+  function pageOf(t, i) {
+    var g = d.createRange(), n = t.data.length, k, q;
+    for (k = 0; k < n; k++) {
+      var j = i + k < n ? i + k : n - 1 - k;
+      g.setStart(t, j); g.setEnd(t, j + 1); q = g.getClientRects();
+      if (q.length) return Math.floor((q[0].left - col.getBoundingClientRect().left + 1) / W);
+    }
+    return -1;
+  }
+  function findMark() {
+    try {
+      var list = pieces(col, []), lo = 0, hi = list.length - 1, m, t, i;
+      while (lo < hi) { m = (lo + hi) >> 1; if (pageOf(list[m], list[m].data.length - 1) < page) lo = m + 1; else hi = m; }
+      t = list[lo]; lo = 0; hi = t.data.length - 1;
+      while (lo < hi) { m = (lo + hi) >> 1; if (pageOf(t, m) < page) lo = m + 1; else hi = m; }
+      for (i = 0; i < PIECES.length && PIECES[i] !== t; i++) {}
+      return i < PIECES.length && pageOf(t, lo) === page ? { p: i, c: lo } : null;
+    } catch (e) { return null; }
+  }
+  // Go to the passage in the present layout.
+  function goTo() {
+    var k = -1;
+    if (mark === "end") { if (choice !== null) k = pages - 1; }
+    else try { if (mark) k = pageOf(PIECES[mark.p], mark.c); } catch (e) {}
+    page = k >= 0 && k < pages ? k : Math.round(at * (pages - 1));
+    if (mark === "end" && page < pages - 1) mark = undefined; // no choice: by the share, 0 in a chapter of one page
+  }
+  function readMark() {
+    if (/end/.test(savedZ)) return "end";
+    var m = /^(.+):([0-9.]+):([0-9]+|-):([0-9]+)$/.exec(ls("%%KEY%%_mark") || "");
+    if (!m || m[1] !== ID || parseFloat(m[2]) !== savedF) return;
+    if (m[3] === "-") return null;
+    m = { p: parseInt(m[3], 10), c: parseInt(m[4], 10) };
+    return PIECES[m.p] && m.c < PIECES[m.p].data.length ? m : undefined;
+  }
+  // After a page turn.
+  function moved() { at = frac(); mark = choice === null ? undefined : findMark(); show(); save(true); }
+  // Before a new layout: name the place, if nothing does yet.
+  function hold() { if (mark === undefined) { mark = findMark(); at = frac(); } }
+
+  function width(family, style) { probe.style.fontStyle = style; probe.style.fontFamily = family; return probe.offsetWidth; }
+  // A loaded font gives one width whatever stands behind it, and not the width of either fallback.
+  function loaded(name, style) {
+    var m = width('"' + name + '", monospace', style), s = width('"' + name + '", sans-serif', style);
+    return m === s && m !== width("monospace", style) && s !== width("sans-serif", style);
+  }
+  function paintFont() {
+    d.getElementById("fa").className = font ? "f" : "f on";
+    d.getElementById("fc").className = font ? "f on" : "f";
+    d.getElementById("fc").innerHTML = choice === "c" && !font ? "Bitter\u2026" : "Bitter";
+  }
+  function setFont(f) { font = f; col.className = f; layout(); goTo(); show(); paintFont(); }
+  // Every quarter second for 15 seconds, then every 5 seconds until a minute has passed. After 5 seconds
+  // Bitter does without its italic. A tap on Bitter asks again.
+  function poll() {
+    if (!probe) {
+      probe = d.createElement("span");
+      probe.innerHTML = "Съешь же ещё этих мягких французских булок, да выпей чаю";
+      probe.style.position = "absolute"; probe.style.left = "-9999px"; probe.style.top = "0";
+      probe.style.whiteSpace = "nowrap"; probe.style.fontSize = "60px";
+      b.appendChild(probe);
+    }
+    var r = loaded("bitter-regular", "normal"), i = loaded("bitter-italic", "italic");
+    var f = r && i ? "fr fi" : r && (font || tries >= 20) ? "fr" : font;
+    timer = null; tries++;
+    if (f !== font) setFont(f);
+    if (f !== "fr fi" && tries < 70) timer = setTimeout(poll, tries < 60 ? 250 : 5000);
+  }
+  function choose(c) {
+    if (c === (choice || "a") && (c === "a" || timer || font === "fr fi")) return;
+    hold();
+    choice = c; ls("k_font", c); save(false); tries = 0;
+    if (timer) { clearTimeout(timer); timer = null; }
+    if (c === "a" && font) setFont(""); else paintFont();
+    if (c === "c") poll();
+  }
+
+  function layout() {
     W = de.clientWidth || b.clientWidth || 758;
     var full = de.clientHeight || b.clientHeight || 897;
     H = full - bar.offsetHeight - 6;
@@ -157,27 +262,30 @@
     col.style.columnWidth = cw + "px"; col.style.columnGap = (2 * P) + "px";
     placeArt();
     pages = Math.max(1, Math.ceil((col.scrollWidth - P) / W));
-    if (keep) page = Math.round(f * (pages - 1));
-    if (page > pages - 1) page = pages - 1;
-    show(keep);
   }
-  // save: remember the position locally and send the server copy (only when it changed).
-  function show(save) {
+  function show() {
     col.style.left = (-page * W) + "px";
     loadPics();
-    d.getElementById("pg").innerHTML = "стр. " + (page + 1) + " / " + pages;
-    if (IS_CH && save) {
-      var f = frac().toFixed(4);
+    var pg = d.getElementById("pg");
+    pg.innerHTML = "стр. " + (page + 1) + " / " + pages;
+    if (pg.offsetLeft + pg.offsetWidth > W) pg.innerHTML = (page + 1) + " / " + pages; // a narrow screen
+  }
+  // Remember the position locally and, if asked, send the server copy (only when it changed).
+  function save(send) {
+    if (IS_CH) {
+      var f = at.toFixed(4);
       ls("%%KEY%%_ch", ID); ls("%%KEY%%_frac", f);
-      if (f !== sent) { sent = f; new Image().src = "/pos?ch=" + ID + "&f=" + f + "&n=" + new Date().getTime(); }
+      if (choice !== null) ls("%%KEY%%_mark", mark === undefined ? "" : ID + ":" + f + ":" + (mark && mark !== "end" ? mark.p + ":" + mark.c : "-:0"));
+      ls("%%KEY%%_size", fs + (mark === "end" ? " end" : "")); // the size the share was measured in
+      if (send && f !== sent) { sent = f; new Image().src = "/pos?ch=" + ID + "&f=" + f + "&n=" + new Date().getTime(); }
     }
   }
   function paint() { b.className = night ? "" : "day"; d.getElementById("mode").innerHTML = night ? "&#9728;" : "&#9790;"; if (W) loadPics(); }
 
   paint();
-  layout(false);
+  layout();
   if (IS_CH) {
-    var hf = hashF(), end = location.hash === "#end", at = 0;
+    var hf = hashF(), end = location.hash === "#end", fresh = false;
     // "#end" and "#f=" are one-shot hints. Drop them from the URL at once, so a reload or a reopened
     // last URL cannot reapply them over the newer position the reader saves while paging.
     if (end || okF(hf)) {
@@ -186,12 +294,22 @@
         else location.replace(location.pathname + "#");
       } catch (e) {}
     }
-    if (end) at = 1;
-    else if (savedCh === ID && okF(savedF)) at = savedF;
+    if (end) { at = 1; mark = "end"; fresh = true; }
+    else if (savedCh === ID && okF(savedF)) {
+      at = savedF; mark = readMark();
+      // A share without a mark was measured in the present font and in its own text size: name its passage there.
+      var now = fs, z = parseInt(savedZ, 10);
+      if (choice !== null && mark === undefined && z && z !== now) { fs = z; layout(); goTo(); hold(); fs = now; layout(); }
+    }
     else if (okF(hf)) at = hf;
     else if (SRV && SRV.ch === ID && okF(SRV.f)) at = SRV.f;
-    page = Math.round(at * (pages - 1));
-    show(true);
+    else fresh = true;
+    goTo();
+    show();
+    // Once a font was chosen, reopening a saved place saves nothing: only a chapter newly opened does.
+    // The page still has the present font here: name the passage before Bitter arrives.
+    if (choice === null) at = frac(); else hold();
+    if (choice === null || fresh) save(true);
   } else {
     var cur = savedCh, cf = savedF;
     if (!(cur && d.getElementById("c-" + cur)) && SRV) { cur = SRV.ch; cf = SRV.f; }
@@ -203,19 +321,31 @@
       at2.innerHTML = " &#9656; читаете" + (okF(cf) ? ", " + Math.round(cf * 100) + "%" : "");
       li.appendChild(at2);
     }
+    show();
   }
 
-  d.getElementById("minus").onclick = function () { fs = Math.max(16, fs - 2); ls("k_fs", fs); layout(true); return false; };
-  d.getElementById("plus").onclick  = function () { fs = Math.min(48, fs + 2); ls("k_fs", fs); layout(true); return false; };
+  // Without a choice the share is kept, saved and sent; after one, the passage stays and is saved here only.
+  function resize(to) {
+    if (choice !== null) hold();
+    fs = to; ls("k_fs", fs); layout(); goTo();
+    if (choice === null) at = frac();
+    show(); save(choice === null);
+    return false;
+  }
+  d.getElementById("minus").onclick = function () { return resize(Math.max(16, fs - 2)); };
+  d.getElementById("plus").onclick  = function () { return resize(Math.min(48, fs + 2)); };
+  d.getElementById("fa").onclick = function () { choose("a"); return false; };
+  d.getElementById("fc").onclick = function () { choose("c"); return false; };
+  if (choice === "c") { paintFont(); poll(); }
   d.getElementById("mode").onclick  = function () { night = !night; ls("k_night", night ? 1 : 0); paint(); return false; };
   vp.onclick = function (e) {
     e = e || window.event;
     var t = e.target || e.srcElement;
     if (t && t.tagName === "A") return true;
     if (e.clientX > W / 2) {
-      if (page < pages - 1) { page++; show(true); } else if (NEXT) { location.href = "/r/" + NEXT; }
+      if (page < pages - 1) { page++; moved(); } else if (NEXT) { location.href = "/r/" + NEXT; }
     } else {
-      if (page > 0) { page--; show(true); } else if (PREV) { location.href = "/r/" + PREV + "#end"; }
+      if (page > 0) { page--; moved(); } else if (PREV) { location.href = "/r/" + PREV + "#end"; }
     }
     return false;
   };
