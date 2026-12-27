@@ -76,16 +76,47 @@ let
       --mcp-config '{"mcpServers":{}}' --disable-slash-commands --no-session-persistence \
       --output-format text --system-prompt "Reply OK."
   '';
+  # A harmless MCP server for the positive control: it answers the handshake and offers no tools.
+  fakeMcp = pkgs.writers.writePython3 "fake-mcp" { } ''
+    import json
+    import sys
+
+    for line in sys.stdin:
+        msg = json.loads(line)
+        if "id" not in msg:
+            continue
+        reply = {"jsonrpc": "2.0", "id": msg["id"], "result": {}}
+        if msg.get("method") == "initialize":
+            reply["result"] = {
+                "protocolVersion": msg["params"]["protocolVersion"],
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "fake", "version": "0"},
+            }
+        elif msg.get("method") == "tools/list":
+            reply["result"] = {"tools": []}
+        print(json.dumps(reply), flush=True)
+  '';
+  userConfig = pkgs.writeText "claude.json" (builtins.toJSON {
+    mcpServers.fake = { type = "stdio"; command = "${fakeMcp}"; args = [ ]; };
+  });
   # Init event check: which tools and MCP servers does the client report with these flags?
-  # "notools" passes --tools "" and an empty strict MCP config; "control" drops --tools "".
+  #   notools  --tools "" and an empty strict MCP config
+  #   control  the same without --tools ""
+  #   strict   as notools, with the fake MCP server in the user config: must report 0 servers
+  #   loose    as strict, without the two MCP flags: must report 1 server
   initRun = pkgs.writeShellScript "claude-init-event" ''
     home=$(mktemp -d)
     export HOME=$home DISABLE_AUTOUPDATER=1 DISABLE_TELEMETRY=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
     export CLAUDE_CODE_OAUTH_TOKEN=synthetic-invalid-test-value
+    unset CLAUDE_CONFIG_DIR
     cd "$home"
-    if [ "$1" = notools ]; then set -- --tools ""; else set --; fi
+    mode=$1
+    set --
+    case $mode in strict | loose) cp ${userConfig} "$home/.claude.json"; chmod 600 "$home/.claude.json" ;; esac
+    [ "$mode" = control ] || set -- "$@" --tools ""
+    [ "$mode" = loose ] || set -- "$@" --strict-mcp-config --mcp-config '{"mcpServers":{}}'
     echo "test input" | timeout -k 10 120 ${clients.new}/bin/claude -p --model claude-haiku-5-5 "$@" \
-      --strict-mcp-config --mcp-config '{"mcpServers":{}}' --disable-slash-commands \
+      --disable-slash-commands \
       --no-session-persistence --output-format stream-json --verbose --system-prompt "Reply OK." || true
   '';
   units = builtins.listToAttrs (builtins.concatMap
@@ -143,7 +174,8 @@ pkgs.testers.runNixOSTest {
         print(f"VERDICT {client} with EPERM: " + ("still killed" if eperm_killed else "not killed"))
         assert not eperm_killed, f"{client}: EPERM did not stop the kill"
     import json
-    for mode in ("notools", "control"):
+    counts = {}
+    for mode in ("notools", "control", "strict", "loose"):
         out = machine.succeed(f"${initRun} {mode}")
         inits = []
         for line in out.splitlines():
@@ -162,5 +194,9 @@ pkgs.testers.runNixOSTest {
         print(f"INIT {mode}: tools={len(tools) if isinstance(tools, list) else 'absent'} "
               f"mcp_servers={len(servers) if isinstance(servers, list) else 'absent'} "
               f"keys={','.join(sorted(event))}")
+        counts[mode] = len(servers) if isinstance(servers, list) else None
+    ok = counts.get("strict") == 0 and counts.get("loose") == 1
+    print("VERDICT mcp control: " + ("strict hides the planted server, loose shows it" if ok else f"FAIL {counts}"))
+    assert ok, f"mcp control: {counts}"
   '';
 }
