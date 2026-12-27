@@ -1517,19 +1517,24 @@ def _cmd_sessions(a) -> int:
     err_path = os.path.join(a.state_dir, "sessions.last-error")
     decl_path = os.path.join(a.state_dir, "sessions.last-declared")
     notes_path = os.path.join(a.state_dir, "sessions-declared.jsonl")
-    saved = _read_text(ckpt_path)
+    known_day_path = os.path.join(a.state_dir, "sessions.known-day")
     errors = []
-    ckpt = int(now)
-    if saved is not None:
-        try:
-            ckpt = int(float(saved))
-        except (ValueError, OverflowError):
-            ckpt = None
-        if ckpt is None or ckpt > int(now):
-            # It cannot say what was judged, so the last day is judged again:
-            # a session may page twice, but none is skipped.
-            errors.append("checkpoint is not a past time: judging the last day again")
-            ckpt = int(now) - SESSIONS_MAX_GAP
+    try:
+        saved = _read_text(ckpt_path)
+        ckpt = None if saved is None else int(float(saved))
+        usable = ckpt is not None and ckpt <= int(now)
+    except (ValueError, OverflowError):  # not a number, or not even text
+        saved, usable = "", False
+    if saved is None and not os.path.exists(known_day_path):
+        # The first run. Its checkpoint is written before anything else, so a
+        # first run that stops early is not read as a lost checkpoint later.
+        ckpt = int(now)
+        _write_durably(ckpt_path, f"{ckpt}\n")
+    elif not usable:
+        # It cannot say what was judged, so the last day is judged again: a
+        # session may page twice, but none is skipped.
+        errors.append("checkpoint is missing or not a past time: judging the last day again")
+        ckpt = int(now) - SESSIONS_MAX_GAP
     cut = max(ckpt, int(now - a.settle))
     lo = max(ckpt, int(now) - SESSIONS_MAX_GAP)
     if lo > ckpt:
@@ -1541,7 +1546,6 @@ def _cmd_sessions(a) -> int:
     since = first - (first % 86400) - SESSIONS_LOOKBACK
     # Once per UTC day the previous day's known logins are counted, so the
     # read also covers that whole day until it has been summarised.
-    known_day_path = os.path.join(a.state_dir, "sessions.known-day")
     today = int(now) - int(now) % 86400
     prev = today - 86400
     done_day = _read_text(known_day_path)
