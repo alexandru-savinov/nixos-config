@@ -1317,6 +1317,19 @@ let
       if failed == [ ] then true
       else builtins.throw "FAIL: sancta-choir disk policy — failed checks: ${builtins.toJSON failed}";
 
+    # Journal size on the Pi: enough for about two weeks of logs, and free
+    # space is always kept.
+    rpi5-journal-size =
+      let
+        wrong = builtins.filter
+          (host:
+            let lines = nixpkgs.lib.splitString "\n" self.nixosConfigurations.${host}.config.services.journald.extraConfig; in
+              !(builtins.all (l: builtins.elem l lines) [ "SystemMaxUse=2G" "SystemKeepFree=4G" "RuntimeMaxUse=50M" ]))
+          [ "rpi5" "rpi5-full" ];
+      in
+      if wrong == [ ] then true
+      else builtins.throw "FAIL: journal size limits are wrong on: ${builtins.toJSON wrong}";
+
     # /tmp policy on sancta-choir: the session-aware reaper ships in dry-run
     # mode, runs on its own timer, and /tmp/claude-* is exempt from file aging.
     choir-tmp-reaper =

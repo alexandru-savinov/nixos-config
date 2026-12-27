@@ -1,5 +1,6 @@
 # The Kindle reader built from pinned ru.wikisource texts and pictures.json,
-# and Flatland from a pinned Project Gutenberg text with the author's figures.
+# and Flatland from a pinned Project Gutenberg text with the author's figures;
+# plus the font test page (/fonts) with its two pinned fonts.
 # Separate from the module so the flake checks can build it on any system:
 # build.js fails on a picture anchor that does not resolve, and CI only
 # evaluates rpi5-full, so this is where a bad anchor is caught before merge.
@@ -59,10 +60,32 @@ let
     (flatlandFigure "ill_intro" "20251130055500" "sha256-yelbTN4+x6L/izmUVoUPIyJycr7Bb71G+On0pg9I4jU=")
     (flatlandFigure "ill_ending" "20251130055507" "sha256-VfqCeP9HOe5BUCVs6f/1Sb1gv+x70HLWgNX875QKYxg=")
   ];
+
+  # The two candidate fonts of the test page (/fonts), unmodified: Literata and Bitter as the
+  # ebook-fonts project prepares them for e-readers. Both are under the SIL Open Font License 1.1,
+  # which wants its text and the copyright notice kept with the files; the license texts come
+  # from Google Fonts, because ebook-fonts carries only a reference to them inside each font.
+  ebookFont = file: hash: pkgs.fetchurl {
+    url = "https://raw.githubusercontent.com/nicoverbruggen/ebook-fonts/f875aca16d3e871a01af52c854b67bc7f7abce9d/fonts/${file}.ttf";
+    inherit hash;
+  };
+  fontLicense = family: hash: pkgs.fetchurl {
+    name = "${family}-OFL.txt";
+    url = "https://raw.githubusercontent.com/google/fonts/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/${family}/OFL.txt";
+    inherit hash;
+  };
+  fonts = pkgs.linkFarm "kindle-test-fonts" {
+    "literata-regular.ttf" = ebookFont "extra/NV_Literata-Regular" "sha256-2lPTq5NWhVdmcMsx0tyIL3nOCdSBuVU/8JNUiaXNBHs=";
+    "literata-italic.ttf" = ebookFont "extra/NV_Literata-Italic" "sha256-7HkEiZKR5n/dRg84fUKIGFedTg6im9n4JNvl6LNMAuM=";
+    "literata-ofl.txt" = fontLicense "literata" "sha256-h0KWNgTNidyBQ3gRqFABj8A7K/rWhtdCLII1lnyHYU4=";
+    "bitter-regular.ttf" = ebookFont "core/NV_Bitter-Regular" "sha256-PLAmNrW2gZ//otDgLwr3Okpty6nB8QteKiSRKdHUnxg=";
+    "bitter-italic.ttf" = ebookFont "core/NV_Bitter-Italic" "sha256-d2Hs5IxFvrkXe2O+mtHYSv+YkP5ohGv7sKcdfEdoOmg=";
+    "bitter-ofl.txt" = fontLicense "bitter" "sha256-FSoeKD4jtCxJQNpMcvL1vrqheWnLd8dtevBZA4RgBvE=";
+  };
 in
 pkgs.runCommand "kindle-reader" { nativeBuildInputs = [ pkgs.nodejs ]; } ''
   node ${./test.js} ${./build.js} ${./page.tpl.html} ${bookText} ${dochkaText} ${./pictures.json} ${tomText} \
-    ${flatlandText} ${flatlandFigures} ${./server.js}
+    ${flatlandText} ${flatlandFigures} ${fonts} ${./server.js}
   node ${./build.js} ${./page.tpl.html} $out ${bookText} ${dochkaText} ${./pictures.json} ${tomText} \
-    ${flatlandText} ${flatlandFigures}
+    ${flatlandText} ${flatlandFigures} ${fonts}
 ''
