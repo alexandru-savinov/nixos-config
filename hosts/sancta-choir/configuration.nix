@@ -481,6 +481,22 @@
   # `diag` is deliberately not listed: its sessions are frequent and read-only,
   # and the root-exec rule already covers anything that runs as root.
   services.soc-vigil-alarms.namedAccounts = [ "alexandru" "agent" ];
+  # Every Tailscale-SSH session pages unless declared first (`diag expect`).
+  # Known cases: the owner's usual sancta login, from the Mac and from the
+  # phone, matched exactly by account, node and Tailscale identity. A match
+  # proves the device and the identity it is logged in as, not the person at
+  # it: any program on that device can open such a session. Known sessions
+  # are recorded in the journal and sessions-declared.jsonl, never paged;
+  # anything outside these exact triples pages.
+  services.soc-vigil-alarms.sessions = {
+    enable = true;
+    known = [
+      "sancta:alexandrus-macbook-air.tail4249a9.ts.net.:alexandru-savinov@github"
+      "sancta:iphone-15-pro-max.tail4249a9.ts.net.:alexandru-savinov@github"
+    ];
+    # Declarations come from this Mac through diag; they cover only its sessions.
+    declarer = [ "alexandrus-macbook-air.tail4249a9.ts.net.:alexandru-savinov@github" ];
+  };
 
   # Named owner account for OpenSSH on the tailnet (hosts/sancta-choir/ssh-admin.nix).
   # A hardware-backed key (Secure Enclave, touch required by default):
@@ -575,7 +591,7 @@
     # The SOC contracts read the evaluator and independent watchdog stamps.
     # +1 for vigil-contracts-n8n/n8n.toml, which ./n8n.nix adds to
     # contractsDirs only while the studio n8n exists.
-    expectedContracts = 17 + (if config.sancta.studio.n8n.enable then 1 else 0);
+    expectedContracts = 21 + (if config.sancta.studio.n8n.enable then 1 else 0);
     telegramEnvFile = config.age.secrets.backup-telegram-env.path;
     listenAddress = "100.94.191.54";
   };
@@ -609,8 +625,8 @@
   # The bytes are not in this repo; only their pin. See svc-game.nix.
   sancta.svcGame = {
     enable = true;
-    sha256 = "c3051ff62941c94915fd24d39533a586a9245b176145d73e81b044c4a0a33c0c";
-    length = 810902;
+    sha256 = "2beb5883226179e4d818a41c70579977c88b38cd4443534e4d6f98c274d20a4b";
+    length = 813214;
     onFailureUnit = "sancta-soul-mirror-alert@%N.service";
   };
 

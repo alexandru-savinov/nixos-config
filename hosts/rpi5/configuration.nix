@@ -161,9 +161,10 @@
     nixos.enable = lib.mkDefault false;
   };
 
-  # Reduce journal size to save disk space
+  # Keep about two weeks of logs, but never fill the disk.
   services.journald.extraConfig = ''
-    SystemMaxUse=100M
+    SystemMaxUse=2G
+    SystemKeepFree=4G
     RuntimeMaxUse=50M
   '';
 

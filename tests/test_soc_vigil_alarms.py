@@ -1111,6 +1111,118 @@ exit 0
         self.assertGreater(os.stat(gap_signal).st_mtime, 1)
         self.assertEqual(slurp(stamp), history + entry)
 
+    # ── overlap is not a gap (choir 2026-11-29..12-25: 17 status-12 records,
+    # every one with the oldest retained record EARLIER than the checkpoint) ──
+    # The 17 status-12 records written on choir 2026-11-29..12-25 (from= the
+    # checkpoint, to= the oldest retained record), copied by program. They
+    # prove the time condition only: the chain, order and non-empty
+    # conditions cannot be checked for logs that have since rotated away.
+    # (Inline: the flake check copies this test file alone into the store.)
+    CHOIR_OVERLAP_PAIRS = [
+        ("1795917307.135", "1795906086.519"),
+        ("1796026685.585", "1796016427.859"),
+        ("1796094247.168", "1796084765.579"),
+        ("1796119506.022", "1796109906.725"),
+        ("1796160637.095", "1796151158.192"),
+        ("1796271817.138", "1796262335.826"),
+        ("1796278718.192", "1796268695.985"),
+        ("1796307575.998", "1796297917.619"),
+        ("1796314776.225", "1796304339.179"),
+        ("1796395656.217", "1796386057.540"),
+        ("1796915197.081", "1796905598.485"),
+        ("1796957258.182", "1796947596.929"),
+        ("1797200977.103", "1797191385.169"),
+        ("1797232836.003", "1797223296.504"),
+        ("1797274296.225", "1797264701.572"),
+        ("1797607477.093", "1797585396.052"),
+        ("1798029104.793", "1797767567.695"),
+    ]
+    assert len(CHOIR_OVERLAP_PAIRS) == 17
+
+    def chain(self, *files):
+        """Write audit.log (newest, may be empty) and audit.log.1.. (older):
+        each argument is a list of record timestamps, newest file first."""
+        for name in os.listdir(self.d):
+            if name.startswith("audit.log"):
+                os.unlink(os.path.join(self.d, name))
+        for i, stamps in enumerate(files):
+            name = "audit.log" + (f".{i}" if i else "")
+            with open(os.path.join(self.d, name), "w") as fh:
+                for n, ts in enumerate(stamps, 1):
+                    fh.write(f"type=DAEMON_START msg=audit({ts}:{n}): auditd started\n")
+
+    def assert_no_gap_incident(self, out):
+        self.assertFalse(os.path.lexists(os.path.join(self.sd, "audit.checkpoint-mismatch")), out)
+        self.assertFalse(os.path.lexists(os.path.join(self.sd, "audit.last-real-gap")), out)
+        self.assertIn("AUDIT CHECKPOINT OVERLAP", out)
+
+    def assert_gap_incident(self, out):
+        self.assertTrue(os.path.isfile(os.path.join(self.sd, "audit.checkpoint-mismatch")), out)
+        self.assertTrue(os.path.isfile(os.path.join(self.sd, "audit.last-real-gap")), out)
+        self.assertIn("AUDIT COVERAGE GAP", out)
+
+    def test_choir_overlap_pairs_raise_no_incident(self):
+        for start, oldest in self.CHOIR_OVERLAP_PAIRS:
+            with self.subTest(start=start):
+                self.checkpoint(start)
+                newer = f"{float(start) + 50:.3f}"
+                self.chain([newer], [oldest])
+                rc, out = self.run_logged(self.recovery())
+                self.assertEqual(rc, 0, out)
+                self.assert_no_gap_incident(out)
+                self.assertEqual(self.watchdog(), 0)
+                self.assertGreater(os.stat(os.path.join(self.sd, "audit-gap-clean")).st_mtime, 1)
+                self.assertGreater(os.stat(os.path.join(self.sd, "audit-newgap-clean")).st_mtime, 1)
+
+    def test_overlap_with_a_missing_rotation_number_is_a_gap(self):
+        # audit.log.2 is missing while audit.log.3 exists: the chain is not continuous.
+        self.checkpoint("500.000")
+        self.chain(["900.000"], ["600.000"], ["550.000"], ["400.000"])
+        os.unlink(os.path.join(self.d, "audit.log.2"))
+        rc, out = self.run_logged(self.recovery())
+        self.assertEqual(rc, 0, out)
+        self.assert_gap_incident(out)
+
+    def test_overlap_with_files_out_of_order_is_a_gap(self):
+        # The older file ends after the newer one starts: not one continuous trail.
+        self.checkpoint("500.000")
+        self.chain(["600.000"], ["700.000"], ["400.000"])
+        rc, out = self.run_logged(self.recovery())
+        self.assertEqual(rc, 0, out)
+        self.assert_gap_incident(out)
+
+    def test_unknown_checkpoint_start_is_a_gap(self):
+        with open(self.cp, "w") as fh:
+            fh.write("dev=0x1\ninode=123\ngarbage\n")
+        self.chain(["900.000"], ["100.000"])
+        rc, out = self.run_logged(self.recovery(status=10))
+        self.assertEqual(rc, 0, out)
+        self.assert_gap_incident(out)
+
+    def test_real_hole_pages_and_a_second_hole_pages_again_while_the_first_is_open(self):
+        self.checkpoint("100.123")
+        self.retained_log()  # oldest 200.456 > 100.123: a real hole
+        rc, out = self.run_logged(self.recovery())
+        self.assertEqual(rc, 0, out)
+        self.assert_gap_incident(out)
+        newgap = os.path.join(self.sd, "audit-newgap-clean")
+        first = float(slurp(os.path.join(self.sd, "audit.last-real-gap")))
+        self.watchdog_at(first + 60)
+        self.assertEqual(os.stat(newgap).st_mtime, 1)                 # pages
+        self.watchdog_at(first + sva.NEWGAP_HOLD + 1)
+        self.assertGreater(os.stat(newgap).st_mtime, 1)               # page clears
+        self.assertEqual(os.stat(os.path.join(self.sd, "audit-gap-clean")).st_mtime, 1)  # ack still pending
+        # second hole, marker still present
+        self.checkpoint("300.000")
+        self.chain(["900.000"], ["400.000"])
+        rc, out = self.run_logged(self.recovery())
+        self.assertEqual(rc, 0, out)
+        self.assertIn("AUDIT COVERAGE GAP from=300.000 to=400.000", out)
+        second = float(slurp(os.path.join(self.sd, "audit.last-real-gap")))
+        self.assertGreaterEqual(second, first)
+        self.watchdog_at(second + 60)
+        self.assertEqual(os.stat(newgap).st_mtime, 1)                 # pages again
+
     def test_gap_retry_after_append_does_not_repeat_the_record_after_rotation(self):
         self.checkpoint()
         self.retained_log()

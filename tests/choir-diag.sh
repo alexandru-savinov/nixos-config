@@ -91,6 +91,22 @@ if [ "$rc" -eq 0 ] && [ "$out" = "$want_gen" ] && [ "$log" = "logger [-t] [choir
   bad "allow: generations"; echo "  out: $out"; echo "  log: $log"
 fi
 
+# expect: no tool is called; the request line logged by logger IS the
+# declaration the sessions rule reads (same grammar as EXPECT_RE there).
+run "expect 30 deploy"
+if [ "$rc" -eq 0 ] && [ "$out" = "expected: 30 min, reason deploy" ] && [ "$log" = "logger [-t] [choir-diag] [--] [expect 30 deploy]" ]; then ok "allow: expect 30 deploy"; else
+  bad "allow: expect 30 deploy (rc=$rc)"; echo "  out: $out"; echo "  log: $log"
+fi
+run "expect 60 key-check-2"
+if [ "$rc" -eq 0 ]; then ok "allow: expect 60 key-check-2"; else bad "allow: expect 60 key-check-2 (rc=$rc)"; fi
+refuse 'expect 61 deploy'
+refuse 'expect 0 deploy'
+refuse 'expect 05 deploy'
+refuse 'expect 30'
+refuse 'expect 30 Deploy'
+refuse 'expect 30 two words'
+refuse 'expect 30 -deploy'
+refuse "expect 30 $(printf 'a%.0s' $(seq 1 33))"
 refuse 'status foo; id'
 refuse 'status $(id).service'
 refuse 'status $(touch '"$MARKER"').service'

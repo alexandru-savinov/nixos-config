@@ -1,0 +1,15 @@
+# Outside watch: the soc-sessions contract must still exist on choir and be
+# evaluated (a hit itself pages from choir; this row only proves presence).
+[contract]
+nume = "choir-sessions-row"
+ce = "Security: choir's soc-sessions row is gone or stale (seen from the Pi)"
+dimension = "timeliness"
+driver = "operational"
+verifica = "http"
+tinta = "http://100.94.191.54:8747/checks/soc-sessions"
+picat_dupa = 2
+peer = true
+astept = { status = 200, body = "\"nume\":\"soc-sessions\".*\"fresh\":true" }
+
+[spune]
+nivel = "incident"

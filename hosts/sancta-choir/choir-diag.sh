@@ -13,6 +13,10 @@ set -euo pipefail
 unit_re='^[A-Za-z0-9@._:][A-Za-z0-9@._:-]{0,127}\.(service|timer|socket|target|mount|path)$'
 num_re='^[0-9]{1,4}$'
 since_re='^([0-9]{1,5})(min|h|d)$'
+# Same grammar as EXPECT_RE in modules/services/soc-vigil-alarms.py: the line
+# logged above is the declaration the sessions rule reads.
+expect_min_re='^([1-9]|[1-5][0-9]|60)$'
+expect_reason_re='^[a-z0-9][a-z0-9-]{0,31}$'
 
 usage() {
   cat <<'USAGE'
@@ -22,6 +26,7 @@ usage: <verb> [args]
   failed                   systemctl --failed
   journal <unit> [N] [SINCE]   last N lines (default 100, max 2000); SINCE = Nmin|Nh|Nd, up to 30d
   df | free | uptime | listeners | tailscale | generations | inbox-status
+  expect <minutes 1-60> <reason>   declare a Tailscale-SSH session (logged)
 USAGE
 }
 
@@ -90,6 +95,13 @@ case "$verb" in
       since=(--since "-${amount}${unit}")
     fi
     exec journalctl -u "${words[1]}" -n "$n" --no-pager ${since[@]+"${since[@]}"}
+    ;;
+  expect)
+    # Declare a Tailscale-SSH session beforehand (1-60 minutes, one word).
+    [ "$argc" -eq 2 ] || refuse
+    [[ "${words[1]}" =~ $expect_min_re ]] || refuse
+    [[ "${words[2]}" =~ $expect_reason_re ]] || refuse
+    echo "expected: ${words[1]} min, reason ${words[2]}"
     ;;
   df | free | uptime)
     [ "$argc" -eq 0 ] || refuse
