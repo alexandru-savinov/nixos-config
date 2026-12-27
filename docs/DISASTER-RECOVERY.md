@@ -276,9 +276,6 @@ Recovery key: age identity (NOT SSH host key)
 
 | Secret | Runtime Path |
 |--------|-------------|
-| CalDAV iCloud | `/run/agenix/kuzea-caldav-credentials` |
-| Todoist API | `/run/agenix/kuzea-todoist-credentials` |
-| Airtable PAT | `/run/agenix/kuzea-airtable-credentials` |
 | Tailscale auth | `/run/agenix/tailscale-auth-key` |
 | Restic password | `/run/agenix/restic-password` |
 
