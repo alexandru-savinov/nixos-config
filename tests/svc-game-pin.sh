@@ -265,8 +265,9 @@ for k in 1 2 3; do
   check "C4 sync $k fails: exit" "$rc" 1; state "C4 sync $k fails" A settled
 done
 REAL_JQ=$(command -v jq); export REAL_JQ
-{ printf '#!%s\n' "$SH"; echo 'case "$*" in *"game_commit: \$g,"*) exit 1;; esac; exec "$REAL_JQ" "$@"'; } > "$T/bin/jq"; chmod +x "$T/bin/jq"; hash -r
-reset; run set "$(record B)"; rm "$T/bin/jq"; hash -r; check "C4 marker not made: exit" "$rc" 1; state "C4 marker not made" A settled
+{ printf '#!%s\n' "$SH"; echo 'case "$*" in *"to: \$to, game_commit: \$g,"*) exit 1;; esac; exec "$REAL_JQ" "$@"'; } > "$T/bin/jq"; chmod +x "$T/bin/jq"; hash -r
+reset; B_RECORD=$(record B); run set "$B_RECORD"; rm "$T/bin/jq"; hash -r; check "C4 marker not made: exit" "$rc" 1; state "C4 marker not made" A settled
+check "C4 marker not made: reason" "$(cat "$T/err")" "svc-game-pin: REFUSED: the marker cannot be made"
 # C5: no temporary folder, no test run.
 TMPDIR=/nonexistent/folder bash "$0" "$HOST" "$FIRST" none > "$T/out" 2>&1; check "C5 no temporary folder: exit" "$?" 1
 check "C5 it stops at once" "$(cat "$T/out" | grep -v mktemp)" "no temporary folder"
