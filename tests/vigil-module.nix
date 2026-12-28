@@ -6,7 +6,7 @@ let
     services.vigil = {
       enable = true;
       contractsDirs = [ ../hosts/rpi5-full/vigil-contracts "/run/vigil-contracts" ];
-      expectedContracts = 12;
+      expectedContracts = 14;
       expectedRuntimeContracts = 3;
       listenAddress = "100.106.93.87";
       telegramEnvFile = "/run/agenix/telegram";
@@ -43,7 +43,7 @@ let
     user = config.users.users.vigil.isSystemUser && config.users.users.vigil.group == "vigil";
     no-journal-grant = config.users.users.vigil.extraGroups == [ ];
     package-installed = lib.any (package: (package.pname or "") == "vigil") config.environment.systemPackages;
-    public-runtime-count = lib.hasSuffix "--expect 15" service.serviceConfig.ExecStart;
+    public-runtime-count = lib.hasSuffix "--expect 17" service.serviceConfig.ExecStart;
     mandatory-public-build-gate = lib.hasInfix
       (builtins.unsafeDiscardStringContext "${config.system.build.vigilContracts}/1")
       service.serviceConfig.ExecStart;
@@ -86,7 +86,7 @@ let
       && contract.verifica == "age" && contract.prag == "8d" && contract.picat_dupa == 2
       && contract.nivel == "incident"
       && builtins.elem contract.nume (builtins.fromJSON vigil.environment.VIGIL_PUBLIC_NAMES)
-      && lib.hasSuffix "--expect 14" vigil.serviceConfig.ExecStart
+      && lib.hasSuffix "--expect 16" vigil.serviceConfig.ExecStart
       && lib.hasSuffix "/checks/soul-mirror-staleness" endpoint.url;
     rpi5-soul-mirror-staleness-marker =
       let
