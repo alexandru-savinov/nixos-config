@@ -8,7 +8,7 @@ const { spawn, spawnSync } = require("node:child_process");
 const zlib = require("node:zlib");
 const { test } = require("node:test");
 
-const [build, tpl, kapitan, dochka, pictures, tom, flatland, figures, server] = process.argv.slice(2);
+const [build, tpl, kapitan, dochka, pictures, tom, flatland, figures, fonts, server] = process.argv.slice(2);
 
 // editFlatland gets the Flatland text with LF line ends (the pinned file has a BOM and CRLF).
 function fixture(t, editPictures, editText, editFlatland) {
@@ -23,7 +23,7 @@ function fixture(t, editPictures, editText, editFlatland) {
   const flat = path.join(dir, "flatland.txt");
   fs.writeFileSync(flat, editFlatland ? editFlatland(fs.readFileSync(flatland, "utf8").replace(/\r\n/g, "\n")) : fs.readFileSync(flatland));
   const out = path.join(dir, "reader");
-  const result = spawnSync(process.execPath, [build, tpl, out, kapitan, dochka, pics, text, flat, figures], { encoding: "utf8" });
+  const result = spawnSync(process.execPath, [build, tpl, out, kapitan, dochka, pics, text, flat, figures, fonts], { encoding: "utf8" });
   return { out, result };
 }
 
@@ -366,7 +366,7 @@ test("Flatland: a figure file that is missing or not a PNG fails the build", t =
   t.after(() => fs.rmSync(dir, { recursive: true }));
   // Read and write rather than copy: the store's files are read-only.
   for (const f of fs.readdirSync(figures)) fs.writeFileSync(path.join(dir, f), fs.readFileSync(path.join(figures, f)));
-  const run = () => spawnSync(process.execPath, [build, tpl, path.join(dir, "out"), kapitan, dochka, pictures, tom, flatland, dir], { encoding: "utf8" });
+  const run = () => spawnSync(process.execPath, [build, tpl, path.join(dir, "out"), kapitan, dochka, pictures, tom, flatland, dir, fonts], { encoding: "utf8" });
   const fails = re => { const r = run(); assert.notEqual(r.status, 0, String(re)); assert.match(r.stderr, re); };
   const good = fs.readFileSync(path.join(dir, "ill_007.png"));
   const SIG = good.subarray(0, 8);
@@ -473,7 +473,7 @@ async function serve(t, out, imgDir) {
     const r = await fetch("http://127.0.0.1:" + port + p, { headers });
     return { status: r.status, type: r.headers.get("content-type"), body: Buffer.from(await r.arrayBuffer()) };
   };
-  return { state, get };
+  return { state, port, get };
 }
 
 test("server: /pos, /r and /img accept the Flatland ids and figures the build emits, and nothing else", async t => {
@@ -550,4 +550,705 @@ test("server: the other books' JPEG pictures come from IMG_DIR; oversized reques
   assert.equal((await get("/", { "x-big": "y".repeat(20000) })).status, 431);
   assert.equal((await get("/pos?ch=f-1&f=0.5&n=" + "9".repeat(16))).status, 400);
   assert.equal((await get("/r/f-1")).status, 200);
+});
+
+const FONT_FILES = ["literata-regular.ttf", "literata-italic.ttf", "bitter-regular.ttf", "bitter-italic.ttf"];
+const LICENCES = ["literata-ofl.txt", "bitter-ofl.txt"];
+
+// The font page's one script, between its fixed markers.
+function fontScript(html) {
+  const open = "<script>\n", close = "\n</script></body></html>\n";
+  const start = html.indexOf(open), end = html.indexOf(close);
+  assert.ok(start >= 0 && end > start && html.endsWith(close));
+  assert.equal(html.indexOf("<script", start + 1), -1, "one script");
+  return html.slice(start + open.length, end);
+}
+
+// Run the font page's script on a fake page. widthOf(name) is the width of the test text in a font
+// file or a generic family, or null when it is not there. Families resolve through the page's own
+// @font-face rules, as in a browser: the file of the asked style, else the family's other file (a
+// slanted regular font, as wide as the upright one), else the next family.
+function fontStatus(html, widthOf, turns) {
+  const faces = [...html.matchAll(/@font-face \{ font-family: "([^"]+)"; font-style: (normal|italic); font-weight: normal; src: url\(\/font\/([a-z.-]+)\)/g)]
+    .map(([, family, style, file]) => ({ family, style, file }));
+  assert.equal(faces.length, html.split("@font-face").length - 1, "every @font-face is understood");
+  const familyWidth = (family, style) => {
+    const own = faces.filter(x => x.family === family);
+    if (!own.length) return widthOf(family);
+    for (const x of [...own.filter(y => y.style === style), ...own.filter(y => y.style !== style)]) {
+      const w = widthOf(x.file);
+      if (w !== null) return w;
+    }
+    return null;
+  };
+  const lines = {}, queue = [];
+  for (const m of html.matchAll(/<p class="st" id="([a-z-]+)">([^<]+)<\/p>/g)) lines[m[1]] = { innerHTML: m[2] };
+  const document = {
+    getElementById: id => lines[id],
+    createElement: () => ({
+      style: {},
+      get offsetWidth() {
+        for (const f of this.style.fontFamily.split(",")) {
+          const w = familyWidth(f.trim().replace(/['"]/g, ""), this.style.fontStyle || "normal");
+          if (w !== null) return w;
+        }
+        return 0;
+      },
+    }),
+    body: { appendChild() {}, removeChild() {} },
+  };
+  vm.runInNewContext(fontScript(html), { document, setTimeout: f => queue.push(f) });
+  for (let i = 0; i < turns && queue.length; i++) queue.shift()();
+  return { lines: Object.fromEntries(Object.entries(lines).map(([k, v]) => [k, v.innerHTML])), pending: queue.length };
+}
+
+test("font page: one paragraph of the book in three fonts, scrollable, ES5, licence named", t => {
+  const { out, result } = fixture(t);
+  assert.equal(result.status, 0, result.stderr);
+  const html = fs.readFileSync(path.join(out, "fonts.html"), "utf8");
+  const samples = [...html.matchAll(/<div class="s ([abc])"><p>(.*)<\/p><\/div>/g)];
+  assert.deepEqual(samples.map(m => m[1]), ["a", "b", "c"]);
+  const text = samples[0][2];
+  assert.ok(samples.every(m => m[2] === text));
+  assert.ok(fs.readFileSync(path.join(out, "book", "d-1.html"), "utf8").includes("<p>" + text + "</p>"));
+  // The tags in it (<i>) have no Cyrillic letters or hyphens, so they are not counted.
+  const count = text.match(/[а-яё-]+/gi).length;
+  assert.ok(count >= 60 && count <= 90, "words: " + count);
+  for (const part of [/<i>[^<]+<\/i>/, /«[^»]+»,?\s—\s/]) assert.match(text, part);
+
+  assert.doesNotMatch(html, /overflow/);
+  assert.doesNotMatch(html, /(?:https?:)?\/\/(?!\s)[a-z]/i);
+  assert.match(html, /background: #fff; color: #000/);
+  for (const f of FONT_FILES) assert.ok(html.includes('url(/font/' + f + ')'), f);
+  for (const f of LICENCES) assert.ok(html.includes('href="/font/' + f + '"'), f);
+  assert.doesNotMatch(fontScript(html), /=>|`|\b(?:let|const|class|Promise)\b|document\.fonts/);
+
+  for (const f of [...FONT_FILES, ...LICENCES]) {
+    assert.ok(fs.readFileSync(path.join(out, "font", f)).equals(fs.readFileSync(path.join(fonts, f))), f);
+  }
+  assert.match(fs.readFileSync(path.join(out, "font", "literata-ofl.txt"), "utf8"), /Copyright 2017 The Literata Project Authors[\s\S]*SIL OPEN FONT LICENSE Version 1\.1/);
+  assert.match(fs.readFileSync(path.join(out, "font", "bitter-ofl.txt"), "utf8"), /Copyright 2011 The Bitter Project Authors[\s\S]*SIL OPEN FONT LICENSE Version 1\.1/);
+  // Not on the shelf.
+  assert.doesNotMatch(fs.readFileSync(path.join(out, "shelf.html"), "utf8"), /font\//);
+});
+
+test("font page: each status line says only what was measured", t => {
+  const { out, result } = fixture(t);
+  assert.equal(result.status, 0, result.stderr);
+  const html = fs.readFileSync(path.join(out, "fonts.html"), "utf8");
+  // Without scripts the page itself must not claim a loaded font.
+  const still = [...html.matchAll(/<p class="st" id="([a-z-]+)">([^<]+)<\/p>/g)];
+  assert.deepEqual(still.map(m => m[1]), ["st-literata", "st-bitter"]);
+  for (const m of still) assert.match(m[2], /^Проверить, загрузился ли шрифт, не удалось/);
+
+  const base = { monospace: 900, "sans-serif": 700 };
+  const OK = /^Шрифт загрузился: обычный и курсив\.$/, NO = /^Шрифт не загрузился/;
+  const run = (files, turns = 1000) => fontStatus(html, f => base[f] ?? files(f), turns);
+  const widths = { "literata-regular.ttf": 800, "literata-italic.ttf": 780, "bitter-regular.ttf": 850, "bitter-italic.ttf": 830 };
+  const only = (...names) => f => names.includes(f) ? widths[f] : null;
+
+  let r = run(only(...FONT_FILES));
+  assert.match(r.lines["st-literata"], OK);
+  assert.match(r.lines["st-bitter"], OK);
+  assert.equal(r.pending, 0);
+
+  r = run(() => null);
+  assert.match(r.lines["st-literata"], NO);
+  assert.match(r.lines["st-bitter"], NO);
+  assert.equal(r.pending, 0, "the checks end");
+
+  r = run(() => null, 0);
+  assert.match(r.lines["st-literata"], /^Проверяем/);
+
+  // One file of a family is missing: the browser shows its sibling instead, which must not count.
+  r = run(only("literata-regular.ttf", "bitter-italic.ttf"));
+  assert.match(r.lines["st-literata"], /^Загрузился только обычный шрифт, без курсива/);
+  assert.match(r.lines["st-bitter"], /^Загрузился только курсив/);
+  r = run(only("literata-italic.ttf", "bitter-regular.ttf"));
+  assert.match(r.lines["st-literata"], /^Загрузился только курсив/);
+  assert.match(r.lines["st-bitter"], /^Загрузился только обычный шрифт, без курсива/);
+
+  // A font that arrives after some checks is still seen.
+  let asked = 0;
+  r = run(f => f.startsWith("literata") && ++asked > 12 ? widths[f] : null);
+  assert.match(r.lines["st-literata"], OK);
+  assert.match(r.lines["st-bitter"], NO);
+
+  // A browser that draws every family with one font of its own shows no difference: not loaded.
+  r = fontStatus(html, () => 800, 1000);
+  assert.match(r.lines["st-literata"], NO);
+});
+
+test("server: /fonts and a fixed list of font files", async t => {
+  const { out, result } = fixture(t);
+  assert.equal(result.status, 0, result.stderr);
+  fs.mkdirSync(path.join(out, "font"), { recursive: true });
+  fs.writeFileSync(path.join(out, "font", "extra.ttf"), "x"); // there, but not on the list
+  const { port, get } = await serve(t, out);
+
+  const page = await get("/fonts");
+  assert.equal(page.status, 200);
+  assert.equal(page.type, "text/html; charset=utf-8");
+  assert.ok(page.body.equals(fs.readFileSync(path.join(out, "fonts.html"))));
+  for (const [f, type] of [...FONT_FILES.map(f => [f, "font/ttf"]), ...LICENCES.map(f => [f, "text/plain; charset=utf-8"])]) {
+    const r = await fetch("http://127.0.0.1:" + port + "/font/" + f);
+    const body = Buffer.from(await r.arrayBuffer());
+    assert.equal(r.status, 200, f);
+    assert.equal(r.headers.get("content-type"), type, f);
+    assert.equal(r.headers.get("content-length"), String(body.length), f);
+    assert.match(r.headers.get("cache-control"), /^max-age=[1-9]/, f);
+    assert.ok(body.equals(fs.readFileSync(path.join(fonts, f))), f);
+  }
+  for (const p of ["/fonts/", "/font/", "/font/extra.ttf", "/font/unknown.ttf", "/font/bitter-regular.TTF", "/font/__proto__",
+    "/font/..%2Fbooks.json", "/font/%2e%2e/books.json", "/font/bitter-regular.ttf/", "/font/literata-regular"]) {
+    assert.equal((await get(p)).status, 404, p);
+  }
+  assert.equal((await get("/r/d-1")).status, 200);
+});
+
+// A chapter's own script on a fake Kindle: the page's text flows into pages of `cap` signs, and each
+// paragraph costs extra, so the two fonts break pages at places that no fraction maps exactly.
+// has(file) says whether a font file is there; store is the browser's localStorage between visits.
+function openPage(html, { store = new Map(), has = () => true, range = true, hash = "", blank = 0, srv = null, storage = true } = {}) {
+  const start = html.lastIndexOf("<script>") + "<script>".length;
+  const script = html.slice(start, html.indexOf("</script>", start)).replace("/*SRVPOS*/null", JSON.stringify(srv));
+  const body = html.slice(html.indexOf('<div id="col">'), start);
+  const texts = [...body.matchAll(/>([^<]*[^<\s][^<]*)/g)].map(m => ({ nodeType: 3, data: m[1] }));
+  const W = 600, clock = { ms: 0 }, sent = [], timers = [], probes = [], els = {}, location = { hash, pathname: "/r/x", href: "" };
+  const node = id => els[id] || (els[id] = { id, style: {}, className: "", innerHTML: "", offsetHeight: 54, offsetLeft: 0, offsetWidth: 100, getAttribute: () => null });
+  for (const m of html.matchAll(/ id="(f[ac])" class="([^"]*)"/g)) node(m[1]).className = m[2];
+  const col = Object.assign(node("col"), { nodeType: 1, childNodes: texts.map(x => ({ nodeType: 1, tagName: "P", childNodes: [x] })) });
+  const bitter = () => /\bfr\b/.test(col.className);
+  const size = () => parseInt(col.style.fontSize, 10) || 28;
+  const before = new Map(); // signs and paragraphs before each piece
+  texts.reduce((n, x, k) => { before.set(x, { n, k }); return n + x.data.length; }, 0);
+  let pageOf = (x, i) => {
+    const cap = (bitter() ? 610 : 790) * (28 / size()) ** 2, extra = bitter() ? 95 : 40, b = before.get(x);
+    return Math.floor((b.n + b.k * extra + i) / cap);
+  };
+  const last = texts[texts.length - 1];
+  if (blank) { // no text on this page of the present font, as beside a floated picture
+    const inner = pageOf;
+    pageOf = (x, i) => { const k = inner(x, i); return bitter() ? k : k >= blank ? k + 1 : k; };
+  }
+  col.getElementsByClassName = () => [];
+  col.getBoundingClientRect = () => ({ left: parseInt(col.style.left, 10) || 0, top: 0 });
+  Object.defineProperty(col, "scrollWidth", { get: () => (pageOf(last, last.data.length - 1) + 1) * W });
+  const document = {
+    documentElement: { clientWidth: W, clientHeight: 800 },
+    body: { className: "", appendChild() {} },
+    getElementById: node,
+    createElement: () => {
+      const el = { style: {}, get offsetWidth() {
+        for (const f of this.style.fontFamily.split(",").map(x => x.trim().replace(/"/g, ""))) {
+          const w = { monospace: 900, "sans-serif": 700, "bitter-regular": 850, "bitter-italic": 830 }[f];
+          if (!f.startsWith("bitter") || has(f + ".ttf")) return w;
+        }
+      } };
+      probes.push(el);
+      return el;
+    },
+  };
+  if (range) document.createRange = () => ({
+    setStart(n, i) { this.n = n; this.i = i; }, setEnd() {},
+    getClientRects() { return [{ left: pageOf(this.n, this.i) * W + col.getBoundingClientRect().left + 22 }]; },
+  });
+  vm.runInNewContext(script, {
+    document, location, history: { replaceState() {} },
+    ...(storage ? { localStorage: { getItem: k => store.has(k) ? store.get(k) : null, setItem: (k, v) => store.set(k, v) } } : {}),
+    Image: function () { Object.defineProperty(this, "src", { set: v => sent.push(v) }); },
+    setTimeout: (f, ms) => { clock.ms += ms; return timers.push(f); }, clearTimeout: k => { timers[k - 1] = null; },
+  });
+  const page = () => Math.abs(parseInt(col.style.left, 10)) / W;
+  const top = () => { let k = 0; for (const x of texts) for (let i = 0; i < x.data.length; i++, k++) if (pageOf(x, i) >= page()) return { x, i, k }; };
+  return {
+    store, sent, clock, probes, els, texts, location, page, top,
+    pages: () => col.scrollWidth / W,
+    shows: ({ x, i }) => pageOf(x, i) === page(),
+    font: () => col.className, on: () => ["fa", "fc"].filter(id => /\bon\b/.test(els[id].className)).join(),
+    pending: () => timers.filter(Boolean).length,
+    wait(n) { for (let k = 0; k < n; k++) { const f = timers.findIndex(Boolean); if (f < 0) return; const run = timers[f]; timers[f] = null; run(); } },
+    tap: id => assert.equal(els[id].onclick(), false),
+    turn(n) { for (let k = 0; k < Math.abs(n); k++) els.vp.onclick({ clientX: n > 0 ? 500 : 50, target: {} }); },
+  };
+}
+
+test("font switch: on every page of every book, not on the shelf; the font file is only named for Bitter", t => {
+  const { out, result } = fixture(t);
+  assert.equal(result.status, 0, result.stderr);
+  const SWITCH = '<a href="#" id="fa" class="f on">Georgia</a><a href="#" id="fc" class="f">Bitter</a>';
+  for (const f of fs.readdirSync(path.join(out, "book"))) {
+    const html = fs.readFileSync(path.join(out, "book", f), "utf8");
+    assert.equal(html.split(SWITCH).length, 2, f);
+    assert.ok(html.indexOf(SWITCH) > html.indexOf('id="mode"') && html.indexOf(SWITCH) < html.indexOf('id="pg"'), f);
+    assert.deepEqual([...html.matchAll(/url\(([^)]*)\)/g)].map(m => m[1]), ["/font/bitter-regular.ttf", "/font/bitter-italic.ttf"], f);
+    assert.doesNotMatch(html.slice(html.lastIndexOf("<script>")), /=>|`|\b(?:let|const|class|Promise)\b|document\.fonts/, f);
+  }
+  for (const f of ["shelf.html", "fonts.html"]) assert.doesNotMatch(fs.readFileSync(path.join(out, f), "utf8"), /id="fc"/, f);
+});
+
+test("font switch: without a choice the page is as before", t => {
+  const { out, result } = fixture(t);
+  assert.equal(result.status, 0, result.stderr);
+  const p = openPage(fs.readFileSync(path.join(out, "book", "1-17.html"), "utf8"));
+  p.turn(7);
+  assert.equal(p.page(), 7);
+  assert.equal(p.font(), "");
+  assert.equal(p.on(), "fa");
+  assert.equal(p.probes.length + p.pending(), 0, "nothing is measured or fetched");
+  assert.deepEqual([...p.store.keys()].sort(), ["k_ch", "k_frac", "k_size"]);
+  p.tap("fa"); // the font that is on already
+  assert.equal(p.page(), 7);
+  assert.equal(p.probes.length + p.pending(), 0);
+});
+
+test("font switch: the passage stays, there and back, after a reopen and in the next book", t => {
+  const { out, result } = fixture(t);
+  assert.equal(result.status, 0, result.stderr);
+  const html = fs.readFileSync(path.join(out, "book", "1-17.html"), "utf8");
+  const p = openPage(html), pagesA = p.pages();
+  for (const goal of [1, 13, Math.floor(pagesA / 2), pagesA - 1]) {
+    p.turn(goal - p.page());
+    const first = p.top();
+    for (let k = 0; k < 10; k++) {
+      p.tap("fc"); p.wait(5);
+      assert.equal(p.font(), "fr fi");
+      assert.equal(p.on(), "fc");
+      assert.ok(p.pages() > pagesA);
+      assert.ok(p.shows(first), "passage of page " + goal + " in Bitter");
+      p.tap("fa");
+      assert.equal(p.font(), "");
+      assert.equal(p.on(), "fa");
+      assert.equal(p.page(), goal, "no drift");
+    }
+  }
+  p.turn(20 - p.page());
+  p.tap("fc"); p.wait(5);
+  p.turn(3);
+  const page = p.page(), saved = new Map(p.store);
+  assert.equal(p.store.get("k_font"), "c");
+  let q = p;
+  for (let k = 0; k < 10; k++) {
+    // The font is not there at once: the text shows in the present font, and nothing is saved from that.
+    let there = false;
+    q = openPage(html, { store: q.store, has: () => there });
+    q.wait(3);
+    assert.equal(q.font(), "");
+    assert.deepEqual(q.store, saved);
+    assert.equal(q.sent.length, 0);
+    there = true;
+    q.wait(1);
+    assert.equal(q.font(), "fr fi");
+    assert.equal(q.page(), page, "no drift over reopens");
+  }
+  const other = openPage(fs.readFileSync(path.join(out, "book", "t-3.html"), "utf8"), { store: q.store });
+  other.wait(5);
+  assert.equal(other.font(), "fr fi");
+  assert.equal(other.page(), 0);
+  // The previous chapter opens at its end, also after the font arrives.
+  let there = false;
+  const back = openPage(html, { store: q.store, has: () => there, hash: "#end" });
+  there = true;
+  back.wait(5);
+  assert.equal(back.page(), back.pages() - 1);
+  // The size buttons keep working after a switch.
+  back.tap("plus");
+  assert.equal(back.page(), back.pages() - 1);
+});
+
+test("font switch: a font that does not load, or only half, leaves the text readable", t => {
+  const { out, result } = fixture(t);
+  assert.equal(result.status, 0, result.stderr);
+  const html = fs.readFileSync(path.join(out, "book", "1-17.html"), "utf8");
+  const p = openPage(html, { has: () => false });
+  p.turn(9);
+  p.tap("fc"); p.wait(200);
+  assert.equal(p.font(), "");
+  assert.equal(p.on(), "fa", "the switch shows the font of the text");
+  assert.equal(p.els.fc.innerHTML, "Bitter…");
+  assert.equal(p.page(), 9);
+  p.turn(2);
+  assert.equal(p.page(), 11);
+  const again = openPage(html, { store: p.store, has: () => false });
+  again.wait(200);
+  assert.equal(again.page(), 11);
+  again.tap("fa");
+  assert.equal(again.els.fc.innerHTML, "Bitter");
+  assert.equal(again.pending(), 0);
+
+  const half = openPage(html, { has: f => f === "bitter-regular.ttf" });
+  half.tap("fc"); half.wait(100);
+  assert.equal(half.font(), "fr");
+  assert.equal(half.on(), "fc");
+});
+
+test("font switch: a browser that cannot measure text keeps the share of the chapter", t => {
+  const { out, result } = fixture(t);
+  assert.equal(result.status, 0, result.stderr);
+  const p = openPage(fs.readFileSync(path.join(out, "book", "1-17.html"), "utf8"), { range: false });
+  p.turn(20);
+  const f = 20 / (p.pages() - 1);
+  for (let k = 0; k < 10; k++) {
+    p.tap("fc"); p.wait(5);
+    assert.equal(p.page(), Math.round(f * (p.pages() - 1)));
+    p.tap("fa");
+    assert.equal(p.page(), 20);
+  }
+});
+
+test("font switch: a page without text does not drift either", t => {
+  const { out, result } = fixture(t);
+  assert.equal(result.status, 0, result.stderr);
+  const p = openPage(fs.readFileSync(path.join(out, "book", "1-17.html"), "utf8"), { blank: 20 });
+  p.turn(20);
+  for (let k = 0; k < 10; k++) {
+    p.tap("fc"); p.wait(5);
+    assert.equal(p.font(), "fr fi");
+    p.tap("fa");
+    assert.equal(p.page(), 20);
+  }
+});
+
+// Positions: only the reader's own action moves one. Chapter 1-17 is long, and Bitter needs more pages.
+const longChapter = out => fs.readFileSync(path.join(out, "book", "1-17.html"), "utf8");
+
+test("font switch: a new text size in the middle of a chapter keeps the passage", t => {
+  const { out, result } = fixture(t);
+  assert.equal(result.status, 0, result.stderr);
+  for (const has of [() => true, () => false]) {
+    const p = openPage(longChapter(out), { has });
+    p.tap("fc"); p.wait(5);
+    p.turn(Math.floor(p.pages() / 2));
+    const first = p.top(), page = p.page(), pages = p.pages(), sent = p.sent.length;
+    for (let k = 0; k < 5; k++) {
+      p.tap("plus");
+      assert.ok(p.pages() > pages);
+      assert.ok(p.shows(first), "larger " + k);
+    }
+    for (let k = 0; k < 8; k++) { p.tap("minus"); assert.ok(p.shows(first), "smaller " + k); }
+    for (let k = 0; k < 3; k++) p.tap("plus");
+    assert.equal(p.page(), page);
+    assert.equal(p.sent.length, sent);
+  }
+});
+
+test("font switch: without a choice a new text size keeps the share of the chapter, as before", t => {
+  const { out, result } = fixture(t);
+  assert.equal(result.status, 0, result.stderr);
+  const p = openPage(longChapter(out));
+  p.turn(17);
+  for (const id of ["plus", "plus", "minus", "plus"]) {
+    const f = p.page() / (p.pages() - 1), sent = p.sent.length;
+    p.tap(id);
+    assert.equal(p.page(), Math.round(f * (p.pages() - 1)));
+    assert.equal(p.store.get("k_frac"), (p.page() / (p.pages() - 1)).toFixed(4));
+    assert.equal(p.sent.length, sent + 1);
+  }
+  const again = openPage(longChapter(out), { store: p.store });
+  assert.equal(again.page(), p.page());
+  assert.equal(again.sent.length, 1);
+});
+
+test("font switch: a chapter opened at its end stays there, also reopened before Bitter arrives", t => {
+  const { out, result } = fixture(t);
+  assert.equal(result.status, 0, result.stderr);
+  const store = new Map([["k_font", "c"]]);
+  openPage(longChapter(out), { store, hash: "#end", has: () => false }).wait(3);
+  let there = false;
+  const p = openPage(longChapter(out), { store, has: () => there });
+  p.wait(2);
+  p.tap("plus"); // still the end, in the other font
+  p.tap("minus");
+  there = true;
+  p.wait(2);
+  assert.equal(p.font(), "fr fi");
+  assert.equal(p.page(), p.pages() - 1);
+});
+
+test("font switch: reopened between the switches, a page known only by its share comes back", t => {
+  const { out, result } = fixture(t);
+  assert.equal(result.status, 0, result.stderr);
+  for (const how of [{ range: false }, { blank: 20 }, {}]) {
+    for (const n of [7, 20, 33]) {
+      if (how.blank && n !== how.blank) continue;
+      const store = new Map(), open = () => openPage(longChapter(out), { store, ...how });
+      let p = open();
+      p.turn(n);
+      for (let k = 0; k < 5; k++) {
+        p.tap("fc"); p.wait(5);
+        p = open(); p.wait(5);
+        assert.equal(p.font(), "fr fi");
+        p.tap("fa");
+        p = open();
+        assert.equal(p.page(), n, JSON.stringify(how) + " round " + k);
+      }
+    }
+  }
+});
+
+test("font switch: an idle page and an arriving font write and send nothing", t => {
+  const { out, result } = fixture(t);
+  assert.equal(result.status, 0, result.stderr);
+  const store = new Map(), first = openPage(longChapter(out), { store });
+  first.turn(12);
+  let sent = first.sent.length;
+  first.tap("fc"); first.wait(5);
+  assert.equal(first.font(), "fr fi");
+  assert.equal(first.sent.length, sent, "a switch sends nothing");
+
+  // Meanwhile another device has read on.
+  const kept = new Map(store), files = new Set();
+  const p = openPage(longChapter(out), { store, srv: { ch: "1-17", f: 0.9 }, has: f => files.has(f) });
+  p.wait(3);
+  files.add("bitter-regular.ttf"); p.wait(25);
+  assert.equal(p.font(), "fr");
+  files.add("bitter-italic.ttf"); p.wait(5);
+  assert.equal(p.font(), "fr fi");
+  assert.equal(p.sent.length, 0);
+  assert.deepEqual(store, kept);
+  p.turn(1);
+  assert.equal(p.sent.length, 1);
+
+  // No localStorage: the server's copy is the only one.
+  const bare = openPage(longChapter(out), { storage: false, srv: { ch: "1-17", f: 0.5 } });
+  assert.equal(bare.page(), Math.round(0.5 * (bare.pages() - 1)));
+  sent = bare.sent.length;
+  const passage = bare.top(), page = bare.page();
+  bare.tap("fc"); bare.wait(5);
+  assert.equal(bare.font(), "fr fi");
+  assert.ok(bare.shows(passage));
+  bare.tap("fa");
+  assert.equal(bare.page(), page);
+  assert.equal(bare.sent.length, sent);
+  bare.turn(1);
+  assert.equal(bare.sent.length, sent + 1);
+});
+
+test("font switch: the checks stop after about a minute when a file does not come", t => {
+  const { out, result } = fixture(t);
+  assert.equal(result.status, 0, result.stderr);
+  for (const [file, font] of [["", ""], ["bitter-regular.ttf", "fr"], ["bitter-italic.ttf", ""]]) {
+    let late = false;
+    const p = openPage(longChapter(out), { has: f => late || f === file });
+    p.turn(5);
+    p.tap("fc"); p.wait(1000);
+    assert.equal(p.pending(), 0, "silent, with " + (file || "no file"));
+    assert.ok(p.clock.ms >= 45000 && p.clock.ms <= 70000, p.clock.ms + " ms");
+    assert.equal(p.font(), font);
+    late = true;
+    p.turn(1); // no new check, and the text stays as it is
+    assert.equal(p.font(), font);
+    p.tap("fc"); // asked again
+    assert.equal(p.font(), "fr fi");
+    assert.equal(p.pending(), 0);
+  }
+});
+
+test("font switch: a place saved without a choice keeps its passage when Bitter was chosen in another book", t => {
+  const { out, result } = fixture(t);
+  assert.equal(result.status, 0, result.stderr);
+  const store = new Map(), a = openPage(longChapter(out), { store });
+  a.turn(12);
+  const passage = a.top();
+  openPage(fs.readFileSync(path.join(out, "book", "t-3.html"), "utf8"), { store }).tap("fc");
+  for (const srv of [null, { ch: "1-17", f: Number(store.get("k_frac")) }]) {
+    const st = new Map(store); // once from this browser, once from the server's copy
+    if (srv) { st.delete("k_ch"); st.delete("k_frac"); }
+    const kept = new Map(st), files = new Set(), p = openPage(longChapter(out), { store: st, srv, has: f => files.has(f) });
+    p.wait(2);
+    files.add("bitter-regular.ttf").add("bitter-italic.ttf");
+    p.wait(2);
+    assert.equal(p.font(), "fr fi");
+    assert.ok(p.shows({ x: p.texts[a.texts.indexOf(passage.x)], i: passage.i }));
+    assert.deepEqual(st, kept);
+    assert.equal(p.sent.length, 0);
+    p.tap("fa");
+    assert.equal(p.page(), 12);
+    assert.equal(openPage(longChapter(out), { store: st }).page(), 12);
+  }
+});
+
+test("font switch: a chapter opened at its end is at its end in every font and size", t => {
+  const { out, result } = fixture(t);
+  assert.equal(result.status, 0, result.stderr);
+  const html = id => fs.readFileSync(path.join(out, "book", id + ".html"), "utf8");
+  for (const early of [true, false]) for (const chosen of [true, false]) {
+    const store = new Map();
+    let there = true;
+    const first = openPage(html("1-5"), { store });
+    if (chosen) { first.tap("fc"); first.wait(3); }
+    first.turn(-1);
+    assert.equal(first.location.href, "/r/1-4#end");
+    there = !early;
+    let p = openPage(html("1-4"), { store, hash: "#end", has: () => there });
+    p.wait(3);
+    const atEnd = what => assert.equal(p.page(), p.pages() - 1, what + JSON.stringify({ early, chosen }));
+    atEnd("opened ");
+    if (!chosen) { p.tap("fc"); p.wait(3); atEnd("Bitter "); }
+    p.tap("fa"); atEnd("Georgia ");
+    p.tap("plus"); atEnd("larger ");
+    p = openPage(html("1-4"), { store });
+    atEnd("reopened ");
+    p.tap("minus"); atEnd("smaller ");
+    p.tap("fc"); p.wait(3); atEnd("Bitter again ");
+    p.tap("fa");
+    p.turn(1);
+    assert.equal(p.location.href, "/r/1-5");
+    // After the reader's own turn the passage counts again.
+    p.turn(-2); p.turn(2);
+    const own = p.top();
+    p.tap("fc"); p.wait(3);
+    assert.ok(p.shows(own));
+  }
+});
+
+test("font switch: a place saved in one text size is found after the size changed in another book", t => {
+  const { out, result } = fixture(t);
+  assert.equal(result.status, 0, result.stderr);
+  const html = id => fs.readFileSync(path.join(out, "book", id + ".html"), "utf8");
+  for (let n = 1; n < 15; n++) {
+    const store = new Map(), a = openPage(html("1-4"), { store });
+    a.turn(n);
+    const passage = a.top(), other = openPage(html("t-3"), { store });
+    other.tap("fc"); other.wait(3);
+    other.tap("plus");
+    for (let k = 0; k < 2; k++) {
+      const p = openPage(html("1-4"), { store });
+      p.wait(3);
+      assert.equal(p.font(), "fr fi");
+      assert.ok(p.shows({ x: p.texts[a.texts.indexOf(passage.x)], i: passage.i }), "page " + n);
+      p.tap("fa"); p.tap("minus");
+      assert.equal(p.page(), n);
+      p.tap("plus"); p.tap("fc");
+    }
+  }
+});
+
+test("font switch: the end of a chapter of one page is not its start", t => {
+  const { out, result } = fixture(t);
+  assert.equal(result.status, 0, result.stderr);
+  const html = id => fs.readFileSync(path.join(out, "book", id + ".html"), "utf8");
+  for (const reopened of [false, true]) {
+    const store = new Map(), first = openPage(html("t-1"), { store });
+    for (let k = 0; k < 3; k++) first.tap("minus");
+    first.turn(-1);
+    assert.equal(first.location.href, "/r/t-0#end");
+    let p = openPage(html("t-0"), { store, hash: "#end" });
+    assert.equal(p.pages(), 1);
+    assert.match(p.sent.join(), /f=0\.0000/); // what is sent stays as it was
+    if (reopened) p = openPage(html("t-0"), { store });
+    p.tap("fc"); p.wait(3);
+    assert.equal(p.pages(), 2);
+    assert.equal(p.page(), 1);
+    p = openPage(html("t-0"), { store });
+    p.wait(3);
+    assert.equal(p.page(), 1);
+  }
+});
+
+// A reader who taps at random. Only a page turn, a chapter newly opened, or (as before) a new text size
+// without a choice may move the place. Between those: the passage stays on the page, an end stays the
+// end, the same font and size always show the same page, and waiting or reopening saves nothing.
+test("font switch: a random walk moves the place only by the reader's own page turn", t => {
+  const { out, result } = fixture(t);
+  assert.equal(result.status, 0, result.stderr);
+  const htmls = new Map(), html = id => htmls.get(id) || htmls.set(id, fs.readFileSync(path.join(out, "book", id + ".html"), "utf8")).get(id);
+  const steps = Number(process.env.WALK_STEPS) || 1500;
+  const counts = {};
+  [{}, { range: false }, { blank: 9 }, {}].forEach((how, seed) => {
+    let rnd = 1000 + seed;
+    const random = n => { rnd = (rnd * 1103515245 + 12345) % 2147483648; return Math.floor(rnd / 65536) % n; };
+    const key = id => /^t/.test(id) ? "kt" : "k";
+    const store = new Map(), srv = {}, last = {}, log = [];
+    let p, id, place, sent, there, cached = false;
+    const say = () => "mode " + seed + ": " + log.slice(-25).join(", ");
+    const isOwn = (q = p) => { // the place is now what the page shows
+      const top = q.top();
+      place = { passage: top && how.range !== false && q.shows(top) ? { n: q.texts.indexOf(top.x), i: top.i } : null, pages: new Map() };
+    };
+    // Without a choice the end is laid out by its share, as before: in a chapter of one page that is 0.
+    const endMoved = () => {
+      if (place.end && !store.has("k_font") && p.page() < p.pages() - 1) { const { size } = place; isOwn(); place.size = size; }
+    };
+    const check = () => {
+      for (; sent < p.sent.length; sent++) {
+        const m = /ch=([^&]+)&f=([0-9.]+)/.exec(p.sent[sent]);
+        srv[key(m[1])] = { ch: m[1], f: Number(m[2]) };
+      }
+      if (place.end) assert.equal(p.page(), p.pages() - 1, "not at the end; " + say());
+      if (place.passage) assert.ok(p.shows({ x: p.texts[place.passage.n], i: place.passage.i }), "passage lost; " + say());
+      const layout = p.font() + "/" + (store.get("k_fs") || 28);
+      if (!place.pages.has(layout)) place.pages.set(layout, p.page());
+      assert.equal(p.page(), place.pages.get(layout), "drift; " + say());
+    };
+    const open = (to, hash = "") => {
+      if (id) last[key(id)] = { id, place, size: place.size };
+      const was = last[key(to)], saved = store.get(key(to) + "_ch") === to && !hash, before = new Map(store);
+      const size = store.get("k_fs") || "28";
+      there = cached && random(2) === 0;
+      id = to; sent = 0;
+      const srvPos = srv[key(to)] || null;
+      p = openPage(html(to), { store, hash, srv: srvPos, has: () => there, ...how });
+      const chosen = store.has("k_font");
+      if (saved && chosen) { assert.deepEqual(store, before, "reopening saved; " + say()); assert.equal(p.sent.length, 0, say()); }
+      // Without a choice a share opened in another size shows, and saves, another page: as before.
+      if (hash) place = { end: true, pages: new Map() };
+      else if (saved && was && was.id === to && (chosen || was.size === size)) place = was.place;
+      // A share names the page of the present font, though Bitter may be there at once.
+      else isOwn(openPage(html(to), { store: before, srv: srvPos, has: () => false, ...how }));
+      place.size = size;
+      endMoved();
+    };
+    open("1-5");
+    check();
+    for (let k = 0; k < steps; k++) {
+      const what = ["turn", "turn", "turn", "fa", "fc", "fc", "plus", "minus", "reopen", "book", "font", "wait", "wait", "jump", "wipe"][random(15)];
+      counts[what] = (counts[what] || 0) + 1;
+      if (what === "turn") {
+        const by = random(2) ? 1 : -1, n = 1 + random(9);
+        log.push("turn " + by * n);
+        for (let i = 0; i < n && !p.location.href; i++) {
+          const page = p.page();
+          p.turn(by);
+          if (p.page() !== page) { isOwn(); place.size = store.get("k_fs") || "28"; }
+        }
+        const m = /^\/r\/([^#]+)(#end)?$/.exec(p.location.href);
+        check();
+        if (m) { log.push(p.location.href); counts.chapter = (counts.chapter || 0) + 1; open(m[1], m[2]); }
+      } else if (what === "font") {
+        log.push("font arrives");
+        there = cached = true;
+      } else if (what === "wait") {
+        const n = random(4) ? 1 + random(4) : 100, before = new Map(store), had = p.sent.length;
+        log.push("wait " + n);
+        p.wait(n);
+        assert.deepEqual(store, before, "waiting saved; " + say());
+        assert.equal(p.sent.length, had, say());
+      } else if (what === "reopen") {
+        log.push("reopen " + id);
+        open(id);
+      } else if (what === "book" || what === "jump") {
+        // The other book where it was left, or any chapter from the contents.
+        const k = what === "book" ? (key(id) === "k" ? "kt" : "k") : key(id);
+        const to = what === "book" ? store.get(k + "_ch") || (k === "k" ? "1-5" : "t-3") : k === "k" ? ["1-4", "1-17", "2-15"][random(3)] : ["t-1", "t-0", "t-20"][random(3)];
+        log.push("open " + to);
+        open(to);
+      } else if (what === "wipe") {
+        if (random(6)) continue;
+        log.push("wiped");
+        store.clear(); id = null; for (const b in last) delete last[b];
+        open(srv.k ? srv.k.ch : "1-5");
+      } else {
+        const size = store.get("k_fs"), chosen = store.has("k_font"), had = p.sent.length;
+        log.push(what);
+        p.tap(what);
+        if (!chosen && (what === "plus" || what === "minus")) {
+          if (place.end) endMoved(); else isOwn();
+          place.size = store.get("k_fs") || "28";
+        } else assert.equal(p.sent.length, had, say());
+      }
+      check();
+    }
+  });
+  if (process.env.WALK_STEPS) console.log(JSON.stringify(counts));
 });

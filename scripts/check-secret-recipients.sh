@@ -51,9 +51,7 @@ EMPTY_PAYLOAD_THRESHOLD=32
 # moment its .age is re-keyed on-host (`cd secrets && agenix -e <file>.age` on a
 # decrypting host such as rpi5). Issue #448.
 #
-# Currently empty: hermes-env.age is reconciled to its declared 3 recipients
-# (on-disk `-> ` stanzas == declared publicKeys), so the hard check is re-armed
-# for every secret.
+# Currently empty, so the hard check applies to every secret.
 KNOWN_PENDING_DRIFT=()
 
 # ── Resolve DECLARED publicKeys length per .age, keyed by basename. ──────────

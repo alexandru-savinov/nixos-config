@@ -85,3 +85,10 @@ grants each, to both hosts; `kuzea-caldav-credentials`,
 phase (owner's call, with council review before it happens), not part of
 this PR. See the agenix rotation runbook in `docs/SECRETS-ROTATION.md`
 when that phase starts.
+
+On 2026-12-25 the seven files that no host loads any more were removed from the
+tree (history unchanged): `herdr-hermes-ssh-key`, `hermes-env`,
+`kuzea-airtable-credentials`, `kuzea-caldav-credentials`,
+`kuzea-tavily-api-key`, `kuzea-todoist-credentials` and
+`zero-kuzea-telegram-bot-token`. Removing a file revokes nothing; the
+recipient lists of the remaining files are unchanged.

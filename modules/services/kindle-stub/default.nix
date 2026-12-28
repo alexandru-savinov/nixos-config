@@ -30,7 +30,10 @@
 # serves the pictures pictures.json places in the text (public-domain
 # engravings and drawings, each credited under it) and the shelf covers;
 # "/img/<name>.png" serves Flatland's figures, which are small and pinned in
-# the store with the reader. Every other path is 404.
+# the store with the reader. "/fonts" is a page to compare fonts on the Kindle
+# (the present one, Literata and Bitter), with its files under "/font/"; nothing
+# links to it. A book page has a switch between the present font and Bitter; the
+# choice is kept in localStorage. Every other path is 404.
 #
 # The picture files are not in the store (about 20 MB of JPEGs would bloat
 # this public repo): they live in imagesDir, prepared once by hand. A picture
