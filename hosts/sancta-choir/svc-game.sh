@@ -5,12 +5,14 @@
 # LOCK (lock file),
 # WAIT (seconds to wait for tailscaled to be Running; default 90), LOCKWAIT (default 120).
 # Verify also takes RUNTIME_DIRECTORY and VERIFY_STATUS_FAILURE_THRESHOLD (default 3).
-# Argument: boot | verify | stop | stop-post.
+# Argument: boot | verify | live | stop | stop-post.
 #   boot    clear the service first (tailscaled persists Serve config across reboots), then verify and serve.
 #           This mode adds the mapping, and the unit clears it on stop or failed start.
 #   verify  check the pinned file and any existing mapping, then clear and fail on mismatch.
 #           Repeated Serve status failures alert without clearing.
 #           A manual clear or a `serve drain` stays in effect.
+#   live    for svc-game-pin: succeed only if exactly the pinned file is mapped at this moment.
+#           Nothing mapped or an unreadable status fails. It changes nothing.
 #   stop    clear the service (unit stop, module disabled, rollback)
 #   stop-post  clear the service when systemd reports a failed run.
 # It touches only $SVC: never a whole-config reset, never another port or service.
@@ -22,7 +24,7 @@ set -uo pipefail
 . "$LIB" || exit 1
 mode=${1:-verify}
 case "$mode" in
-  boot|verify|stop) ;;
+  boot|verify|live|stop) ;;
   stop-post)
     if [ "${SERVICE_RESULT:-}" = success ]; then exit 0; fi
     mode=stop
@@ -60,6 +62,7 @@ clear_svc() {
   echo "svc-game: CLEAR FAILED for $SVC: the previous mapping may still be served" >&2; return 1
 }
 fail() {
+  if [ "$mode" = live ]; then echo "svc-game: $1" >&2; exit 1; fi
   if clear_svc; then echo "svc-game: $1; $SVC cleared" >&2; else echo "svc-game: $1" >&2; fi
   exit 1
 }
@@ -116,12 +119,17 @@ dir=$DIR
 while [[ "$dir" == ?*/ ]]; do dir=${dir%/}; done
 f="$dir/$SHA.html"
 check_game "$dir" "$SHA" "$LEN" || fail "$check_error"
-if [ "$mode" = verify ]; then
-  miss_file=${RUNTIME_DIRECTORY:?}/serve-status-misses
+if [ "$mode" = verify ] || [ "$mode" = live ]; then
   # No output, output that is not JSON, or a failed CLI call counts as unavailable.
-  if ! status=$(tailscale_cli "$ts_timeout" serve status --json 2>/dev/null) \
-    || ! values=$(jq -n '[inputs] | length' <<< "$status" 2>/dev/null) || [ "$values" = 0 ]; then
-    status_unavailable
+  read_status() {
+    status=$(tailscale_cli "$ts_timeout" serve status --json 2>/dev/null) \
+      && values=$(jq -n '[inputs] | length' <<< "$status" 2>/dev/null) && [ "$values" != 0 ]
+  }
+  if [ "$mode" = live ]; then
+    read_status || { sleep "${RETRY_SLEEP:-2}"; read_status; } || fail "Serve status unavailable"
+  else
+    miss_file=${RUNTIME_DIRECTORY:?}/serve-status-misses
+    read_status || status_unavailable
   fi
   # Parseable but ambiguous output is a mismatch: jq would read only part of it.
   [ "$values" = 1 ] || fail "Serve status holds more than one JSON value"
@@ -132,7 +140,11 @@ if [ "$mode" = verify ]; then
     else error("unexpected Serve status shape") end' <<< "$status" 2>/dev/null) \
     || fail "Serve status is not a Serve config"
   reset_status=0
-  rm -f -- "$miss_file" || reset_status=$?
+  if [ "$mode" = live ]; then
+    [ "$mapping" != null ] || fail "nothing is served"
+  else
+    rm -f -- "$miss_file" || reset_status=$?
+  fi
   if [ "$mapping" != null ]; then
     jq -e --arg file "$f" "$pinned_mapping" <<< "$mapping" >/dev/null 2>&1 \
       || fail "Serve mapping does not match the pinned file"
@@ -146,7 +158,7 @@ if [ "$mode" = verify ]; then
       <<< "$mapping" >/dev/null 2>&1 || fail "Serve mapping does not match the pinned file"
   fi
   [ "$reset_status" -eq 0 ] || exit 1
-  echo "svc-game: verify ok, $SHA ($LEN bytes)"
+  echo "svc-game: $mode ok, $SHA ($LEN bytes)"
   exit 0
 fi
 retry tailscale_cli "$ts_timeout" serve --service="$SVC" --https=443 --yes "$f" || fail "serve failed"

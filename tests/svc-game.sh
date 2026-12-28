@@ -6,7 +6,10 @@ unset SERVICE_RESULT VERIFY_STATUS_FAILURE_THRESHOLD
 SCRIPT=$1
 export LIB=$3 # hosts/sancta-choir/svc-game-lib.sh
 FIXTURE=$2 # tests/fixtures/svc-game-serve-status-1.90.9.json (sanitized `tailscale serve status --json`)
-T=$(mktemp -d); trap 'chmod -R u+w "$T"; find "$T" -xdev -delete' EXIT
+# Everything below writes and clears under $T: without a real folder there, stop at once.
+T=$(mktemp -d) && [ -n "$T" ] && [ -d "$T" ] && [ -z "$(ls -A "$T")" ] || { echo "no temporary folder" >&2; exit 1; }
+readonly T
+trap 'chmod -R u+w "$T"; find "$T" -xdev -delete' EXIT
 pass=0; failn=0
 ok() { pass=$((pass+1)); }
 bad() { echo "FAIL: $1"; failn=$((failn+1)); }
@@ -233,6 +236,20 @@ VERIFY_STATUS_FAILURE_THRESHOLD=1 FAKE_SERVE_STATUS_JSON='' run verify
 
 run boot
 [ $rc -eq 0 ] && [ "$log" = "$CLR"$'\n'"$SERVE" ] && ok || bad "boot: clear then serve: rc=$rc log=$log"
+
+# live: only the exact mapping at this moment is a success, and it never changes anything.
+FAKE_SERVE_STATUS_JSON="$game_status" run live
+[ $rc -eq 0 ] && [ -z "$log" ] && [[ "$out" == *"live ok"* ]] && ok || bad "live, exact mapping: rc=$rc log=$log err=$err"
+not_live() { # not_live <name>: the run before must have failed without a change
+  [ $rc -eq 1 ] && [ -z "$log" ] && ok || bad "live, $1: rc=$rc log=$log out=$out err=$err"
+}
+FAKE_SERVE_STATUS_JSON='{}' run live; not_live "nothing mapped"
+FAKE_SERVE_STATUS_JSON=null run live; not_live "no Serve config"
+FAKE_SERVE_STATUS_FAIL=1 run live; not_live "status unavailable"
+FAKE_SERVE_STATUS_JSON='{broken' run live; not_live "status unparseable"
+FAKE_SERVE_STATUS_JSON=$(serve_status '{"Path":"/another.html"}') run live; not_live "another file"
+FAKE_NOT_RUNNING=1 FAKE_SERVE_STATUS_JSON="$game_status" run live; not_live "no DNS suffix"
+PIN_RAW='' FAKE_SERVE_STATUS_JSON="$game_status" run live; not_live "damaged pin"
 
 run stop
 [ $rc -eq 0 ] && [ "$log" = "$CLR" ] && ok || bad "stop clears only: rc=$rc log=$log"

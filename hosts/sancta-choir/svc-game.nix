@@ -69,11 +69,13 @@ let
   pinRun = pkgs.writeShellScript "svc-game-pin-run" ''
     export PATH=${lib.makeBinPath pinPath}
     export LIB=${env.LIB} PIN_DIR=${cfg.pinDir} GAME_DIR=${cfg.dir} LOCK=${env.LOCK}
+    export SERVE=${./svc-game.sh} TS=${env.TS} SVC=${env.SVC}
+    export WINDOW=${toString cfg.confirmSeconds} UPTIME=/proc/uptime BOOT_ID=/proc/sys/kernel/random/boot_id
     export CMD_LOCK=/run/svc-game-pin.lock
     export SYSTEMCTL=${config.systemd.package}/bin/systemctl
     export LOGGER=${pkgs.util-linux}/bin/logger
     export DEPLOY_PENDING=/root/deployx-pending DEPLOY_ARMED=/run/deploy-deadman-armed
-    unset EXPECT_OWNER LOCKWAIT CMD_WAIT REVERT_WAIT
+    unset EXPECT_OWNER LOCKWAIT CMD_WAIT REVERT_WAIT READ_WAIT WAIT RETRY_SLEEP
     exec ${pkgs.bash}/bin/bash ${./svc-game-pin.sh} "$1"
   '';
   pinCommand = pkgs.writeShellScriptBin "svc-game-pin" ''
@@ -116,6 +118,11 @@ in
       type = lib.types.strMatching "/var/lib/[a-z0-9][a-z0-9-]*";
       default = "/var/lib/svc-game-pin";
       description = "Root-owned 0700 directory holding the pin, its predecessor and the release log.";
+    };
+    confirmSeconds = lib.mkOption {
+      type = lib.types.ints.positive;
+      default = 900;
+      description = "How long a game release may stay unconfirmed before it is undone.";
     };
     tailscalePackage = lib.mkOption {
       type = lib.types.package;
@@ -205,7 +212,7 @@ in
     systemd.timers.svc-game-pin-revert = {
       description = "Undo a game release that is not confirmed in time";
       timerConfig = {
-        OnActiveSec = "15min";
+        OnActiveSec = "${toString cfg.confirmSeconds}s";
         AccuracySec = "1s";
         RemainAfterElapse = false;
       };
