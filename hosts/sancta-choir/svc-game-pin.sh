@@ -173,6 +173,10 @@ case "$mode" in
     # Without the old file there would be nothing to go back to.
     check_game "$GAME_DIR" "${from% *}" "${from#* }" || refuse "live game file: $check_error"
 
+    # The checks above may have read a fresh copy from memory. It must be on disk before the pin
+    # names it, or a power loss leaves an empty file behind a valid pin.
+    sync "$GAME_DIR/${to% *}.html" "$GAME_DIR/${from% *}.html" "$GAME_DIR" || refuse "the game files cannot be written to disk"
+
     log set attempt || refuse "the log cannot be written"
     put "$MARK" "$(jq -cn --argjson from "$(pin_json "${from% *}" "${from#* }")" --argjson to "$(pin_json "${to% *}" "${to#* }")" \
       --arg g "$game_commit" --arg r "$record_commit" '{from: $from, to: $to, game_commit: $g, record_commit: $r}')" \
