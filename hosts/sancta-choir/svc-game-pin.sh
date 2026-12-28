@@ -259,7 +259,7 @@ case "$mode" in
     switch() { link "$CUR" "$UNDO" && move_pin "$to"; }
     # Failures of an earlier release must not use up the starts this one may need. The timer comes
     # first: it keeps its service loaded, and systemctl cannot reset a unit that is not loaded.
-    if "$SYSTEMCTL" start "$TIMER" \
+    if "$SYSTEMCTL" start "$TIMER" && "$SYSTEMCTL" reset-failed svc-game-pin-revert.service \
       && with_service_lock switch && restart_game; then
       log set "live, unconfirmed" || say "WARNING: the result could not be logged"
       say "live: ${to% *}. Unconfirmed: run confirm within 15 minutes, or it goes back"
