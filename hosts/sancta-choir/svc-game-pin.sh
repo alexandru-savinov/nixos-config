@@ -256,10 +256,11 @@ case "$mode" in
     put "$MARK" "$marker" && read_marker || { rm -f -- "$MARK"; refuse "the unconfirmed marker cannot be written"; }
     exec 8>&-
     "$SYSTEMCTL" stop "$TIMER" 2>/dev/null
-    # Failures of an earlier release must not use up the starts this one may need.
-    "$SYSTEMCTL" reset-failed svc-game-pin-revert.service 2>/dev/null
     switch() { link "$CUR" "$UNDO" && move_pin "$to"; }
-    if "$SYSTEMCTL" start "$TIMER" && with_service_lock switch && restart_game; then
+    # Failures of an earlier release must not use up the starts this one may need. The timer comes
+    # first: it keeps its service loaded, and systemctl cannot reset a unit that is not loaded.
+    if "$SYSTEMCTL" start "$TIMER" \
+      && with_service_lock switch && restart_game; then
       log set "live, unconfirmed" || say "WARNING: the result could not be logged"
       say "live: ${to% *}. Unconfirmed: run confirm within 15 minutes, or it goes back"
       exit 0

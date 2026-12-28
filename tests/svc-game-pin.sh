@@ -45,7 +45,8 @@ case "$*" in
   "is-active --quiet "*) [ -e "$T/units/$3" ];;
   "show svc-game.service -p Environment --value") cat "$T/old-env";;
   "reset-failed svc-game.service") echo 0 > "$T/starts";;
-  "reset-failed svc-game-pin-revert.service") :;;
+  # Not loaded without its timer: systemctl then reports an error.
+  "reset-failed svc-game-pin-revert.service") [ -e "$T/units/svc-game-pin-revert.timer" ] && [ ! -e "$T/no-reset" ];;
   "restart svc-game.service"|"--no-block restart svc-game.service")
     n=$(( $(cat "$T/starts") + 1 )); echo "$n" > "$T/starts"
     rm -f "$T/units/svc-game.service"
@@ -96,7 +97,7 @@ setfile() { rm -f "$1"; printf '%s\n' "$2" > "$1"; chmod 0400 "$1"; }
 reset() { # a fresh host serving game A, with B and C placed
   chmod -R u+w "$T/pin" "$T/game" 2>/dev/null
   for d in pin game units run; do [ ! -e "$T/$d" ] || find "$T/$d" -xdev -delete; mkdir -m 0700 "$T/$d"; done
-  rm -f "$T"/{mapping,journal,no-journal,no-timer,refuse-file,no-status,slow-status,serve-lies,sync-fails,deployx-pending,deploy-armed,systemctl.log,game.log}
+  rm -f "$T"/{mapping,journal,no-journal,no-timer,no-reset,refuse-file,no-status,slow-status,serve-lies,sync-fails,deployx-pending,deploy-armed,systemctl.log,game.log}
   echo 0 > "$T/starts"; echo "1000.25 1.00" > "$T/uptime"; echo 11111111-2222-3333-4444-555555555555 > "$T/boot-id"
   addgame A "game a"; addgame B "game bb"; addgame C "game ccc"
   setfile "$T/pin/current.json" "$(pin A)"
@@ -339,17 +340,23 @@ ab; run set "$(record C)"; echo 2 > "$T/sync-fails"; run confirm
 check "2 sync after the decision: exit" "$rc" 0; state "2 sync after the decision" C settled; previous "2 sync after the decision" B
 check "2 sync after the decision: warning" "$(grep -c WARNING "$T/err")" 1; check "2 sync after the decision: log" "$(last)" confirmed
 ab; run set "$(record C)"; : > "$T/no-journal"; run confirm; check "2 no journal: exit" "$rc" 1; state "2 no journal" C marked
+check "2 no journal: not in the log" "$(jq -r 'select(.action == "confirm") | .new + .result' "$T/pin/log.jsonl" | grep -c "${SHA[C]}confirmed")" 0
 # 1: the time is over while the live check runs.
 reset; run set "$(record B)"; : > "$T/slow-status"; run confirm
 check "1 late during the live check: exit" "$rc" 1; state "1 late during the live check" B marked
+check "1 late during the live check: not in the log" "$(jq -r .result "$T/pin/log.jsonl" | grep -cx confirmed)" 0
 run revert; state "1 then the timer" A settled
-# 7: the revert unit's failures are cleared before its timer starts.
+# 7: the revert unit's failures are cleared while its timer runs, or there is no release.
 reset; run set "$(record B)"
-check "7 reset, then the timer" "$(grep -e 'reset-failed svc-game-pin-revert' -e 'start svc-game-pin-revert' "$T/systemctl.log")" \
-  "reset-failed svc-game-pin-revert.service"$'\n'"start svc-game-pin-revert.timer"
+check "7 the timer, then the reset" "$(grep -e 'reset-failed svc-game-pin-revert' -e 'start svc-game-pin-revert' "$T/systemctl.log")" \
+  "start svc-game-pin-revert.timer"$'\n'"reset-failed svc-game-pin-revert.service"
+check "7 the way back is ready: exit" "$rc" 0; state "7 the way back is ready" B marked
+reset; : > "$T/no-reset"; run set "$(record B)"; check "7 the reset fails: exit" "$rc" 1; state "7 the reset fails" A settled
+check "7 the reset fails: B was never served" "$(jq -r .result "$T/pin/log.jsonl" | grep -c live)$(grep -c "${SHA[B]}" "$T/game.log")" 00
 # 10: show still answers when a file is damaged.
-for f in current previous unconfirmed; do
-  ab; setfile "$T/pin/$f.json" '{"sha256":"x"}'; [ $f != unconfirmed ] || setfile "$T/pin/$f.json" '{'
+# The marker is not here: its filter in show never gives false, so nothing was printed twice.
+for f in current previous; do
+  ab; setfile "$T/pin/$f.json" '{"sha256":"x"}'
   run show; check "10 show, damaged $f: exit" "$rc" 0; check "10 show, damaged $f" "$(jq -r ".$f" "$T/out")" unreadable
 done
 # What the last message says about the timer is true.
