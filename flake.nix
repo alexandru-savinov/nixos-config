@@ -436,6 +436,9 @@
 
           # Pinned-file Tailscale Service: serves only matching bytes, clears only its own service.
           svc-game = import ./tests/svc-game.nix { inherit pkgs; };
+          # Game releases without a system installation: the pin command with fake tools, then in a real system.
+          svc-game-pin = import ./tests/svc-game-pin.nix { inherit pkgs; };
+          svc-game-pin-vm = import ./tests/svc-game-pin-vm.nix { inherit pkgs; };
 
           rpi5-serve = import ./tests/rpi5-serve.nix { inherit pkgs; };
 

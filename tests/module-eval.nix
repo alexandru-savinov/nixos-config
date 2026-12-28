@@ -3910,6 +3910,9 @@ let
         b = cfg.systemd.services.svc-game;
         v = cfg.systemd.services.svc-game-verify;
         t = cfg.systemd.timers.svc-game-verify;
+        pb = cfg.systemd.services.svc-game-pin-boot;
+        pr = cfg.systemd.services.svc-game-pin-revert;
+        pt = cfg.systemd.timers.svc-game-pin-revert;
         coupled = s: (s.requires or [ ]) != [ ] || (s.bindsTo or [ ]) != [ ] || (s.partOf or [ ]) != [ ];
       in
       if g.enable && g.service == "svc:game"
@@ -3923,8 +3926,17 @@ let
         && !(builtins.elem "sancta-membrane-serve.service" b.wants)
         && b.environment.LOCK == v.environment.LOCK
         && !(b.environment ? EXPECT_OWNER) && !(v.environment ? EXPECT_OWNER)
-        && b.environment.SHA == g.sha256 && b.environment.LEN == toString g.length
-        && v.environment.SHA == g.sha256
+        # The pin comes only from the root-only file; the configuration holds none.
+        && b.environment.PIN == "/var/lib/svc-game-pin/current.json" && v.environment.PIN == b.environment.PIN
+        && !(b.environment ? SHA) && !(b.environment ? LEN) && !(g ? sha256)
+        && builtins.elem "d ${g.pinDir} 0700 root root -" cfg.systemd.tmpfiles.rules
+        # An unconfirmed release is undone before the game starts at boot, and by a timer
+        # that nothing but the command starts.
+        && nixpkgs.lib.hasSuffix " boot" pb.serviceConfig.ExecStart && pb.serviceConfig.RemainAfterExit
+        && builtins.elem "svc-game.service" pb.before && builtins.elem "svc-game-pin-boot.service" b.wants
+        && nixpkgs.lib.hasSuffix " revert" pr.serviceConfig.ExecStart
+        && pt.wantedBy == [ ] && pt.timerConfig.OnActiveSec == "15min"
+        && pb.onFailure == b.onFailure && pr.onFailure == b.onFailure
         && g.verifyStatusFailureThreshold == 3
         && v.environment.VERIFY_STATUS_FAILURE_THRESHOLD == toString g.verifyStatusFailureThreshold
         && v.serviceConfig.RuntimeDirectory == "svc-game-verify"

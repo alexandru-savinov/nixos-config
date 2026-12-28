@@ -1,0 +1,250 @@
+#!/usr/bin/env bash
+# Tests for hosts/sancta-choir/svc-game-pin.sh. The fake systemctl runs the real svc-game.sh
+# against a fake tailscale that remembers its mapping, so every case can ask for the exact
+# checksum that is served, not only for "old or nothing".
+set -u
+HOST=$1 FIRST=$2
+# Optional third argument: run one group only (the groups are independent). Default: all.
+GROUP=${3:-all}
+group() { [ "$GROUP" = all ] || [ "$GROUP" = "$1" ]; }
+T=$(mktemp -d); trap 'chmod -R u+w "$T"; find "$T" -xdev -delete' EXIT
+pass=0; failn=0
+ok() { pass=$((pass+1)); }
+bad() { echo "FAIL: $1"; [ ! -s "$T/err" ] || sed 's/^/      /' "$T/err"; failn=$((failn+1)); }
+check() { if [ "$2" = "$3" ]; then ok; else bad "$1: got '$2', want '$3'"; fi; }
+SH=$(command -v bash)
+mkdir "$T/bin"
+{ printf '#!%s\n' "$SH"; cat <<'F'
+case "$*" in
+  "status --json --peers=false") echo '{"BackendState":"Running","CurrentTailnet":{"MagicDNSSuffix":"example.ts.net"}}';;
+  "serve status --json")
+    if [ -e "$T/mapping" ]; then
+      jq -cn --arg p "$(cat "$T/mapping")" '{Services: {"svc:game": {TCP: {"443": {HTTPS: true}}, Web: {"game.example.ts.net:443": {Handlers: {"/": {Path: $p}}}}}}}'
+    else echo '{}'; fi;;
+  "serve clear svc:game") rm -f "$T/mapping";;
+  "serve --service=svc:game --https=443 --yes "*)
+    # A game file listed here makes its own release fail to start.
+    if [ -e "$T/refuse-file" ] && [ "${*: -1}" = "$(cat "$T/refuse-file")" ]; then exit 1; fi
+    printf '%s' "${*: -1}" > "$T/mapping";;
+  *) exit 9;;
+esac
+F
+} > "$T/bin/tailscale"
+{ printf '#!%s\n' "$SH"; cat <<'F'
+# Fake systemctl: $T/units/<unit> exists while it is active; the start limit is 5 without reset-failed.
+echo "$*" >> "$T/systemctl.log"
+exec 7>&- 8>&- 9>&-
+game() { env TS="$T/bin/tailscale" SVC=svc:game DIR="$T/game" PIN="$T/pin/current.json" LOCK="$T/svc.lock" WAIT=2 LOCKWAIT=5 RETRY_SLEEP=0 RUNTIME_DIRECTORY="$T/run" "$BASH" "$HOST/svc-game.sh" "$1" 2>> "$T/game.log" >&2; }
+case "$*" in
+  "is-active --quiet "*) [ -e "$T/units/$3" ];;
+  "show svc-game.service -p Environment --value") cat "$T/old-env";;
+  "reset-failed svc-game.service") echo 0 > "$T/starts";;
+  "restart svc-game.service"|"--no-block restart svc-game.service")
+    n=$(( $(cat "$T/starts") + 1 )); echo "$n" > "$T/starts"
+    rm -f "$T/units/svc-game.service"
+    game stop
+    [ "$n" -le 5 ] || exit 1
+    game boot || exit 1
+    : > "$T/units/svc-game.service";;
+  "start svc-game-verify.service") game verify;;
+  "start svc-game-pin-revert.timer") [ ! -e "$T/no-timer" ] || exit 1; : > "$T/units/svc-game-pin-revert.timer";;
+  "stop svc-game-pin-revert.timer") rm -f "$T/units/svc-game-pin-revert.timer";;
+  *) echo "unexpected systemctl $*" >> "$T/unexpected"; exit 1;;
+esac
+F
+} > "$T/bin/systemctl"
+{ printf '#!%s\n' "$SH"; cat <<'F'
+[ ! -e "$T/no-journal" ] || exit 1
+echo "$*" >> "$T/journal"
+F
+} > "$T/bin/logger"
+chmod +x "$T/bin/"*
+export T HOST PATH="$T/bin:$PATH" LIB="$HOST/svc-game-lib.sh" PIN_DIR="$T/pin" GAME_DIR="$T/game" \
+  SYSTEMCTL="$T/bin/systemctl" LOGGER="$T/bin/logger" LOCK="$T/svc.lock" CMD_LOCK="$T/cmd.lock" \
+  DEPLOY_PENDING="$T/deployx-pending" DEPLOY_ARMED="$T/deploy-armed" CMD_WAIT=1 REVERT_WAIT=5 LOCKWAIT=2
+EXPECT_OWNER=$(id -u); export EXPECT_OWNER
+
+COMMIT=$(printf 'c%.0s' {1..40}); RECORD=$(printf 'd%.0s' {1..40})
+declare -A SHA LEN
+addgame() { # addgame NAME CONTENT
+  local s
+  printf '%s\n' "$2" > "$T/new"
+  s=$(sha256sum "$T/new" | cut -d' ' -f1)
+  SHA[$1]=$s; LEN[$1]=$(stat -c %s "$T/new")
+  chmod 0400 "$T/new"; mv -f "$T/new" "$T/game/$s.html"
+}
+pin() { printf '{"sha256":"%s","length":%s}\n' "${SHA[$1]}" "${LEN[$1]}"; }
+setfile() { rm -f "$1"; printf '%s\n' "$2" > "$1"; chmod 0400 "$1"; }
+reset() { # a fresh host serving game A, with B and C placed
+  chmod -R u+w "$T/pin" "$T/game" 2>/dev/null
+  for d in pin game units run; do [ ! -e "$T/$d" ] || find "$T/$d" -xdev -delete; mkdir -m 0700 "$T/$d"; done
+  rm -f "$T"/{mapping,journal,no-journal,no-timer,refuse-file,deployx-pending,deploy-armed,systemctl.log,game.log}
+  echo 0 > "$T/starts"
+  addgame A "game a"; addgame B "game bb"; addgame C "game ccc"
+  setfile "$T/pin/current.json" "$(pin A)"
+  : > "$T/units/svc-game-pin-boot.service"
+  systemctl restart svc-game.service
+  : > "$T/systemctl.log"; echo 0 > "$T/starts"
+}
+run() { # run MODE [stdin]; sets rc
+  printf '%s' "${2-}" | bash "$HOST/svc-game-pin.sh" "$1" > "$T/out" 2> "$T/err"; rc=$?
+}
+record() { # record NAME [jq filter]
+  pin "$1" | jq -c --arg g "$COMMIT" --arg r "$RECORD" ". + {game_commit: \$g, record_commit: \$r, reviewer: \"release review\", verdict: \"GO\"} | ${2:-.}"
+}
+served() { if [ -e "$T/mapping" ]; then sha256sum "$(cat "$T/mapping")" | cut -d' ' -f1; else echo nothing; fi; }
+current() { jq -r .sha256 "$T/pin/current.json"; }
+state() { # state NAME LIVE marked|settled
+  local m=settled t=settled
+  [ ! -e "$T/pin/unconfirmed.json" ] || m=marked
+  [ ! -e "$T/units/svc-game-pin-revert.timer" ] || t=marked
+  check "$1: served" "$(served)" "${SHA[$2]}"
+  check "$1: pin" "$(current)" "${SHA[$2]}"
+  check "$1: marker" "$m" "$3"
+  check "$1: timer" "$t" "$3"
+}
+untouched() { # untouched NAME: refused, and nothing at all happened
+  check "$1: exit" "$rc" 1
+  state "$1" A settled
+  check "$1: restarts" "$(grep -c restart "$T/systemctl.log")" 0
+}
+
+if group release; then # --- a release, kept
+reset; run set "$(record B)"
+check "set: exit" "$rc" 0; state "set" B marked
+check "set: previous" "$(cat "$T/pin/previous.json")" "$(pin A)"
+check "set: log" "$(jq -r '"\(.action) \(.old) \(.new) \(.game_commit) \(.record_commit) \(.result)"' "$T/pin/log.jsonl")" \
+  "set ${SHA[A]} ${SHA[B]} $COMMIT $RECORD attempt"$'\n'"set ${SHA[A]} ${SHA[B]} $COMMIT $RECORD live, unconfirmed"
+check "set: journal has the same lines" "$(sed 's/^-t svc-game-pin -- //' "$T/journal")" "$(cat "$T/pin/log.jsonl")"
+check "set: no reviewer in the log" "$(grep -c reviewer "$T/pin/log.jsonl")" 0
+check "log mode" "$(stat -c %a "$T/pin/log.jsonl")" 600
+run show; check "show" "$(jq -c '[.current.sha256, .previous.sha256, .unconfirmed.to.sha256, .timer, (.last_set | length)]' "$T/out")" \
+  "[\"${SHA[B]}\",\"${SHA[A]}\",\"${SHA[B]}\",true,20]"
+run set "$(record C)"; check "set while unconfirmed: exit" "$rc" 1; state "set while unconfirmed" B marked
+run confirm; check "confirm: exit" "$rc" 0; state confirm B settled
+run confirm; check "second confirm" "$rc" 1
+run revert; check "late timer: exit" "$rc" 0; state "late timer" B settled
+run set "$(record C)"; run confirm; state "next release" C settled
+run rollback; check "rollback: exit" "$rc" 0; state rollback B settled
+run rollback; check "second rollback: exit" "$rc" 0; state "second rollback stays" B settled
+check "only the game is restarted" "$(grep restart "$T/systemctl.log" | sort -u)" "restart svc-game.service"
+
+fi
+if group undo; then # --- undoing an unconfirmed release: always exactly "from"
+reset; run set "$(record B)"; run confirm; run set "$(record C)"
+run revert; check "timer: exit" "$rc" 0; state "timer goes back one release, not two" B settled
+run set "$(record C)"; run rollback; check "rollback unconfirmed: exit" "$rc" 0; state "rollback unconfirmed" B settled
+reset; run set "$(record B)"; rm "$T/units/svc-game-pin-revert.timer"
+run confirm; check "confirm after the timer: exit" "$rc" 1; check "confirm after the timer: served" "$(served)" "${SHA[B]}"
+run revert; state "then the revert" A settled
+# Reboot: the mapping is gone, the game is not up, and boot must not wait for it.
+reset; run set "$(record B)"; rm -f "$T/mapping" "$T/units/svc-game.service" "$T/units/svc-game-pin-revert.timer"; : > "$T/systemctl.log"
+run boot; check "boot: exit" "$rc" 0; check "boot: pin" "$(current)" "${SHA[A]}"; check "boot: no restart" "$(grep -c restart "$T/systemctl.log")" 0
+systemctl restart svc-game.service; state "after boot" A settled
+# A system switch reruns the boot unit under a running game.
+reset; run set "$(record B)"; : > "$T/systemctl.log"; run boot; state "boot unit under a running game" A settled
+check "it does not wait" "$(grep restart "$T/systemctl.log")" "--no-block restart svc-game.service"
+reset; run boot; check "boot without a marker: exit" "$rc" 0; state "boot without a marker" A settled
+# `set` stopped at each step: marker only; marker and previous; pin moved; pin moved back but no restart.
+marker() { printf '{"from":%s,"to":%s,"game_commit":"%s","record_commit":"%s"}' "$(pin "$1")" "$(pin "$2")" "$COMMIT" "$RECORD"; }
+reset; setfile "$T/pin/previous.json" "$(pin C)"; setfile "$T/pin/unconfirmed.json" "$(marker A B)"
+run revert; check "stopped before the pin moved: exit" "$rc" 0; state "stopped before the pin moved" A settled
+check "and previous.json stays" "$(cat "$T/pin/previous.json")" "$(pin C)"
+reset; setfile "$T/pin/previous.json" "$(pin C)"; setfile "$T/pin/unconfirmed.json" "$(marker A B)"; setfile "$T/pin/current.json" "$(pin B)"
+run revert; state "previous.json is not trusted over the marker" A settled
+reset; run set "$(record B)"; setfile "$T/pin/current.json" "$(pin A)"
+run revert; state "interrupted revert runs again" A settled
+# States the command did not make: nothing changes, and the exit code is the no-retry one.
+reset; run set "$(record B)"; setfile "$T/pin/current.json" "$(pin C)"
+run revert; check "unknown pin: exit" "$rc" 3; check "unknown pin: kept" "$(current)" "${SHA[C]}"; [ -e "$T/pin/unconfirmed.json" ] && ok || bad "unknown pin: marker gone"
+for m in '{}' '' "$(marker A B | jq -c '. + {extra: 1}')" "$(marker A B | jq -c '.to.sha256 = "x"')"; do
+  reset; run set "$(record B)"; setfile "$T/pin/unconfirmed.json" "$m"
+  run revert; check "damaged marker: exit" "$rc" 3; check "damaged marker: pin" "$(current)" "${SHA[B]}"
+  run confirm; check "damaged marker: confirm" "$rc" 1
+done
+
+fi
+if group failure; then # --- a release that does not start
+reset; printf '%s' "$T/game/${SHA[B]}.html" > "$T/refuse-file"
+run set "$(record B)"; check "failed restart: exit" "$rc" 1; state "failed restart" A settled
+check "failed restart: log" "$(tail -n 1 "$T/pin/log.jsonl" | jq -r .result)" reverted
+reset; : > "$T/no-timer"; run set "$(record B)"; check "no timer: exit" "$rc" 1; state "no timer, no release" A settled
+# After 5 starts in an hour the unit refuses to start until reset-failed.
+reset; run set "$(record B)"; echo 5 > "$T/starts"; run revert
+check "start limit: exit" "$rc" 0; state "start limit" A settled
+# The game does not come back either: the marker stays, and the next try finishes.
+reset; run set "$(record B)"; printf '%s' "$T/game/${SHA[A]}.html" > "$T/refuse-file"
+run revert; check "revert without a game: exit" "$rc" 1; check "revert without a game: served" "$(served)" nothing
+rm "$T/refuse-file"; run revert; check "revert retry: exit" "$rc" 0; state "revert retry" A settled
+
+fi
+if group records; then # --- refused records and files
+refused() { reset; run set "$2"; untouched "$1"; check "$1: no log" "$(cat "$T/pin/log.jsonl" 2>/dev/null)" ""; }
+refused "empty record" ""
+refused "not JSON" "GO"
+refused "no GO" "$(record B '.verdict = "NO-GO"')"
+refused "GO in lower case" "$(record B '.verdict = "go"')"
+refused "no verdict" "$(record B 'del(.verdict)')"
+refused "unknown field" "$(record B '. + {path: "/etc/passwd"}')"
+refused "repeated key" "$(record B | sed 's/^{/{"verdict":"NO",/')"
+refused "two records" "$(record B)$(record B)"
+refused "upper-case checksum" "$(record B '.sha256 |= ascii_upcase')"
+refused "checksum with a path" "$(record B '.sha256 = "../" + .sha256[3:]')"
+refused "checksum with a newline" "$(record B '.sha256 += "\n"')"
+refused "wrong length" "$(record B '.length += 1')"
+refused "length zero" "$(record B '.length = 0')"
+refused "length as text" "$(record B '.length |= tostring')"
+refused "short game commit" "$(record B '.game_commit = "abc"')"
+refused "no record commit" "$(record B 'del(.record_commit)')"
+refused "reviewer with a newline" "$(record B '.reviewer = "a\nb"')"
+refused "wrong checksum" "$(record B '.sha256 = ("0" * 64)')"
+refused "too long" "$(record B | jq -c '.reviewer = ("a" * 5000)')"
+refused "already live" "$(record A)"
+fi
+if group situations; then # --- refused files and situations
+reset; B="$T/game/${SHA[B]}.html"
+reset; chmod 0600 "$B"; printf 'game xx\n' > "$B"; chmod 0400 "$B"; run set "$(record B)"; untouched "changed file"
+reset; chmod 0444 "$B"; run set "$(record B)"; untouched "readable file"
+reset; mv "$B" "$T/elsewhere"; ln -s "$T/elsewhere" "$B"; run set "$(record B)"; untouched "symlinked file"
+reset; mv "$T/game/${SHA[A]}.html" "$T/elsewhere"; run set "$(record B)"; check "old file gone: exit" "$rc" 1; check "old file gone: pin" "$(current)" "${SHA[A]}"
+reset; EXPECT_OWNER=$((EXPECT_OWNER + 1)) run set "$(record B)"; untouched "wrong owner"
+reset; mv "$T/pin/current.json" "$T/elsewhere"; ln -s "$T/elsewhere" "$T/pin/current.json"; run set "$(record B)"; check "symlinked pin: exit" "$rc" 1; rm "$T/pin/current.json"
+
+reset; : > "$T/deployx-pending"; run set "$(record B)"; untouched "installation pending"
+reset; : > "$T/deploy-armed"; run set "$(record B)"; untouched "installation armed"
+reset; : > "$T/units/deployx-deadman.timer"; run set "$(record B)"; untouched "installation timer"
+reset; exec 6>"$T/deployx-pending.lock"; flock 6; run set "$(record B)"; exec 6>&-; untouched "installation busy"
+reset; exec 6>"$T/cmd.lock"; flock 6; run set "$(record B)"; exec 6>&-; untouched "two at once"
+reset; rm "$T/units/svc-game-pin-boot.service"; run set "$(record B)"; untouched "boot unit not active"
+reset; : > "$T/no-journal"; run set "$(record B)"; untouched "no journal"
+reset; mkdir "$T/pin/log.jsonl"; run set "$(record B)"; untouched "no log file"; rmdir "$T/pin/log.jsonl"
+reset; run rollback; untouched "rollback without a previous pin"
+reset; run set "$(record B)"; run confirm; mv "$T/game/${SHA[A]}.html" "$T/elsewhere"; run rollback
+check "rollback without its file: exit" "$rc" 1; state "rollback without its file" B settled
+reset; run set "$(record B)"; run confirm; setfile "$T/pin/current.json" damaged; run rollback; state "rollback from a damaged pin" A settled
+# The service's lock is busy: the release gives up; the revert that follows waits its turn.
+reset; exec 6>"$T/svc.lock"; flock 6; run set "$(record B)"; exec 6>&-
+check "service lock busy: exit" "$rc" 1; check "service lock busy: pin" "$(current)" "${SHA[A]}"; run revert; state "service lock busy, then the timer" A settled
+run bogus; check "unknown word" "$rc" 2
+
+fi
+if group first; then # --- the first pin
+first() { bash "$FIRST" > "$T/out" 2> "$T/err"; rc=$?; }
+oldhost() { reset; rm -f "$T/pin/current.json"; echo "TS=/x SVC=svc:game DIR=$T/game SHA=${SHA[A]} LEN=${LEN[A]} LOCK=/y" > "$T/old-env"; }
+oldhost; first; check "first pin: exit" "$rc" 0; check "first pin" "$(cat "$T/pin/current.json")" "$(pin A)"
+check "first pin: mode" "$(stat -c %a "$T/pin/current.json")" 400
+check "first pin: first log line" "$(jq -r '"\(.action) \(.new) \(.result)"' "$T/pin/log.jsonl")" "first-pin ${SHA[A]} matches the running system"
+systemctl restart svc-game.service; state "first pin serves" A settled
+first; check "first pin again: exit" "$rc" 0; check "first pin again: one line" "$(wc -l < "$T/pin/log.jsonl")" 1
+run set "$(record B)"; check "release after the first pin" "$rc" 0
+nofirst() { first; check "$1: exit" "$rc" 1; [ ! -e "$T/pin/current.json" ] && ok || bad "$1: a pin was written"; }
+oldhost; sed -i "s/LEN=[0-9]*/LEN=999/" "$T/old-env"; nofirst "first pin, wrong length"
+oldhost; sed -i "s/SHA=[0-9a-f]*/SHA=${SHA[B]}/" "$T/old-env"; nofirst "first pin, other file's length"
+oldhost; echo "SVC=svc:game DIR=$T/game" > "$T/old-env"; nofirst "first pin, no pin in the unit"
+oldhost; rm "$T/units/svc-game.service"; nofirst "first pin, game not running"
+oldhost; setfile "$T/pin/current.json" "$(pin B)"; first; check "first pin, another pin: exit" "$rc" 1; check "another pin stays" "$(current)" "${SHA[B]}"
+
+fi
+check "unexpected systemctl calls" "$(cat "$T/unexpected" 2>/dev/null)" ""
+echo "svc-game-pin tests: $pass passed, $failn failed"
+[ $failn -eq 0 ] && [ $pass -gt 1 ]

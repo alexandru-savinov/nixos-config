@@ -622,11 +622,9 @@
   };
 
   # A pinned static file served as the Tailscale Service svc:game (its own origin).
-  # The bytes are not in this repo; only their pin. See svc-game.nix.
+  # Neither the bytes nor their pin are in this repo: `svc-game-pin` sets the pin. See svc-game.nix.
   sancta.svcGame = {
     enable = true;
-    sha256 = "2beb5883226179e4d818a41c70579977c88b38cd4443534e4d6f98c274d20a4b";
-    length = 813214;
     onFailureUnit = "sancta-soul-mirror-alert@%N.service";
   };
 
