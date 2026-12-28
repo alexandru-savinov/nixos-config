@@ -3935,7 +3935,7 @@ let
         && nixpkgs.lib.hasSuffix " boot" pb.serviceConfig.ExecStart && pb.serviceConfig.RemainAfterExit
         && builtins.elem "svc-game.service" pb.before && builtins.elem "svc-game-pin-boot.service" b.wants
         && nixpkgs.lib.hasSuffix " revert" pr.serviceConfig.ExecStart
-        && pt.wantedBy == [ ] && pt.timerConfig.OnActiveSec == "15min"
+        && pt.wantedBy == [ ] && pt.timerConfig.OnActiveSec == "900s" && g.confirmSeconds == 900
         && pb.onFailure == b.onFailure && pr.onFailure == b.onFailure
         && g.verifyStatusFailureThreshold == 3
         && v.environment.VERIFY_STATUS_FAILURE_THRESHOLD == toString g.verifyStatusFailureThreshold

@@ -54,7 +54,7 @@ pkgs.testers.runNixOSTest {
       onFailureUnit = "test-alert@%N.service";
     };
     # module-eval holds the real 15 minutes; one minute here keeps the test short.
-    systemd.timers.svc-game-pin-revert.timerConfig.OnActiveSec = lib.mkForce "60s";
+    sancta.svcGame.confirmSeconds = 60;
 
     # Another generation that also has the command.
     specialisation.other.configuration = {
@@ -187,6 +187,8 @@ pkgs.testers.runNixOSTest {
         expect("c", unconfirmed=True)
         wait_reverted("b")
         assert last_result() == "reverted"
+        # The way back is still the confirmed version before it.
+        assert games["a"]["sha"] in choir.succeed(f"cat {PIN}/previous.json")
 
     with subtest("power loss before confirm"):
         choir.succeed(release("c"))
@@ -214,7 +216,7 @@ pkgs.testers.runNixOSTest {
         choir.succeed(release("c"))
         choir.fail("for i in 1 2 3 4 5 6; do systemctl restart svc-game || exit 1; done")
         choir.fail("systemctl restart svc-game")
-        choir.succeed("systemctl start svc-game-pin-revert.service")
+        choir.succeed("svc-game-pin rollback")
         expect("b")
 
     with subtest("system rollback to a generation with the command"):

@@ -4,21 +4,40 @@
 #   set       read one release record on stdin, check it and the file, switch, restart the game.
 #             Unconfirmed after 15 minutes, the previous pin comes back by itself.
 #   confirm   keep the release: stop the timer.
+#             Refused after those 15 minutes, or if the game is not live at that moment.
 #   rollback  undo an unconfirmed release, or go back to previous.json.
 #   show      print the state as JSON.
-#   revert    (timer unit) undo an unconfirmed release.
+#   revert    (timer unit) undo an unconfirmed release whose 15 minutes are over.
 #   boot      (boot unit, ordered before svc-game) the same after a reboot; never waits for the game.
 # The record names no path: the file is always GAME_DIR/<sha256>.html. Game files are never
 # copied or deleted here, nothing is fetched, and no unit but svc-game is restarted.
 # Inputs (environment): LIB, PIN_DIR, GAME_DIR, SYSTEMCTL, LOGGER, LOCK (the service's lock),
+# SERVE (svc-game.sh) with TS and SVC, WINDOW (seconds to confirm), UPTIME and BOOT_ID (from /proc),
 # CMD_LOCK, DEPLOY_PENDING and DEPLOY_ARMED (a system installation waiting for its commit).
 #
+# Files in PIN_DIR
+#   current.json      the pin the service serves.
+#   previous.json     the confirmed pin before it. Written only by confirm, so a release that goes
+#                     back never touches it.
+#   unconfirmed.json  the marker: "from" and "to" pin, commits, boot id and deadline.
+#   undo.json         "from" again, a second name of the old current.json: going back needs no disk
+#                     space. confirm turns it into previous.json.
+#
+# The clock is /proc/uptime together with the boot id. Wall-clock changes (NTP, a set date) cannot
+# move the deadline, and it runs like the timer's own monotonic clock. After a reboot no deadline
+# counts: the boot unit has already undone the release. If the host sleeps, uptime runs on and the
+# timer does not, so confirm closes early and the revert comes late, never the other way round.
+#
 # Accepted residuals
-# The command trusts the record it is handed (see the wrapper on the operator's machine). Root here
-# can change the system anyway.
+# The command trusts the record it is handed (see the wrapper on the operator's machine), and the
+# environment and shell it is started from. Only root can call it, by no sudo rule and no delegation,
+# and root here can change the system anyway. If another account is ever allowed to run it, both
+# become blockers: it then needs an approval it can check itself, and a clean environment.
 # The game is away for some seconds during a restart. A timed verify that falls exactly between the
 # pin's move and the restart sees the old mapping, clears it and alerts; the restart serves again.
-# A damaged marker is never guessed at: nothing changes, the alert fires, root must look.
+# A damaged marker is never guessed at, at boot either: nothing changes, the alert fires, root must
+# look, and until then the version the pin names, a reviewed one, stays live. This command cannot
+# leave such a marker: `set` stops before the switch unless the marker is whole and on disk.
 set -uo pipefail
 umask 077
 # shellcheck source=/dev/null
@@ -26,6 +45,7 @@ umask 077
 CUR=$PIN_DIR/current.json
 PREV=$PIN_DIR/previous.json
 MARK=$PIN_DIR/unconfirmed.json
+UNDO=$PIN_DIR/undo.json
 LOG=$PIN_DIR/log.jsonl
 TIMER=svc-game-pin-revert.timer
 mode=${1:-}
@@ -34,25 +54,33 @@ case "$mode" in set|confirm|rollback|show|revert|boot) ;; *) echo "usage: svc-ga
 say() { echo "svc-game-pin: $*" >&2; }
 refuse() { say "REFUSED: $*"; exit 1; }
 
-put() { # put FILE CONTENT: replace FILE in one move, on disk before it returns
+put() { # put FILE CONTENT: replace FILE in one move; success only when it is on disk
   local t
+  [ -n "$2" ] || return 1
   t=$(mktemp "$PIN_DIR/.new.XXXXXXXX") || return 1
   if printf '%s\n' "$2" > "$t" && chmod 0400 "$t" && sync "$t" && mv -f -- "$t" "$1"; then
-    sync "$PIN_DIR"; return 0
+    sync "$PIN_DIR"; return
   fi
   rm -f -- "$t"
   return 1
 }
+link() { # link FROM TO: TO becomes a second name of FROM, in one move and without disk space
+  local t="$PIN_DIR/.link.$$" rc=1
+  rm -f -- "$t"
+  if ln -- "$1" "$t" && mv -f -- "$t" "$2" && sync "$PIN_DIR"; then rc=0; fi
+  rm -f -- "$t"
+  return "$rc"
+}
 pin_json() { jq -cn --arg s "$1" --argjson l "$2" '{sha256: $s, length: $l}'; }
 
-# Move the pin to "SHA LEN". Going back links previous.json, so it works on a full disk.
+pinned() { read_pin "$CUR" && [ "$PIN_SHA $PIN_LEN" = "$1" ]; }
+
+# Move the pin to "SHA LEN". Going back links a file that is already there, so it works on a full disk.
 move_pin() {
-  local t="$PIN_DIR/.link.$$"
-  if read_pin "$PREV" && [ "$PIN_SHA $PIN_LEN" = "$1" ]; then
-    rm -f -- "$t"
-    if ln -- "$PREV" "$t" && mv -f -- "$t" "$CUR"; then rm -f -- "$t"; sync "$PIN_DIR"; return 0; fi
-    rm -f -- "$t"
-  fi
+  local f
+  for f in "$UNDO" "$PREV"; do
+    if read_pin "$f" && [ "$PIN_SHA $PIN_LEN" = "$1" ]; then link "$f" "$CUR"; return; fi
+  done
   put "$CUR" "$(pin_json "${1% *}" "${1#* }")"
 }
 # Run a function under the service's lock, and release it: the service takes it too.
@@ -78,20 +106,47 @@ log() { # log ACTION RESULT
 
 read_marker() {
   local out
-  out=$(read_state "$MARK" 'if only(["from", "to", "game_commit", "record_commit"])
+  out=$(read_state "$MARK" 'if only(["from", "to", "game_commit", "record_commit", "boot_id", "deadline"])
     and (.from | pin) and (.to | pin) and (.game_commit | hex(40)) and (.record_commit | hex(40))
-    then "\(.from | flat) \(.to | flat) \(.game_commit) \(.record_commit)" else false end') || return 1
+    and (.boot_id | type == "string" and test("\\A[0-9a-f-]{36}\\z")) and (.deadline | len)
+    then "\(.from | flat) \(.to | flat) \(.game_commit) \(.record_commit) \(.boot_id) \(.deadline | floor)" else false end') || return 1
   # shellcheck disable=SC2086
   set -- $out
-  from="$1 $2"; to="$3 $4"; game_commit=$5; record_commit=$6
+  from="$1 $2"; to="$3 $4"; game_commit=$5; record_commit=$6; boot_id=$7; deadline=$8
+}
+uptime_s() { local up; read -r up _ < "$UPTIME" && [[ "$up" =~ ^([0-9]+)\. ]] && echo "${BASH_REMATCH[1]}"; }
+in_time() { # this boot, and before the marker's deadline; anything unreadable is "no"
+  local now
+  now=$(uptime_s) && [ "$(cat "$BOOT_ID")" = "$boot_id" ] && [ "$now" -lt "$deadline" ]
 }
 marked() { [ -e "$MARK" ] || [ -L "$MARK" ]; }
-clear_marker() { rm -f -- "$MARK" && sync "$PIN_DIR"; }
+# The state must be on disk before the marker goes: without it nothing would undo the release.
+clear_marker() { sync "$PIN_DIR" && rm -f -- "$MARK" && sync "$PIN_DIR"; }
+# Without a marker, a left-over undo.json belongs to a confirm that was stopped halfway: finish it.
+settle() {
+  [ -e "$UNDO" ] || [ -L "$UNDO" ] || return 0
+  if read_pin "$UNDO" && ! pinned "$PIN_SHA $PIN_LEN"; then
+    mv -f -- "$UNDO" "$PREV" && sync "$PIN_DIR"
+  else
+    rm -f -- "$UNDO"
+  fi
+}
+# A system installation and a change of the pin never overlap. deploy-choir takes this lock when it
+# arms, and refuses while the marker exists. Undoing a release does not come here: it must always work.
+exclude_installation() {
+  exec 8>"$DEPLOY_PENDING.lock" || refuse "cannot open the installation lock"
+  flock -n 8 || refuse "a system installation is busy"
+  if [ -e "$DEPLOY_PENDING" ] || [ -e "$DEPLOY_ARMED" ] || "$SYSTEMCTL" is-active --quiet deployx-deadman.timer; then
+    refuse "a system installation is still unconfirmed"
+  fi
+}
 
+# Exactly the pinned file is served at this moment.
+live() { DIR=$GAME_DIR PIN=$CUR "$BASH" "$SERVE" live >&2; }
 restart_game() {
   # The unit allows 5 starts an hour; reset-failed also clears that count, so going back always works.
   "$SYSTEMCTL" reset-failed svc-game.service 2>/dev/null
-  "$SYSTEMCTL" restart svc-game.service && "$SYSTEMCTL" start svc-game-verify.service
+  "$SYSTEMCTL" restart svc-game.service && live
 }
 
 # Undo the unconfirmed release: only if the pin is exactly the marker's "to", and back to exactly
@@ -101,7 +156,9 @@ revert() {
   if ! read_marker; then say "the unconfirmed marker is unreadable; nothing changed"; return 3; fi
   read_pin "$CUR" || { say "$check_error; nothing changed"; log "$mode" "nothing changed: pin unreadable"; return 3; }
   case "$PIN_SHA $PIN_LEN" in
-    "$to") with_service_lock move_pin "$from" || { say "could not write the previous pin"; log "$mode" "revert failed: pin not written"; return 1; };;
+    # A failed sync must not stop the way back: what counts is what the pin says now. The marker
+    # stays until a sync succeeds.
+    "$to") with_service_lock move_pin "$from" || pinned "$from" || { say "could not write the previous pin"; log "$mode" "revert failed: pin not written"; return 1; };;
     "$from") ;;
     *) say "the pin is neither side of the unconfirmed release; nothing changed"
        log "$mode" "nothing changed: unknown pin"; return 3;;
@@ -114,6 +171,7 @@ revert() {
   else
     restart_game || { say "the previous pin is back, but the game did not start"; log "$mode" "revert failed: game did not start"; return 1; }
   fi
+  rm -f -- "$UNDO"
   clear_marker || return 1
   "$SYSTEMCTL" stop "$TIMER" 2>/dev/null
   log "$mode" "reverted"
@@ -134,6 +192,14 @@ if [ "$mode" = show ]; then
 fi
 
 check_dir "$PIN_DIR" || refuse "pin $check_error"
+if [ "$mode" = set ]; then
+  # Read before any lock, and not for ever: a caller that hangs must not hold anybody up.
+  raw=$(timeout --foreground "${READ_WAIT:-30}" head -c 4097 | base64 -w0) || refuse "the record did not arrive"
+  record=$(base64 -d <<< "$raw" | strict_json 'if only(["game_commit", "sha256", "length", "reviewer", "verdict", "record_commit"])
+    and (.game_commit | hex(40)) and (.record_commit | hex(40)) and (.sha256 | hex(64)) and (.length | len)
+    and (.reviewer | type == "string" and test("\\A[A-Za-z0-9][A-Za-z0-9 ._-]{0,59}\\z")) and .verdict == "GO"
+    then "\(flat) \(.game_commit) \(.record_commit)" else false end') || refuse "the record is incomplete, malformed or has no GO"
+fi
 exec 9>"$CMD_LOCK" || refuse "cannot open the command's lock"
 # Only the timer waits long. The boot unit must not: a restart of the game by a command that holds
 # this lock can start it, when it failed earlier.
@@ -144,6 +210,8 @@ flock -w "$wait" 9 || refuse "another svc-game-pin is running"
 case "$mode" in
   revert|boot)
     marked || exit 0
+    # A timer run that waited for the lock may find a newer release: that one has its own timer.
+    if [ "$mode" = revert ] && read_marker && in_time; then say "not due yet"; exit 0; fi
     revert
     ;;
 
@@ -151,17 +219,9 @@ case "$mode" in
     marked && refuse "a release is still unconfirmed: confirm it or roll it back first"
     # The boot unit must be settled, or the restart below would start it and undo this release.
     "$SYSTEMCTL" is-active --quiet svc-game-pin-boot.service || refuse "svc-game-pin-boot.service is not active"
-    # deploy-choir takes this lock when it arms, and refuses while the marker exists.
-    exec 8>"$DEPLOY_PENDING.lock" || refuse "cannot open the installation lock"
-    flock -n 8 || refuse "a system installation is busy"
-    if [ -e "$DEPLOY_PENDING" ] || [ -e "$DEPLOY_ARMED" ] || "$SYSTEMCTL" is-active --quiet deployx-deadman.timer; then
-      refuse "a system installation is still unconfirmed"
-    fi
+    exclude_installation
+    settle || refuse "previous.json cannot be written"
 
-    record=$(head -c 4096 | strict_json 'if only(["game_commit", "sha256", "length", "reviewer", "verdict", "record_commit"])
-      and (.game_commit | hex(40)) and (.record_commit | hex(40)) and (.sha256 | hex(64)) and (.length | len)
-      and (.reviewer | type == "string" and test("\\A[A-Za-z0-9][A-Za-z0-9 ._-]{0,59}\\z")) and .verdict == "GO"
-      then "\(flat) \(.game_commit) \(.record_commit)" else false end') || refuse "the record is incomplete, malformed or has no GO"
     # shellcheck disable=SC2086
     set -- $record
     to="$1 $2"; game_commit=$3; record_commit=$4
@@ -178,12 +238,15 @@ case "$mode" in
     sync "$GAME_DIR/${to% *}.html" "$GAME_DIR/${from% *}.html" "$GAME_DIR" || refuse "the game files cannot be written to disk"
 
     log set attempt || refuse "the log cannot be written"
-    put "$MARK" "$(jq -cn --argjson from "$(pin_json "${from% *}" "${from#* }")" --argjson to "$(pin_json "${to% *}" "${to#* }")" \
-      --arg g "$game_commit" --arg r "$record_commit" '{from: $from, to: $to, game_commit: $g, record_commit: $r}')" \
-      || refuse "the unconfirmed marker cannot be written"
+    now=$(uptime_s) || refuse "the clock cannot be read"
+    marker=$(jq -cn --argjson from "$(pin_json "${from% *}" "${from#* }")" --argjson to "$(pin_json "${to% *}" "${to#* }")" \
+      --arg g "$game_commit" --arg r "$record_commit" --arg b "$(cat "$BOOT_ID")" --argjson d $((now + WINDOW)) \
+      '{from: $from, to: $to, game_commit: $g, record_commit: $r, boot_id: $b, deadline: $d}') || refuse "the marker cannot be made"
+    # Nothing has moved yet: whatever fails here ends the release, and leaves no marker behind.
+    put "$MARK" "$marker" && read_marker || { rm -f -- "$MARK"; refuse "the unconfirmed marker cannot be written"; }
     exec 8>&-
     "$SYSTEMCTL" stop "$TIMER" 2>/dev/null
-    switch() { put "$PREV" "$(pin_json "${from% *}" "${from#* }")" && move_pin "$to"; }
+    switch() { link "$CUR" "$UNDO" && move_pin "$to"; }
     if "$SYSTEMCTL" start "$TIMER" && with_service_lock switch && restart_game; then
       log set "live, unconfirmed" || say "WARNING: the result could not be logged"
       say "live: ${to% *}. Unconfirmed: run confirm within 15 minutes, or it goes back"
@@ -199,19 +262,23 @@ case "$mode" in
     read_marker || refuse "the unconfirmed marker is unreadable"
     read_pin "$CUR" || refuse "$check_error"
     [ "$PIN_SHA $PIN_LEN" = "$to" ] || refuse "the live pin is not the unconfirmed release"
-    "$SYSTEMCTL" is-active --quiet "$TIMER" || refuse "the 15 minutes are over"
+    in_time || refuse "the time to confirm is over"
     "$SYSTEMCTL" is-active --quiet svc-game.service || refuse "the game is not running"
-    "$SYSTEMCTL" start svc-game-verify.service || refuse "the game does not verify"
+    live || refuse "the new game is not what is served now"
     log confirm confirmed || refuse "the log cannot be written"
     clear_marker || refuse "the marker cannot be removed"
     "$SYSTEMCTL" stop "$TIMER"
+    settle || say "WARNING: previous.json is not written yet; the next set or rollback does it"
     say "confirmed: ${to% *}"
     ;;
 
   rollback)
     if marked; then revert; exit; fi
+    exclude_installation
+    settle || refuse "previous.json cannot be written"
     read_pin "$PREV" || refuse "no usable previous pin: $check_error"
     to="$PIN_SHA $PIN_LEN"
+    if pinned "$to"; then refuse "the previous version is already the current one"; fi
     check_game "$GAME_DIR" "${to% *}" "${to#* }" || refuse "previous game file: $check_error"
     # A damaged current.json does not block going back.
     read_pin "$CUR" && from="$PIN_SHA $PIN_LEN"

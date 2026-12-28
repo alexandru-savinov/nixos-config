@@ -31,10 +31,14 @@ strict_defs='
   def flat: "\(.sha256) \(.length | floor)";'
 
 # strict_json FILTER: read one JSON value from stdin and print FILTER's result. Fails on more
-# than one value, on a repeated key, and when FILTER yields false, null, nothing or an error.
+# than 4096 bytes or one value, on a NUL byte (bash would drop it), on a repeated key, and when
+# FILTER yields false, null, nothing or an error.
 strict_json() {
-  local json
-  json=$(cat) || return 1
+  local raw json size
+  raw=$(head -c 4097 | base64 -w0) || return 1
+  size=$(base64 -d <<< "$raw" | wc -c) || return 1
+  [ "$size" -le 4096 ] && [ "$(base64 -d <<< "$raw" | tr -d '\0' | wc -c)" -eq "$size" ] || return 1
+  json=$(base64 -d <<< "$raw") || return 1
   jq -n --stream "$no_repeated_keys" <<< "$json" >/dev/null 2>&1 || return 1
   jq -ser "$strict_defs if length == 1 then .[0] | ($1) else false end" <<< "$json" 2>/dev/null
 }
@@ -68,10 +72,7 @@ check_game() {
 }
 # read_state FILE FILTER: a small root-only JSON file in a root-only directory; prints FILTER's result.
 read_state() {
-  local size
   check_dir "${1%/*}" && check_file "$1" || return 1
-  size=$(stat -c %s -- "$1") || return 1
-  [ "$size" -le 4096 ] || return 1
   strict_json "$2" < "$1"
 }
 # read_pin FILE: sets PIN_SHA and PIN_LEN.
