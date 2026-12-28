@@ -257,7 +257,6 @@ case "$mode" in
     exec 8>&-
     "$SYSTEMCTL" stop "$TIMER" 2>/dev/null
     # Failures of an earlier release must not use up the starts this one may need.
-    "$SYSTEMCTL" reset-failed svc-game-pin-revert.service 2>/dev/null
     switch() { link "$CUR" "$UNDO" && move_pin "$to"; }
     if "$SYSTEMCTL" start "$TIMER" && with_service_lock switch && restart_game; then
       log set "live, unconfirmed" || say "WARNING: the result could not be logged"

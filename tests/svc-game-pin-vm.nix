@@ -183,8 +183,12 @@ pkgs.testers.runNixOSTest {
         expect("b")
 
     with subtest("not confirmed: the timer brings back exactly the previous game"):
-        # Used up by earlier failures, the unit that goes back must still start.
-        choir.fail("for i in 1 2 3 4 5 6; do systemctl start svc-game-pin-revert || exit 1; done")
+        # Used up by earlier failures, the unit that goes back must still start. Only failed runs
+        # count: systemd forgets a unit that ended well.
+        choir.succeed(f"umask 077; echo damaged > {PIN}/unconfirmed.json; chmod 0400 {PIN}/unconfirmed.json")
+        choir.succeed("for i in 1 2 3 4 5 6; do ! systemctl start svc-game-pin-revert || exit 1; done")
+        choir.succeed("journalctl -b -u svc-game-pin-revert | grep -q 'repeated too quickly'")
+        choir.succeed(f"rm {PIN}/unconfirmed.json")
         choir.succeed(release("c"))
         expect("c", unconfirmed=True)
         wait_reverted("b")
