@@ -4,13 +4,17 @@
 set -u
 unset SERVICE_RESULT VERIFY_STATUS_FAILURE_THRESHOLD
 SCRIPT=$1
+export LIB=$3 # hosts/sancta-choir/svc-game-lib.sh
 FIXTURE=$2 # tests/fixtures/svc-game-serve-status-1.90.9.json (sanitized `tailscale serve status --json`)
-T=$(mktemp -d); trap 'chmod -R u+w "$T"; find "$T" -xdev -delete' EXIT
+# Everything below writes and clears under $T: without a real folder there, stop at once.
+T=$(mktemp -d) && [ -n "$T" ] && [ -d "$T" ] && [ -z "$(ls -A "$T")" ] || { echo "no temporary folder" >&2; exit 1; }
+readonly T
+trap 'chmod -R u+w "$T"; find "$T" -xdev -delete' EXIT
 pass=0; failn=0
 ok() { pass=$((pass+1)); }
 bad() { echo "FAIL: $1"; failn=$((failn+1)); }
-mkdir -p "$T/bin" "$T/game" "$T/run"
-chmod 0700 "$T/game"
+mkdir -p "$T/bin" "$T/game" "$T/run" "$T/pin"
+chmod 0700 "$T/game" "$T/pin"
 REAL_TIMEOUT=$(command -v timeout)
 export REAL_TIMEOUT
 { printf '#!%s\n' "$(command -v bash)"; cat <<'F'
@@ -45,7 +49,13 @@ run() { # run <mode>; sets rc, log, out, err
   : > "$T/log"
   : > "$T/calls"
   : > "$T/untimed"
-  env PATH="$T/bin:$PATH" LOG="$T/log" CALL_LOG="$T/calls" UNTIMED_LOG="$T/untimed" TS="$T/bin/tailscale" SVC=svc:game DIR="${PDIR:-$T/game}" SHA="${PSHA:-$SHA}" LEN="${PLEN:-$LEN}" \
+  if [ -z "${KEEP_PIN:-}" ]; then
+    rm -f "$T/pin/current.json"
+    local pin='{"sha256":"'${PSHA:-$SHA}'","length":'${PLEN:-$LEN}'}'
+    printf '%s\n' "${PIN_RAW-$pin}" > "$T/pin/current.json"
+    chmod 0400 "$T/pin/current.json"
+  fi
+  env PATH="$T/bin:$PATH" LOG="$T/log" CALL_LOG="$T/calls" UNTIMED_LOG="$T/untimed" TS="$T/bin/tailscale" SVC=svc:game DIR="${PDIR:-$T/game}" PIN="$T/pin/current.json" \
     LOCK="$T/lock" WAIT="${PWAIT:-3}" LOCKWAIT="${PLOCKWAIT:-120}" RETRY_SLEEP=0 EXPECT_OWNER="$(id -u)" FAKE_SERVE_FAIL="${FAKE_SERVE_FAIL:-}" \
     FAKE_CLEAR_FAIL="${FAKE_CLEAR_FAIL:-}" FAKE_NOT_RUNNING="${FAKE_NOT_RUNNING:-}" \
     FAKE_SERVE_STATUS_JSON="${FAKE_SERVE_STATUS_JSON-"{}"}" FAKE_SERVE_STATUS_FAIL="${FAKE_SERVE_STATUS_FAIL:-}" \
@@ -227,6 +237,20 @@ VERIFY_STATUS_FAILURE_THRESHOLD=1 FAKE_SERVE_STATUS_JSON='' run verify
 run boot
 [ $rc -eq 0 ] && [ "$log" = "$CLR"$'\n'"$SERVE" ] && ok || bad "boot: clear then serve: rc=$rc log=$log"
 
+# live: only the exact mapping at this moment is a success, and it never changes anything.
+FAKE_SERVE_STATUS_JSON="$game_status" run live
+[ $rc -eq 0 ] && [ -z "$log" ] && [[ "$out" == *"live ok"* ]] && ok || bad "live, exact mapping: rc=$rc log=$log err=$err"
+not_live() { # not_live <name>: the run before must have failed without a change
+  [ $rc -eq 1 ] && [ -z "$log" ] && ok || bad "live, $1: rc=$rc log=$log out=$out err=$err"
+}
+FAKE_SERVE_STATUS_JSON='{}' run live; not_live "nothing mapped"
+FAKE_SERVE_STATUS_JSON=null run live; not_live "no Serve config"
+FAKE_SERVE_STATUS_FAIL=1 run live; not_live "status unavailable"
+FAKE_SERVE_STATUS_JSON='{broken' run live; not_live "status unparseable"
+FAKE_SERVE_STATUS_JSON=$(serve_status '{"Path":"/another.html"}') run live; not_live "another file"
+FAKE_NOT_RUNNING=1 FAKE_SERVE_STATUS_JSON="$game_status" run live; not_live "no DNS suffix"
+PIN_RAW='' FAKE_SERVE_STATUS_JSON="$game_status" run live; not_live "damaged pin"
+
 run stop
 [ $rc -eq 0 ] && [ "$log" = "$CLR" ] && ok || bad "stop clears only: rc=$rc log=$log"
 FAKE_NOT_RUNNING=1 run stop
@@ -295,6 +319,40 @@ place; PSHA=abc run verify
 [ $rc -ne 0 ] && [ "$log" = "$CLR" ] && ok || bad "short pin: rc=$rc log=$log"
 place; PSHA=$(printf '%s' "$SHA" | tr 'a-f' 'A-F') run verify
 [ $rc -ne 0 ] && ok || bad "uppercase pin must be refused"
+
+# The pin file: strict, root only, and no fallback when it is missing or damaged.
+pin_ok='"sha256":"'$SHA'","length":'$LEN
+bad_pin() { # bad_pin <name> <content>
+  local m
+  for m in verify boot; do
+    place; PIN_RAW=$2 run $m
+    [ $rc -eq 1 ] && [ "$log" = "$CLR" ] && [[ "$err" == *"pin file is malformed"* ]] && ok || bad "$m, pin with $1: rc=$rc log=$log err=$err"
+  done
+}
+bad_pin "no content" ''
+bad_pin "broken JSON" '{"sha256":'
+bad_pin "an unknown field" "{$pin_ok,\"path\":\"/x\"}"
+bad_pin "a repeated key" "{\"length\":1,$pin_ok}"
+bad_pin "two values" "{$pin_ok}{$pin_ok}"
+bad_pin "no length" '{"sha256":"'$SHA'"}'
+bad_pin "a string length" '{"sha256":"'$SHA'","length":"'$LEN'"}'
+bad_pin "a zero length" '{"sha256":"'$SHA'","length":0}'
+bad_pin "a fractional length" '{"sha256":"'$SHA'","length":1.5}'
+bad_pin "a newline after the checksum" '{"sha256":"'$SHA'\n","length":'$LEN'}'
+bad_pin "an array" "[{$pin_ok}]"
+bad_pin "too much content" "{$pin_ok}$(printf '%5000s' '')"
+keep_pin() { # keep_pin <name> <expected error>: the pin file as the test left it
+  place; KEEP_PIN=1 run boot
+  [ $rc -eq 1 ] && [ "$log" = "$CLR" ] && [[ "$err" == *"$2"* ]] && ok || bad "pin $1: rc=$rc log=$log err=$err"
+}
+place; run verify
+rm -f "$T/pin/current.json"; keep_pin missing "pin file missing"
+printf '{%s}\n' "$pin_ok" > "$T/pin/elsewhere"; chmod 0400 "$T/pin/elsewhere"
+ln -s "$T/pin/elsewhere" "$T/pin/current.json"; keep_pin symlink "pin file is a symlink"; rm -f "$T/pin/current.json"
+cp "$T/pin/elsewhere" "$T/pin/current.json"; chmod 0644 "$T/pin/current.json"; keep_pin "mode 0644" "mode 0400"
+chmod 0400 "$T/pin/current.json"; chmod 0755 "$T/pin"; keep_pin "directory 0755" "pin directory must be root-owned mode 0700"; chmod 0700 "$T/pin"
+place; KEEP_PIN=1 run boot
+[ $rc -eq 0 ] && [ "$log" = "$CLR"$'\n'"$SERVE" ] && ok || bad "the same pin file, repaired: rc=$rc log=$log err=$err"
 
 place; run bogus
 [ $rc -eq 2 ] && [ -z "$log" ] && ok || bad "unknown mode: rc=$rc log=$log"
