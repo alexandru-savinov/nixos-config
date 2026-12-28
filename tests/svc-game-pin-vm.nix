@@ -183,6 +183,8 @@ pkgs.testers.runNixOSTest {
         expect("b")
 
     with subtest("not confirmed: the timer brings back exactly the previous game"):
+        # Used up by earlier failures, the unit that goes back must still start.
+        choir.fail("for i in 1 2 3 4 5 6; do systemctl start svc-game-pin-revert || exit 1; done")
         choir.succeed(release("c"))
         expect("c", unconfirmed=True)
         wait_reverted("b")
@@ -244,8 +246,10 @@ pkgs.testers.runNixOSTest {
         expect("b")
 
     with subtest("rollback after confirm"):
-        choir.succeed(release("c"), "svc-game-pin confirm", "svc-game-pin rollback")
-        expect("b")
+        # Twice: after the first round two files in the pin folder are one, and nothing may trip on it.
+        for _ in range(2):
+            choir.succeed(release("c"), "svc-game-pin confirm", "svc-game-pin rollback")
+            expect("b")
 
     with subtest("full disk: no release starts, and going back still works"):
         choir.succeed(f"mkdir -m 0700 /root/keep && cp -p {PIN}/current.json /root/keep/",

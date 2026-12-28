@@ -5,7 +5,7 @@
 #             Unconfirmed after 15 minutes, the previous pin comes back by itself.
 #   confirm   keep the release: stop the timer.
 #             Refused after those 15 minutes, or if the game is not live at that moment.
-#   rollback  undo an unconfirmed release, or go back to previous.json.
+#   rollback  undo an unconfirmed release, or go back to previous.json. Can be run again if it failed.
 #   show      print the state as JSON.
 #   revert    (timer unit) undo an unconfirmed release whose 15 minutes are over.
 #   boot      (boot unit, ordered before svc-game) the same after a reboot; never waits for the game.
@@ -38,6 +38,10 @@
 # A damaged marker is never guessed at, at boot either: nothing changes, the alert fires, root must
 # look, and until then the version the pin names, a reviewed one, stays live. This command cannot
 # leave such a marker: `set` stops before the switch unless the marker is whole and on disk.
+# scripts/deploy.sh does not know the marker or the lock; installations here go through deploy-choir.
+# A plain switch removes neither the marker nor the timer, so the release is still undone in time.
+# A service that is drained by hand still counts as live: the hold is wanted, and going back would
+# not make the game reachable either.
 set -uo pipefail
 umask 077
 # shellcheck source=/dev/null
@@ -64,10 +68,14 @@ put() { # put FILE CONTENT: replace FILE in one move; success only when it is on
   rm -f -- "$t"
   return 1
 }
+# mv refuses when both names are already one file, as current.json and previous.json are after a rollback.
+replace() { # replace FROM TO
+  if [ "$1" -ef "$2" ] && ! [ -L "$2" ]; then rm -f -- "$1"; else mv -f -- "$1" "$2"; fi
+}
 link() { # link FROM TO: TO becomes a second name of FROM, in one move and without disk space
   local t="$PIN_DIR/.link.$$" rc=1
   rm -f -- "$t"
-  if ln -- "$1" "$t" && mv -f -- "$t" "$2" && sync "$PIN_DIR"; then rc=0; fi
+  if ln -- "$1" "$t" && replace "$t" "$2" && sync "$PIN_DIR"; then rc=0; fi
   rm -f -- "$t"
   return "$rc"
 }
@@ -120,16 +128,18 @@ in_time() { # this boot, and before the marker's deadline; anything unreadable i
   now=$(uptime_s) && [ "$(cat "$BOOT_ID")" = "$boot_id" ] && [ "$now" -lt "$deadline" ]
 }
 marked() { [ -e "$MARK" ] || [ -L "$MARK" ]; }
-# The state must be on disk before the marker goes: without it nothing would undo the release.
-clear_marker() { sync "$PIN_DIR" && rm -f -- "$MARK" && sync "$PIN_DIR"; }
+# Once the marker is gone the decision has been made, and only a warning is left to give. The caller
+# syncs before this: without the marker nothing would undo the release.
+drop_marker() {
+  rm -f -- "$MARK" || return 1
+  sync "$PIN_DIR" || say "WARNING: not on disk yet; after a power loss this release could be undone once more"
+}
 # Without a marker, a left-over undo.json belongs to a confirm that was stopped halfway: finish it.
+# It may be the only way back, so one that cannot be read stays where it is, for root to look at.
 settle() {
   [ -e "$UNDO" ] || [ -L "$UNDO" ] || return 0
-  if read_pin "$UNDO" && ! pinned "$PIN_SHA $PIN_LEN"; then
-    mv -f -- "$UNDO" "$PREV" && sync "$PIN_DIR"
-  else
-    rm -f -- "$UNDO"
-  fi
+  read_pin "$UNDO" || { say "undo.json: $check_error"; return 1; }
+  if pinned "$PIN_SHA $PIN_LEN"; then rm -f -- "$UNDO"; else replace "$UNDO" "$PREV" && sync "$PIN_DIR"; fi
 }
 # A system installation and a change of the pin never overlap. deploy-choir takes this lock when it
 # arms, and refuses while the marker exists. Undoing a release does not come here: it must always work.
@@ -172,7 +182,7 @@ revert() {
     restart_game || { say "the previous pin is back, but the game did not start"; log "$mode" "revert failed: game did not start"; return 1; }
   fi
   rm -f -- "$UNDO"
-  clear_marker || return 1
+  sync "$PIN_DIR" && drop_marker || return 1
   "$SYSTEMCTL" stop "$TIMER" 2>/dev/null
   log "$mode" "reverted"
   say "back to ${from% *}"
@@ -246,6 +256,8 @@ case "$mode" in
     put "$MARK" "$marker" && read_marker || { rm -f -- "$MARK"; refuse "the unconfirmed marker cannot be written"; }
     exec 8>&-
     "$SYSTEMCTL" stop "$TIMER" 2>/dev/null
+    # Failures of an earlier release must not use up the starts this one may need.
+    "$SYSTEMCTL" reset-failed svc-game-pin-revert.service 2>/dev/null
     switch() { link "$CUR" "$UNDO" && move_pin "$to"; }
     if "$SYSTEMCTL" start "$TIMER" && with_service_lock switch && restart_game; then
       log set "live, unconfirmed" || say "WARNING: the result could not be logged"
@@ -253,7 +265,10 @@ case "$mode" in
       exit 0
     fi
     say "the release failed; going back"
-    revert || say "going back failed; the timer tries again"
+    if ! revert; then
+      if "$SYSTEMCTL" is-active --quiet "$TIMER"; then say "going back failed; the timer tries again"
+      else say "going back failed and no timer runs: run rollback"; fi
+    fi
     exit 1
     ;;
 
@@ -265,10 +280,14 @@ case "$mode" in
     in_time || refuse "the time to confirm is over"
     "$SYSTEMCTL" is-active --quiet svc-game.service || refuse "the game is not running"
     live || refuse "the new game is not what is served now"
-    log confirm confirmed || refuse "the log cannot be written"
-    clear_marker || refuse "the marker cannot be removed"
+    log confirm attempt || refuse "the log cannot be written"
+    sync "$PIN_DIR" || refuse "the release cannot be written to disk"
+    # Once more: the checks above can take minutes.
+    in_time || refuse "the time to confirm is over"
+    drop_marker || refuse "the marker cannot be removed"
     "$SYSTEMCTL" stop "$TIMER"
-    settle || say "WARNING: previous.json is not written yet; the next set or rollback does it"
+    log confirm confirmed || say "WARNING: the result could not be logged"
+    settle || say "WARNING: previous.json is not finished; the next set or rollback tries again"
     say "confirmed: ${to% *}"
     ;;
 
@@ -278,7 +297,8 @@ case "$mode" in
     settle || refuse "previous.json cannot be written"
     read_pin "$PREV" || refuse "no usable previous pin: $check_error"
     to="$PIN_SHA $PIN_LEN"
-    if pinned "$to"; then refuse "the previous version is already the current one"; fi
+    # The same pin is refused only when it is really served: a rollback that stopped halfway goes on.
+    if pinned "$to" && live; then refuse "the previous version is already the current one"; fi
     check_game "$GAME_DIR" "${to% *}" "${to#* }" || refuse "previous game file: $check_error"
     # A damaged current.json does not block going back.
     read_pin "$CUR" && from="$PIN_SHA $PIN_LEN"

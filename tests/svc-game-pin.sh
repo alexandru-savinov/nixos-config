@@ -22,6 +22,8 @@ case "$*" in
   "status --json --peers=false") echo '{"BackendState":"Running","CurrentTailnet":{"MagicDNSSuffix":"example.ts.net"}}';;
   "serve status --json")
     [ ! -e "$T/no-status" ] || exit 1
+    # The 15 minutes pass while the status is read.
+    [ ! -e "$T/slow-status" ] || { rm "$T/slow-status"; echo "9999.25 1.00" > "$T/uptime"; }
     if [ -e "$T/mapping" ]; then
       jq -cn --arg p "$(cat "$T/mapping")" '{Services: {"svc:game": {TCP: {"443": {HTTPS: true}}, Web: {"game.example.ts.net:443": {Handlers: {"/": {Path: $p}}}}}}}'
     else echo '{}'; fi;;
@@ -43,6 +45,7 @@ case "$*" in
   "is-active --quiet "*) [ -e "$T/units/$3" ];;
   "show svc-game.service -p Environment --value") cat "$T/old-env";;
   "reset-failed svc-game.service") echo 0 > "$T/starts";;
+  "reset-failed svc-game-pin-revert.service") :;;
   "restart svc-game.service"|"--no-block restart svc-game.service")
     n=$(( $(cat "$T/starts") + 1 )); echo "$n" > "$T/starts"
     rm -f "$T/units/svc-game.service"
@@ -93,7 +96,7 @@ setfile() { rm -f "$1"; printf '%s\n' "$2" > "$1"; chmod 0400 "$1"; }
 reset() { # a fresh host serving game A, with B and C placed
   chmod -R u+w "$T/pin" "$T/game" 2>/dev/null
   for d in pin game units run; do [ ! -e "$T/$d" ] || find "$T/$d" -xdev -delete; mkdir -m 0700 "$T/$d"; done
-  rm -f "$T"/{mapping,journal,no-journal,no-timer,refuse-file,no-status,serve-lies,sync-fails,deployx-pending,deploy-armed,systemctl.log,game.log}
+  rm -f "$T"/{mapping,journal,no-journal,no-timer,refuse-file,no-status,slow-status,serve-lies,sync-fails,deployx-pending,deploy-armed,systemctl.log,game.log}
   echo 0 > "$T/starts"; echo "1000.25 1.00" > "$T/uptime"; echo 11111111-2222-3333-4444-555555555555 > "$T/boot-id"
   addgame A "game a"; addgame B "game bb"; addgame C "game ccc"
   setfile "$T/pin/current.json" "$(pin A)"
@@ -265,8 +268,9 @@ for k in 1 2 3; do
   check "C4 sync $k fails: exit" "$rc" 1; state "C4 sync $k fails" A settled
 done
 REAL_JQ=$(command -v jq); export REAL_JQ
-{ printf '#!%s\n' "$SH"; echo 'case "$*" in *"game_commit: \$g,"*) exit 1;; esac; exec "$REAL_JQ" "$@"'; } > "$T/bin/jq"; chmod +x "$T/bin/jq"; hash -r
-reset; run set "$(record B)"; rm "$T/bin/jq"; hash -r; check "C4 marker not made: exit" "$rc" 1; state "C4 marker not made" A settled
+{ printf '#!%s\n' "$SH"; echo 'case "$*" in *"to: \$to, game_commit: \$g,"*) exit 1;; esac; exec "$REAL_JQ" "$@"'; } > "$T/bin/jq"; chmod +x "$T/bin/jq"; hash -r
+reset; B_RECORD=$(record B); run set "$B_RECORD"; rm "$T/bin/jq"; hash -r; check "C4 marker not made: exit" "$rc" 1; state "C4 marker not made" A settled
+check "C4 marker not made: reason" "$(cat "$T/err")" "svc-game-pin: REFUSED: the marker cannot be made"
 # C5: no temporary folder, no test run.
 TMPDIR=/nonexistent/folder bash "$0" "$HOST" "$FIRST" none > "$T/out" 2>&1; check "C5 no temporary folder: exit" "$?" 1
 check "C5 it stops at once" "$(cat "$T/out" | grep -v mktemp)" "no temporary folder"
@@ -297,6 +301,61 @@ reset; feed < <(record B | sed 's/GO/G\x00O/'); untouched "C9 NUL inside"
 reset; { sleep 4 | bash "$HOST/svc-game-pin.sh" set > /dev/null 2>&1; echo "${PIPESTATUS[1]}" > "$T/stalled"; } & sleep 1
 run confirm; check "C9 a stalled record holds no lock" "$(cat "$T/err")" "svc-game-pin: REFUSED: no release is waiting"
 wait $!; check "C9 a stalled record: exit" "$(cat "$T/stalled")" 1; rc=1; untouched "C9 a stalled record"
+fi
+if group second; then # --- repairs after the second review of 28 December, by its numbers
+ab() { reset; run set "$(record B)"; run confirm; }
+previous() { check "$1: previous" "$(cat "$T/pin/previous.json")" "$(pin "$2")"; }
+last() { tail -n 1 "$T/pin/log.jsonl" | jq -r .result; }
+# 5: after a rollback current.json and previous.json are one file with two names, and mv refuses
+# to move one name of a file over another.
+ab; run rollback; run set "$(record B)"; run confirm
+check "5 confirm after a rollback: exit" "$rc" 0; check "5 confirm after a rollback: no warning" "$(grep -c WARNING "$T/err")" 0
+state "5 confirm after a rollback" B settled; previous "5 confirm after a rollback" A
+[ ! -e "$T/pin/undo.json" ] && ok || bad "5 confirm after a rollback: undo.json is left"
+run rollback; check "5 then rollback: exit" "$rc" 0; state "5 then rollback" A settled
+run set "$(record C)"; check "5 then set: exit" "$rc" 0; state "5 then set" C marked
+run rollback; check "5 then undo it: exit" "$rc" 0; state "5 then undo it" A settled
+run set "$(record C)"; run confirm; run rollback; check "5 once more round: exit" "$rc" 0; state "5 once more round" A settled; previous "5 once more round" A
+# 3: an undo.json that cannot be read is kept, and nothing is done over it.
+for m in set rollback; do
+  ab; setfile "$T/pin/undo.json" damaged; run $m "$(record C)"
+  check "3 unreadable undo.json, $m: exit" "$rc" 1; state "3 unreadable undo.json, $m" B settled; previous "3 unreadable undo.json, $m" A
+  check "3 unreadable undo.json, $m: kept" "$(cat "$T/pin/undo.json" 2>&1)" damaged
+done
+ab; setfile "$T/pin/undo.json" "$(pin B)"; run rollback; check "3 redundant undo.json: exit" "$rc" 0; state "3 redundant undo.json" A settled
+# 6: a rollback that stopped after the pin moved can be run again.
+ab; printf '%s' "$T/game/${SHA[A]}.html" > "$T/refuse-file"; run rollback; check "6 the game does not start: exit" "$rc" 1; check "6 the game does not start: pin" "$(current)" "${SHA[A]}"
+rm "$T/refuse-file"; run rollback; check "6 again: exit" "$rc" 0; state "6 again" A settled
+ab; echo 1 > "$T/sync-fails"; run rollback; check "6 sync fails: exit" "$rc" 1
+run rollback; check "6 sync fails, again: exit" "$rc" 0; state "6 sync fails, again" A settled
+ab; run rollback; printf '%s' "$T/game/${SHA[B]}.html" > "$T/mapping"; run rollback; check "6 wrong mapping: exit" "$rc" 0; state "6 wrong mapping" A settled
+: > "$T/systemctl.log"; run rollback; check "6 really live: exit" "$rc" 1; check "6 really live: no restart" "$(grep -c restart "$T/systemctl.log")" 0
+# 2: before the marker is gone a failure refuses; after that the release is confirmed.
+ab; run set "$(record C)"; echo 1 > "$T/sync-fails"; run confirm
+check "2 sync before the decision: exit" "$rc" 1; state "2 sync before the decision" C marked
+check "2 sync before the decision: not in the log" "$(jq -r 'select(.action == "confirm") | .new + .result' "$T/pin/log.jsonl" | grep -c "${SHA[C]}confirmed")" 0
+due; run revert; state "2 then the timer" B settled
+ab; run set "$(record C)"; echo 2 > "$T/sync-fails"; run confirm
+check "2 sync after the decision: exit" "$rc" 0; state "2 sync after the decision" C settled; previous "2 sync after the decision" B
+check "2 sync after the decision: warning" "$(grep -c WARNING "$T/err")" 1; check "2 sync after the decision: log" "$(last)" confirmed
+ab; run set "$(record C)"; : > "$T/no-journal"; run confirm; check "2 no journal: exit" "$rc" 1; state "2 no journal" C marked
+# 1: the time is over while the live check runs.
+reset; run set "$(record B)"; : > "$T/slow-status"; run confirm
+check "1 late during the live check: exit" "$rc" 1; state "1 late during the live check" B marked
+run revert; state "1 then the timer" A settled
+# 7: the revert unit's failures are cleared before its timer starts.
+reset; run set "$(record B)"
+check "7 reset, then the timer" "$(grep -e 'reset-failed svc-game-pin-revert' -e 'start svc-game-pin-revert' "$T/systemctl.log")" \
+  "reset-failed svc-game-pin-revert.service"$'\n'"start svc-game-pin-revert.timer"
+# 10: show still answers when a file is damaged.
+for f in current previous unconfirmed; do
+  ab; setfile "$T/pin/$f.json" '{"sha256":"x"}'; [ $f != unconfirmed ] || setfile "$T/pin/$f.json" '{'
+  run show; check "10 show, damaged $f: exit" "$rc" 0; check "10 show, damaged $f" "$(jq -r ".$f" "$T/out")" unreadable
+done
+# What the last message says about the timer is true.
+retry() { printf '%s' "$T/game/${SHA[A]}.html" > "$T/refuse-file"; run set "$(record B)"; check "$1: exit" "$rc" 1; check "$1: message" "$(tail -n 1 "$T/err")" "$2"; }
+reset; : > "$T/no-timer"; retry "no timer and no way back" "svc-game-pin: going back failed and no timer runs: run rollback"
+reset; : > "$T/serve-lies"; retry "timer and no way back" "svc-game-pin: going back failed; the timer tries again"
 fi
 if group first; then # --- the first pin
 first() { bash "$FIRST" > "$T/out" 2> "$T/err"; rc=$?; }

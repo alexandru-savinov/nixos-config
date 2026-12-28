@@ -34,13 +34,15 @@ strict_defs='
 # than 4096 bytes or one value, on a NUL byte (bash would drop it), on a repeated key, and when
 # FILTER yields false, null, nothing or an error.
 strict_json() {
-  local raw json size
+  local raw json size out
   raw=$(head -c 4097 | base64 -w0) || return 1
   size=$(base64 -d <<< "$raw" | wc -c) || return 1
   [ "$size" -le 4096 ] && [ "$(base64 -d <<< "$raw" | tr -d '\0' | wc -c)" -eq "$size" ] || return 1
   json=$(base64 -d <<< "$raw") || return 1
   jq -n --stream "$no_repeated_keys" <<< "$json" >/dev/null 2>&1 || return 1
-  jq -ser "$strict_defs if length == 1 then .[0] | ($1) else false end" <<< "$json" 2>/dev/null
+  # Captured: jq prints a false before it fails.
+  out=$(jq -ser "$strict_defs if length == 1 then .[0] | ($1) else false end" <<< "$json" 2>/dev/null) || return 1
+  printf '%s\n' "$out"
 }
 
 # The checks set check_error and return 1.
