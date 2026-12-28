@@ -150,16 +150,20 @@ pkgs.testers.runNixOSTest {
         expect("a")
 
     with subtest("a release touches the game only"):
-        def invocations():
-            out = choir.succeed("systemctl list-units --type=service --state=active --plain --no-legend | cut -d' ' -f1 | xargs systemctl show -p Id -p InvocationID")
+        # A restart gives a unit a new invocation; a stop leaves it inactive or failed. Units are
+        # asked for by name both times: one that is only reloading is missing from an "active" list.
+        def units(names):
+            out = choir.succeed(f"systemctl show -p Id -p InvocationID -p ActiveState {' '.join(names)}")
             blocks = [dict(l.split("=", 1) for l in b.splitlines()) for b in out.strip().split("\n\n")]
-            return {b["Id"]: b["InvocationID"] for b in blocks}
-        before, system = invocations(), choir.succeed("readlink -f /run/current-system")
+            return {b["Id"]: (b["InvocationID"], b["ActiveState"]) for b in blocks}
+        names = choir.succeed("systemctl list-units --type=service --state=active --plain --no-legend | cut -d' ' -f1").split()
+        before, system = units(names), choir.succeed("readlink -f /run/current-system")
         choir.succeed(release("b"))
         expect("b", unconfirmed=True)
-        after = invocations()
-        changed = {u for u, i in before.items() if after.get(u) != i}
-        assert changed == {"svc-game.service"}, f"also changed: {changed}"
+        after = units(names)
+        changed = {u: (before[u], after[u]) for u in before
+                   if after[u][0] != before[u][0] or after[u][1] in ("inactive", "failed", "deactivating")}
+        assert set(changed) == {"svc-game.service"}, f"changed: {changed}"
         assert choir.succeed("readlink -f /run/current-system") == system
         choir.fail(release("c"))
         choir.succeed("svc-game-pin confirm")
