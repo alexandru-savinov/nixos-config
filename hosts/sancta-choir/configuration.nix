@@ -578,7 +578,11 @@
   # the shared fact in ./studio-n8n-gate.nix, which rpi5-full reads too.
   sancta.studio.n8n.enable = config.sancta.studio.n8n.onChoir;
 
-  services.vigil-units-stamp.enable = true;
+  services.vigil-units-stamp = {
+    enable = true;
+    # The failed state of these two is their own alarm, shown on the status bar.
+    ignoreUnits = [ "sancta-absent-guard.service" "sancta-archive-deadman.service" ];
+  };
 
   services.vigil = {
     enable = true;

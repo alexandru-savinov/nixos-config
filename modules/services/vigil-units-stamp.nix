@@ -9,6 +9,9 @@
 #     picat on its next tick, and the journal names the units;
 #   - the stamp unit itself stops running: the stamp ages past the contract's
 #     prag, so a dead stamp is an alarm too.
+# Units in `ignoreUnits` have a failed state that is already their own alarm.
+# They are named in the journal but do not touch the stamp: otherwise one long-lived
+# red unit would hide the next failure behind an incident that is already open.
 # The directory is 0755 so the vigil account can stat the stamp; it needs no
 # read bit on the file.
 { config, lib, pkgs, ... }:
@@ -17,12 +20,21 @@ let
   inherit (lib) mkEnableOption mkIf;
   cfg = config.services.vigil-units-stamp;
   stateDir = "vigil-units";
+  ignored = pkgs.writeText "vigil-units-ignored" (lib.concatMapStrings (unit: unit + "\n") cfg.ignoreUnits);
   script = pkgs.writeShellScript "vigil-units-stamp" ''
     set -euo pipefail
     stamp="$STATE_DIRECTORY/no-failed-units"
     tmp="$STATE_DIRECTORY/.no-failed-units.tmp"
-    failed=$(${pkgs.systemd}/bin/systemctl list-units --state=failed --all --no-legend --plain \
+    all=$(${pkgs.systemd}/bin/systemctl list-units --state=failed --all --no-legend --plain \
       | ${pkgs.gawk}/bin/awk '{print $1}')
+    failed=""
+    for unit in $all; do
+      if ${pkgs.gnugrep}/bin/grep -Fxq -- "$unit" ${ignored}; then
+        echo "ignored: $unit"
+      else
+        failed="$failed $unit"
+      fi
+    done
     ${pkgs.coreutils}/bin/touch "$tmp"
     if [ -z "$failed" ]; then
       echo "no failed units"
@@ -34,8 +46,15 @@ let
   '';
 in
 {
-  options.services.vigil-units-stamp.enable =
-    mkEnableOption "the failed-units stamp read by vigil's units-failed contract";
+  options.services.vigil-units-stamp = {
+    enable = mkEnableOption "the failed-units stamp read by vigil's units-failed contract";
+    ignoreUnits = lib.mkOption {
+      type = lib.types.listOf (lib.types.strMatching "[^[:space:]]+\\.[a-z]+");
+      default = [ ];
+      example = [ "backup-deadman.service" ];
+      description = "Full unit names whose failed state is reported elsewhere and must not age the stamp.";
+    };
+  };
 
   config = mkIf cfg.enable {
     users.groups.vigil-units = { };
