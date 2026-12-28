@@ -130,10 +130,11 @@ pkgs.testers.runNixOSTest {
     with subtest("no pin file: nothing is served and the alert fires"):
         choir.wait_until_succeeds("grep -qx svc-game /var/lib/alerts")
         assert served() == "nothing"
-        # Not synced on purpose: `set` must do that, and the power losses below prove it.
         for g in games.values():
             choir.succeed(f"printf '%s' '{g['text']}' > /var/lib/svc-game/{g['sha']}.html",
                           f"chmod 0400 /var/lib/svc-game/{g['sha']}.html")
+        # Game b is left unsynced on purpose: `set` must do that, and the first power loss proves it.
+        choir.succeed(f"sync /var/lib/svc-game/{games['a']['sha']}.html /var/lib/svc-game/{games['c']['sha']}.html")
 
     with subtest("a wrong first pin: nothing is served"):
         choir.succeed(f"umask 077; echo '{{\"sha256\":\"{games['a']['sha']}\",\"length\":999}}' > {PIN}/current.json; chmod 0400 {PIN}/current.json")
