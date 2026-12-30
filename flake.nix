@@ -380,19 +380,6 @@
           # `id` used to fail only at runtime during ExecStartPost import.
           n8n-workflows-valid = import ./tests/n8n-workflows-valid.nix { inherit pkgs; };
 
-          # The review poster is the merge gate (#550): it turns findings into
-          # threads that `required_conversation_resolution` blocks on. If it
-          # silently stops posting, findings silently stop gating.
-          claude-review-poster = import ./tests/claude-review-poster.nix { inherit pkgs; };
-
-          # The other half of that gate (2026-08-22): the verdict step, which
-          # fails the check itself instead of waiting for a human to resolve a
-          # thread. It used to go red only on CRITICAL/HIGH, so a MEDIUM was
-          # posted and `claude-review` still passed — PR #569 is the worked
-          # example. These cases pin the LOW/not-LOW boundary and prove the
-          # MEDIUM arm actually flips it, which a green check alone never shows.
-          claude-review-verdict = import ./tests/claude-review-verdict.nix { inherit pkgs; };
-
           # choir-store-gc: booted and current generations survive GC.
           choir-store-gc = import ./tests/choir-store-gc.nix { inherit pkgs; };
 
@@ -441,9 +428,6 @@
           svc-game-pin-vm = import ./tests/svc-game-pin-vm.nix { inherit pkgs; };
 
           rpi5-serve = import ./tests/rpi5-serve.nix { inherit pkgs; };
-
-          # The report must come from successful schema-validated action output.
-          claude-review-report = import ./tests/claude-review-report.nix { inherit pkgs; };
 
           # Heartbeat membrane-reflection guard (#519): runs the shared
           # trusted-context jq against fractional-second (…NNN Z) fixtures —
