@@ -499,7 +499,7 @@
           claude-code-policy-vm = import ./tests/claude-code-policy-vm.nix {
             inherit pkgs;
             claudeCode = claude-code.packages.x86_64-linux.default;
-            rootSettings = self.nixosConfigurations.sancta-choir.config.home-manager.users.root.programs.claude-code.extraSettings;
+            rootHome = self.nixosConfigurations.sancta-choir.config.home-manager.users.root;
           };
 
           # The absence guard's clock, driven in BOTH directions against the

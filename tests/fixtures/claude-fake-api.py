@@ -20,7 +20,7 @@ class H(BaseHTTPRequestHandler):
             return self.out(200, b'{"input_tokens":10}', "application/json")
         tools = [t.get("name") for t in req.get("tools", [])]
         results = [b for m in req["messages"] if isinstance(m["content"], list) for b in m["content"] if b.get("type") == "tool_result"]
-        main = "Read" in tools and "Bash" in tools
+        main = "Read" in tools
         if main:
             with open(sys.argv[3], "a") as f:
                 f.write(json.dumps(results) + "\n")

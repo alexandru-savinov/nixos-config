@@ -493,12 +493,15 @@ let
   # is still set (see preToolUseEntry) but only as a backstop, deliberately
   # long enough that it never decides the outcome.
   #
-  # `timeout` comes from the store, not PATH — unlike clockCommand's bare
+  # The account is looked up the same way: a lookup that fails is no answer, so
+  # it blocks. Only a name that was read and is not sancta passes.
+  #
+  # `timeout` and `id` come from the store, not PATH — unlike clockCommand's bare
   # `date`, the machinery that makes a guard fail closed must not itself
   # depend on what PATH resolution happens to find at hook-run time.
   guardedBlockingCommand =
     cmdline:
-    ''[ "$(id -un)" = sancta ] || exit 0; ${pkgs.coreutils}/bin/timeout -k 2 ${toString cfg.preToolUseGuardTimeout} ${cmdline}; rc=$?; case $rc in 0) exit 0 ;; 2) exit 2 ;; *) echo "managed-settings: PreToolUse guard did not deliver a verdict (status $rc) — blocking" >&2; exit 2 ;; esac'';
+    ''who=$(${pkgs.coreutils}/bin/id -un) || { echo "managed-settings: PreToolUse guard cannot tell which account this is — blocking" >&2; exit 2; }; [ "$who" = sancta ] || exit 0; ${pkgs.coreutils}/bin/timeout -k 2 ${toString cfg.preToolUseGuardTimeout} ${cmdline}; rc=$?; case $rc in 0) exit 0 ;; 2) exit 2 ;; *) echo "managed-settings: PreToolUse guard did not deliver a verdict (status $rc) — blocking" >&2; exit 2 ;; esac'';
 
   # The four soul-volume hook scripts are invoked DIRECTLY, not as
   # `node <script>`. All three .mjs files carry `#!/usr/bin/env node` and the

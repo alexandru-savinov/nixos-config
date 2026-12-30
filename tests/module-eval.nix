@@ -2956,6 +2956,9 @@ let
         # must contain, whichever guard shape wraps it.
         identityCheck = ''[ "$(id -un)" = sancta ]'';
         guarded = cmdline: ''${identityCheck} && exec ${cmdline}; exit 0'';
+        # The PreToolUse guards read the name from the store's `id` and block
+        # when that fails.
+        blockingIdentityCheck = ''/bin/id -un) || { echo "managed-settings: PreToolUse guard cannot tell which account this is — blocking" >&2; exit 2; }; [ "$who" = sancta ] || exit 0; '';
         # The PreToolUse guards are checked by SHAPE instead (see
         # everyPreToolUseGuardFailsClosed): their command embeds a coreutils
         # store path, so an exact-string expectation would break on every
@@ -3051,6 +3054,9 @@ let
                 && builtins.length e.hooks == 1
                 # Blocks rather than allows, and cannot `exec` away the mapping.
                 && nixpkgs.lib.hasInfix "exit 2" c
+                && nixpkgs.lib.hasPrefix "who=$(/nix/store/" c
+                && nixpkgs.lib.hasInfix blockingIdentityCheck c
+                && (hook.onFailure or "") == "block"
                 && !(nixpkgs.lib.hasInfix "exec " c)
                 # A HANG must block too (PR #584 review round 2): the bound is
                 # taken here, with a store-path `timeout`, and 124 maps to a
@@ -3094,7 +3100,7 @@ let
           # added later cannot slip past by simply not having its own check.
           allSoulCommandsGuarded = builtins.all
             (
-              c: !(nixpkgs.lib.hasInfix "/var/lib/sancta" c) || nixpkgs.lib.hasInfix identityCheck c
+              c: !(nixpkgs.lib.hasInfix "/var/lib/sancta" c) || nixpkgs.lib.hasInfix identityCheck c || nixpkgs.lib.hasInfix blockingIdentityCheck c
             )
             allCommands;
 
@@ -3152,6 +3158,50 @@ let
         true
       else
         builtins.throw "FAIL: sancta-choir claude-code-managed-settings wiring — failed checks: ${builtins.toJSON failed}";
+
+    # The policy file on the real hosts (what it does is shown by
+    # tests/claude-code-policy-vm.nix, which cannot see whether a host uses it).
+    claude-code-policy-host-wiring =
+      let
+        inherit (nixpkgs) lib;
+        needed = [
+          "Read(//run/agenix/**)"
+          "Read(//run/credentials/**)"
+          "Read(//run/gatus/**)"
+          "Read(//run/n8n-setup/**)"
+          "Read(//run/sancta-worker/**)"
+          "Read(//run/unifi-mcp/**)"
+          "Read(//proc/**/environ)"
+          "Read(~/.claude.json*)"
+          "Read(~/.claude/.claude.json*)"
+          "Read(~/.claude/.credentials.json*)"
+          "Read(~/.claude/backups/**)"
+        ];
+        policyOk = host:
+          let
+            etc = self.nixosConfigurations.${host}.config.environment.etc;
+            file = "claude-code/managed-settings.d/20-policy.json";
+            p = builtins.fromJSON etc.${file}.text;
+          in
+          etc ? ${file}
+          && p.pluginConfigs."cc-plugin-sec-default@builtin".options.allowManagedModsOnly == true
+          && lib.subtractLists p.permissions.deny needed == [ ];
+        root = self.nixosConfigurations.sancta-choir.config.home-manager.users.root;
+        rootPrograms = builtins.filter (p: lib.hasPrefix "claude" (p.name or "")) root.home.packages;
+        checks = {
+          choirPolicy = policyOk "sancta-choir";
+          rpi5Policy = policyOk "rpi5";
+          rpi5FullPolicy = policyOk "rpi5-full";
+          rootSettings = root.programs.claude-code.extraSettings.permissions.blockReadsOutsideWorkingDirectories;
+          # Root has the wrapped program and no second, bare one beside it.
+          rootProgram = map (p: p.name) rootPrograms == [ "claude" ];
+        };
+        failed = builtins.attrNames (lib.filterAttrs (_: v: !v) checks);
+      in
+      if failed == [ ] then
+        true
+      else
+        builtins.throw "FAIL: claude-code policy wiring: ${builtins.toJSON failed}";
 
     # ── sq085: studio n8n on sancta-choir ─────────────────────────
     # Two walls (hosts/sancta-choir/n8n-guard.nix): no model key, loopback

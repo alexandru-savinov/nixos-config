@@ -2,9 +2,25 @@
 , pkgs
 , lib
 , self
+, claude-code
 , ...
 }:
 
+let
+  # Root's file tools stay inside its working directories and the store. A folder
+  # listed here also counts for edits, so only read-only ones belong here.
+  # Only for root, so it cannot sit in the machine-wide policy file.
+  rootClaudePermissions = {
+    blockReadsOutsideWorkingDirectories = true;
+    additionalDirectories = [ "/nix/store" "/run/current-system" ];
+  };
+  # Claude Code may rewrite ~/.claude/settings.json, so root's `claude` also
+  # brings the rule along from the store at every start.
+  rootClaude = pkgs.writeShellScriptBin "claude" ''
+    exec ${claude-code.packages.${pkgs.stdenv.hostPlatform.system}.default}/bin/claude \
+      --settings ${pkgs.writeText "claude-root-settings.json" (builtins.toJSON { permissions = rootClaudePermissions; })} "$@"
+  '';
+in
 {
   # Pin kernel to 6.6 LTS — workaround for the Feb-2026 #252 incident, where an
   # OOM-killed build left corrupted 6.12.63 store paths that would not boot. The
@@ -168,12 +184,12 @@
   # error, from the 0700 soul volume).
   services.claudeCodeManagedSettings.enable = true;
   services.claudeCodePolicy.enable = true;
-  # Root's file tools stay inside its working directories and the store. A folder
-  # listed here also counts for edits, so only read-only ones belong here.
-  # Only for root, so it cannot sit in the machine-wide file.
-  home-manager.users.root.programs.claude-code.extraSettings.permissions = {
-    blockReadsOutsideWorkingDirectories = true;
-    additionalDirectories = [ "/nix/store" "/run/current-system" ];
+  home-manager.users.root = {
+    programs.claude-code = {
+      extraSettings.permissions = rootClaudePermissions;
+      installPackage = lib.mkForce false; # rootClaude instead
+    };
+    home.packages = [ rootClaude ];
   };
   services.sancta-inbox.enable = true;
   # Mac-side writer key for the acknowledged inbox (public half only; the private

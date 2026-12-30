@@ -6,8 +6,8 @@
 # claude-code-managed-settings.nix (Claude Code merges the two; lists add up).
 #
 #   - Only the organization's mods and the built-in ones load.
-#   - The file tools do not read secret material. Shell commands that name such
-#     a path are refused too where Claude Code recognises them; file ownership
+#   - The file tools refuse the listed paths. Shell commands that name such a
+#     path are refused too where Claude Code recognises them; file ownership
 #     stays the real boundary for everything else a shell can do.
 #
 # tests/claude-code-policy-vm.nix runs the real program against these rules.
@@ -15,22 +15,41 @@
 
 let
   cfg = config.services.claudeCodePolicy;
+
+  # On every host: secrets as deployed, the copies units make of them at run
+  # time, and the files Claude Code keeps its own logins and server settings in
+  # (with their backups; the second .claude.json is where it goes when
+  # CLAUDE_CONFIG_DIR is set). A new unit that writes a secret under /run
+  # belongs here too.
+  basePaths = [
+    "/run/agenix/**"
+    "/run/agenix.d/**"
+    "/run/credentials/**"
+    "/run/gatus/**"
+    "/run/n8n/**"
+    "/run/n8n-setup/**"
+    "/run/open-webui/**"
+    "/run/open-webui-setup/**"
+    "/run/sancta-worker/**"
+    "/run/unifi-mcp/**"
+    "/proc/**/environ"
+    "/etc/shadow"
+    "/etc/ssh/ssh_host_*_key"
+    "~/.ssh/id_*"
+    "~/.claude.json*"
+    "~/.claude/.claude.json*"
+    "~/.claude/.credentials.json*"
+    "~/.claude/backups/**"
+  ];
 in
 {
   options.services.claudeCodePolicy = {
     enable = lib.mkEnableOption "the machine-wide Claude Code policy file";
 
-    secretPaths = lib.mkOption {
+    extraSecretPaths = lib.mkOption {
       type = lib.types.listOf (lib.types.strMatching "(/|~/).+");
-      default = [
-        "/run/agenix/**"
-        "/run/agenix.d/**"
-        "/etc/shadow"
-        "/etc/ssh/ssh_host_*_key"
-        "~/.ssh/id_*"
-        "~/.claude/.credentials.json"
-      ];
-      description = "Absolute or home-relative paths (gitignore patterns) that Claude Code must not read.";
+      default = [ ];
+      description = "Absolute or home-relative paths (gitignore patterns) that Claude Code must not read, on top of the module's own list.";
     };
   };
 
@@ -38,7 +57,7 @@ in
     environment.etc."claude-code/managed-settings.d/20-policy.json".text = builtins.toJSON {
       pluginConfigs."cc-plugin-sec-default@builtin".options.allowManagedModsOnly = true;
       # In a rule, "//" starts an absolute path; one slash would be relative.
-      permissions.deny = map (p: "Read(${lib.optionalString (lib.hasPrefix "/" p) "/"}${p})") cfg.secretPaths;
+      permissions.deny = map (p: "Read(${lib.optionalString (lib.hasPrefix "/" p) "/"}${p})") (basePaths ++ cfg.extraSecretPaths);
     };
   };
 }
