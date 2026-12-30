@@ -83,30 +83,6 @@
   # Agenix secrets (additional secrets for Open-WebUI, n8n, etc. are in rpi5-full)
   age.secrets = {
     tailscale-auth-key.file = "${self}/secrets/tailscale-auth-key.age";
-    unifi-password = {
-      file = "${self}/secrets/unifi-password.age";
-      mode = "0440";
-      group = "wheel"; # Only root and wheel group members can read
-    };
-  };
-
-  # ==========================================================================
-  # UniFi Network MCP - AI-assisted network management
-  # ==========================================================================
-  # Provides MCP server for Claude to read/modify UniFi controller config.
-  # Run `unifi-mcp-config` to generate Claude Desktop/Code MCP config.
-  services.unifi-mcp = {
-    enable = true;
-    host = "192.168.1.1";
-    username = "tLoVYfJXE0eE";
-    passwordFile = config.age.secrets.unifi-password.path;
-    # Native unifi-network-mcp (python) path — this 4GB Pi should NOT run
-    # dockerd; the native package is added to systemPackages when !useDocker.
-    useDocker = false;
-    # verifySsl defaults to false (UDM uses self-signed certs)
-    # toolRegistration defaults to "lazy" (96% fewer tokens)
-    # permissions use safe defaults (high-risk ops disabled)
-    # service.enable defaults to false (stdio mode for Claude Code)
   };
 
   # ==========================================================================

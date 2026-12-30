@@ -3153,6 +3153,20 @@ let
       else
         builtins.throw "FAIL: sancta-choir claude-code-managed-settings wiring — failed checks: ${builtins.toJSON failed}";
 
+    # The Pi carries no router tool: no program, no unit, no login delivered.
+    rpi5-no-router-tool =
+      let
+        inherit (nixpkgs) lib;
+        clean = host:
+          let cfg = self.nixosConfigurations.${host}.config; in
+          !cfg.services.unifi-mcp.enable
+          && !(cfg.age.secrets ? unifi-password)
+          && !(lib.any (lib.hasPrefix "unifi-mcp") (builtins.attrNames cfg.systemd.services))
+          && !(lib.any (p: lib.hasPrefix "unifi-" (lib.getName p)) cfg.environment.systemPackages);
+        bad = builtins.filter (h: !(clean h)) [ "rpi5" "rpi5-full" ];
+      in
+      if bad == [ ] then true else builtins.throw "FAIL: router tool still on ${builtins.toJSON bad}";
+
     # ── sq085: studio n8n on sancta-choir ─────────────────────────
     # Two walls (hosts/sancta-choir/n8n-guard.nix): no model key, loopback
     # only. Each negative arm below asserts the SPECIFIC wall fires on the
