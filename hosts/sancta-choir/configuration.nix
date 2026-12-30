@@ -94,6 +94,7 @@
     ../../modules/services/sancta-soc-page.nix # rebuild + gate the private SOC page daily
     ./svc-game.nix # one pinned static file as a Tailscale Service (bytes placed by hand)
     ../../modules/services/claude-code-managed-settings.nix # bar/clock/memory-index hooks a session cannot erase
+    ../../modules/services/claude-code-policy.nix # rules for every Claude Code session on this host
     ../../modules/services/observation-tools.nix # vnStat + Lynis, observation only
     ../../modules/services/vulnix-nightly.nix # nightly CVE scan of the running system, report stays local
     ./n8n.nix # studio conductor (sq085); the walls in ./n8n-guard.nix hold even while it is off
@@ -166,6 +167,14 @@
   # to the sancta identity; root gets an instant no-op, not a permission
   # error, from the 0700 soul volume).
   services.claudeCodeManagedSettings.enable = true;
+  services.claudeCodePolicy.enable = true;
+  # Root's file tools stay inside its working directories and the store. A folder
+  # listed here also counts for edits, so only read-only ones belong here.
+  # Only for root, so it cannot sit in the machine-wide file.
+  home-manager.users.root.programs.claude-code.extraSettings.permissions = {
+    blockReadsOutsideWorkingDirectories = true;
+    additionalDirectories = [ "/nix/store" "/run/current-system" ];
+  };
   services.sancta-inbox.enable = true;
   # Mac-side writer key for the acknowledged inbox (public half only; the private
   # half stays on the owner's Mac, ~/.ssh/id_ed25519_sancta_inbox). Owner yes 2026-11-29.

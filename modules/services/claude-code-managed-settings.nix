@@ -528,6 +528,9 @@ let
         type = "command";
         inherit command;
         timeout = cfg.preToolUseGuardTimeout + 10;
+        # The harness's own answer when the wrapper itself fails or runs out
+        # of time: refuse the call.
+        onFailure = "block";
       }
     ];
   };
