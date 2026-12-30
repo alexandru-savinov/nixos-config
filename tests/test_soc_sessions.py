@@ -410,8 +410,10 @@ class Runner(unittest.TestCase):
         # Like journalctl, the fake honours --since=@<epoch>: entries older
         # than the read window are not returned.
         with open(self.fake, "w") as f:
-            f.write(f"#!/bin/sh\nprintf '%s\\n' \"$@\" > {self.args_log}\n"
-                    f"[ -e {self.d}/fail ] && {{ echo boom >&2; exit 1; }}\n"
+            f.write(f"#!/bin/sh\n[ -e {self.d}/fail ] && {{ echo boom >&2; exit 1; }}\n"
+                    # The second question, does the journal reach back: yes, unless told otherwise.
+                    f"case \"$*\" in *--until=*) [ -e {self.d}/short ] || echo '{{}}'; exit 0;; esac\n"
+                    f"printf '%s\\n' \"$@\" > {self.args_log}\n"
                     f"exec {sys.executable} -c '{FAKE_FILTER}' {self.fixture} \"$@\"\n")
         os.chmod(self.fake, 0o755)
         self.write()
@@ -458,7 +460,7 @@ class Runner(unittest.TestCase):
                     f.write(text)
                 self.write(session(250))
                 self.assertEqual(self.run_at(500), 3)
-                self.assertEqual(open(path).read().strip(), str(T0 + 380))
+                self.assertEqual(open(path).read().strip(), str(T0 + 378))
                 self.assertEqual(self.run_at(500 + 901), 0, "it recovers by itself")
 
     def test_a_checkpoint_that_is_no_text_or_gone_is_treated_the_same(self):
@@ -474,7 +476,7 @@ class Runner(unittest.TestCase):
                         f.write(data)
                 self.write(session(250))
                 self.assertEqual(self.run_at(500), 3)
-                self.assertEqual(open(path).read().strip(), str(T0 + 380))
+                self.assertEqual(open(path).read().strip(), str(T0 + 378))
                 self.assertEqual(self.run_at(500 + 901), 0, "it recovers by itself")
 
     def test_any_file_left_by_an_earlier_run_means_the_checkpoint_was_lost(self):
@@ -570,6 +572,14 @@ class Runner(unittest.TestCase):
         self.run_at(500)
         self.assertEqual(self.run_at(250 + 2000), 0)
 
+    def test_a_journal_that_does_not_reach_back_is_an_error(self):
+        open(os.path.join(self.d, "short"), "w").close()  # the fake answers the --until question with nothing
+        with unittest.mock.patch.object(sva, "_log") as log:
+            self.assertEqual(self.run_at(200), 2)
+        self.assertTrue([c for c in log.call_args_list if "does not reach back" in c.args[0]])
+        os.remove(os.path.join(self.d, "short"))
+        self.assertEqual(self.run_at(200 + 901), 0, "it recovers by itself")
+
     def test_journalctl_failure_is_exit_2(self):
         self.run_at(200)
         open(os.path.join(self.d, "fail"), "w").close()
@@ -599,7 +609,7 @@ class Runner(unittest.TestCase):
         self.run_at(200)
         self.write(ts(240, None))
         self.run_at(500)
-        self.assertEqual(open(os.path.join(self.state, "sessions.checkpoint")).read().strip(), str(T0 + 380))
+        self.assertEqual(open(os.path.join(self.state, "sessions.checkpoint")).read().strip(), str(T0 + 378))
 
     def test_line_that_is_not_json_is_an_error_and_hits_still_page(self):
         self.run_at(200)
@@ -704,7 +714,9 @@ class Runner(unittest.TestCase):
         self.run_at(1300, "--known", KNOWN[0])
         self.assertTrue(os.path.exists(os.path.join(self.state, "sessions.known-day")))
         self.run_at(midnight + 300, "--known", KNOWN[0])
-        self.assertEqual([(x["day"], x["counts"]) for x in self.daily()], [("2026-12-25", {KNOWN[0]: 1})])
+        self.assertEqual([(x["day"], x["counts"]) for x in self.daily()], [
+            ("2026-12-24", {KNOWN[0]: 0}),  # a lost marker: yesterday is counted (again), and an error says so
+            ("2026-12-25", {KNOWN[0]: 1})])
 
     def test_the_day_is_summarised_only_after_the_settle_time(self):
         midnight = 16 * 3600
@@ -726,7 +738,7 @@ class Runner(unittest.TestCase):
             self.assertEqual(self.run_at(midnight + 300, "--known", KNOWN[0]), 7)
         self.assertTrue(os.path.exists(os.path.join(self.state, "sessions.last-hit")))
         self.assertEqual(open(os.path.join(self.state, "sessions.checkpoint")).read().strip(),
-                         str(T0 + midnight + 300 - 120))
+                         str(T0 + midnight + 300 - 122))
         alarms = [c.args[0] for c in log.call_args_list if c.args[0].startswith("ALARM session ")]
         self.assertEqual(len(alarms), 1)
 
@@ -865,8 +877,8 @@ class RateLimitedRunner(Runner):
         # hour before the UTC day of the hour before the judged interval.
         eleven_pm = 15 * 3600  # T0 is 08:00Z
         longest, shortest = self.uncertain_for(eleven_pm), self.uncertain_for(eleven_pm - 300)
-        self.assertLessEqual(longest, 26 * 3600 + 600)
-        self.assertLessEqual(shortest, 2 * 3600 + 1200)
+        self.assertLessEqual(longest, 26 * 3600 + 600 + 300)  # reads 3 minutes further back; runs come every 5
+        self.assertLessEqual(shortest, 2 * 3600 + 1200 + 300)
 
 
 class PagingTiming(Runner):

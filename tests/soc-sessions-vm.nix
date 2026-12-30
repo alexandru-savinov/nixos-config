@@ -80,7 +80,7 @@ pkgs.testers.runNixOSTest {
             # session: through its stdout stream and through syslog.
             machine.succeed("chmod 644 /tmp/ts-lines")
             machine.succeed(f"systemd-run --unit=tailscaled --uid={as_user} --collect --wait -p Type=oneshot ${pkgs.runtimeShell} -c '${pkgs.coreutils}/bin/cat /tmp/ts-lines; ${pkgs.util-linux}/bin/logger -t tailscaled -f /tmp/ts-lines; ${pkgs.coreutils}/bin/sleep 1'")
-        machine.succeed("sleep 3")  # past the settle time
+        machine.succeed("sleep 6")  # past the settle time and the 2 s a login line may follow its connection line
 
     def declare(minutes, reason, as_user="diag"):
         machine.succeed(f"systemd-run --uid={as_user} --collect --wait -p Type=oneshot ${pkgs.util-linux}/bin/logger -t choir-diag -- 'expect {minutes} {reason}'")
@@ -90,6 +90,10 @@ pkgs.testers.runNixOSTest {
         return int(machine.succeed(f"stat -c %Y {state}/{name}").strip())
 
     machine.wait_for_unit("multi-user.target")
+    # The rule wants a journal that reaches back about a day. Three days pass
+    # at once, so the lines written while booting are old enough.
+    machine.execute("systemctl stop systemd-timesyncd.service")
+    machine.succeed("journalctl --sync; date -s '+3 days'; logger 'three days later'; journalctl --sync")
 
     with subtest("first run takes a baseline and stamps both clean"):
         session("root", 0)  # before the baseline: never judged
