@@ -982,6 +982,34 @@ let
       ];
     };
 
+    # Star jobs on choir run inside a user-level star.slice with capped memory,
+    # no swap and low CPU weight. Assert the rendered unit on the real host
+    # config so the limits cannot be dropped or loosened silently.
+    sancta-star-slice-choir-limits =
+      let
+        unit = self.nixosConfigurations.sancta-choir.config.systemd.user.units."star.slice" or null;
+        lines = if unit == null then [ ] else nixpkgs.lib.splitString "\n" unit.text;
+        expected = [
+          "[Slice]"
+          "CPUWeight=20"
+          "MemoryHigh=3G"
+          "MemoryMax=4G"
+          "MemorySwapMax=0"
+        ];
+        missing = builtins.filter (l: !(builtins.elem l lines)) expected;
+        # user@.service delegates only pids, memory and cpu, so an IO setting
+        # here would be ignored without an error.
+        ignored = builtins.filter (nixpkgs.lib.hasPrefix "IO") lines;
+      in
+      if unit == null then
+        builtins.throw "FAIL: sancta-star-slice-choir-limits — choir has no user star.slice"
+      else if missing != [ ] then
+        builtins.throw "FAIL: sancta-star-slice-choir-limits — missing ${builtins.toJSON missing}"
+      else if ignored != [ ] then
+        builtins.throw "FAIL: sancta-star-slice-choir-limits — no effect in a user slice: ${builtins.toJSON ignored}"
+      else
+        true;
+
     # ── Sancta Gallery: the tailnet bind must not race tailscaled ──
     #
     # The own-origin shape binds a Tailscale address, which tailscaled assigns
