@@ -1,19 +1,29 @@
-# sancta-choir — tailnet membrane gateway + resumed Claude worker.
+# sancta-choir — tailnet membrane gateway + Claude worker.
 #
 # Adapted (do NOT re-derive) from stage/sancta-hetzner-host's
 # hosts/sancta-core/membrane-worker.nix, which itself slimmed the SANCTA
 # WORKER pattern from modules/services/openclaw.nix + sancta-claw's
 # openclaw-service.nix. The long-running relay consumes only membrane-approved
-# inbox records, invokes one resumed turn at a time, and writes successful
-# responses to comm-replies.jsonl for /sim.
+# inbox records, invokes one turn at a time, and writes successful responses to
+# comm-replies.jsonl for /sim.
+#
+# A turn does NOT resume a session. Resuming reads the whole conversation again
+# with every message, and a session that runs elsewhere at the same time refuses
+# it or is split by it. The relay instead reads the plain texts of the one
+# conversation named by `session` (membrane/conversation.mjs, read-only, bounded
+# in size) and hands them to a new, unsaved conversation as data, together with
+# the last exchanges of the page. If that conversation is missing or looks
+# unexpected, the page says so and nothing is sent; there is no other source.
 #
 #   claude -p \
 #     --input-format  stream-json \
 #     --output-format stream-json \
-#     --resume <session> \
+#     --no-session-persistence \
+#     --model <model> \
 #     --strict-mcp-config \
 #     --tools <READ-ONLY set> \
-#     --allowedTools <READ-ONLY set> \
+#     --allowedTools <reading in the named folders> \
+#     --disallowedTools <places that are never read> \
 #     --max-budget-usd <cap>
 #
 # CLI CONTRACT VERIFIED 2026-07-20 against the installed, flake-pinned Claude
@@ -53,6 +63,10 @@ let
   indexDir = "/var/lib/sancta/.claude/index";
   inboxPath = "${indexDir}/comm-inbox.jsonl";
   repliesPath = "${indexDir}/comm-replies.jsonl";
+  # Claude Code keeps a conversation under the folder it was started in; Sancta's
+  # own sessions start in projectDir.
+  conversationPath = "/var/lib/sancta/.claude/projects/"
+    + "${lib.replaceStrings [ "/" ] [ "-" ] projectDir}/${toString cfg.session}.jsonl";
   cursorPath = "${indexDir}/comm-worker-cursor.json";
   failurePath = "${indexDir}/comm-worker-failure.json";
   rateLimitPath = "${indexDir}/comm-rate-limit.json";
@@ -60,7 +74,9 @@ let
   projectDir = "/home/nixos";
   membraneSrc = ./membrane;
 
-  relay = ./membrane/relay.mjs;
+  relay = "${membraneSrc}/relay.mjs";
+  # A path below Sancta's home without "." or ".." as a part of it.
+  soulPath = "^/var/lib/sancta(/[.]?[A-Za-z0-9_-][A-Za-z0-9._-]*)+$";
 
   # ── Scoped journal export (replaces a host-wide systemd-journal grant) ──
   # An external review flagged that grant MEDIUM: systemd-journal group
@@ -80,7 +96,7 @@ let
 in
 {
   options.services.sancta-worker = {
-    enable = lib.mkEnableOption "sancta-choir live membrane and resumed Claude worker";
+    enable = lib.mkEnableOption "sancta-choir live membrane and Claude worker";
 
     apiKeyFile = lib.mkOption {
       type = lib.types.nullOr lib.types.path;
@@ -97,22 +113,31 @@ in
     # ── HIS-HAND DIALS (read-only-safe defaults) ───────────────────────────
     # These three are the operator's steering wheel. Defaults are deliberately
     # the SAFEST possible: read-only tools, a low budget cap, and NO session
-    # (so the unit is inert until Alexandru sets a real resume target).
+    # (so the unit is inert until Alexandru names a real conversation).
 
     allowedTools = lib.mkOption {
       type = lib.types.listOf lib.types.str;
       # READ-ONLY default set — no Write/Edit/Bash/execution. Alexandru widens
       # this by hand only when a task needs it (and via the council/gate).
       default = [ "Read" "Grep" "Glob" ];
-      example = [ "Read" "Grep" "Glob" "Bash(git status)" ];
+      example = [ "Read" "Grep" "Glob" ];
       description = ''
-        HIS-HAND DIAL — Claude Code tool availability and auto-approval list.
-        The value is passed to both `--tools` (the structural built-in-tool
-        whitelist) and `--allowedTools` (permission-prompt bypass for the same
-        tools). Default is strictly READ-ONLY (Read/Grep/Glob); an empty list
-        disables all built-in tools. MCP tools are independently disabled with
-        `--strict-mcp-config` and an empty MCP config. Anything mutating or
-        executing must be added explicitly by Alexandru.
+        HIS-HAND DIAL — the tools that exist for the worker (`--tools`, the
+        structural built-in-tool whitelist). Default is strictly READ-ONLY
+        (Read/Grep/Glob); an empty list disables all built-in tools. Where they
+        may read is set by `readableFolders`. MCP tools are independently
+        disabled with `--strict-mcp-config` and an empty MCP config. Anything
+        mutating or executing must be added explicitly by Alexandru, and also
+        needs a rule of its own in the arguments below.
+      '';
+    };
+
+    readableFolders = lib.mkOption {
+      type = lib.types.listOf (lib.types.strMatching soulPath);
+      default = [ ];
+      description = ''
+        Folders the worker's tools may read, besides its empty working folder.
+        Everything else is refused, because nobody is there to allow it.
       '';
     };
 
@@ -128,14 +153,34 @@ in
     };
 
     session = lib.mkOption {
-      type = lib.types.nullOr lib.types.str;
+      # The number becomes part of a file name.
+      type = lib.types.nullOr (lib.types.strMatching "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$");
       default = null; # inert until set — the unit will not start without a session
-      example = "sancta-choir";
+      example = "00000000-0000-4000-8000-000000000000";
       description = ''
-        HIS-HAND DIAL — session id/name for `--resume <session>`. Default null
+        HIS-HAND DIAL — number of the conversation whose texts the worker gives
+        to every turn as data. It is read, never resumed or written. Default null
         keeps the worker INERT (ConditionPathExists on the session marker is
         never satisfied, so the unit is skipped) until Alexandru names a real
-        resumable session.
+        conversation.
+      '';
+    };
+
+    model = lib.mkOption {
+      type = lib.types.str;
+      default = "claude-opus-5-6";
+      description = "Model of the worker's turns, passed as `--model`.";
+    };
+
+    instructionsFile = lib.mkOption {
+      type = lib.types.nullOr (lib.types.strMatching soulPath);
+      default = null;
+      description = ''
+        File on the soul volume with Sancta's standing instructions, given to
+        every turn with `--append-system-prompt-file`. `--safe-mode` keeps
+        CLAUDE.md, rules, memory and output styles out, so this is the only way
+        for them. At most 40 000 bytes. Without it the page still answers, and
+        the log says that it is missing.
       '';
     };
 
@@ -201,6 +246,13 @@ in
         '';
       }
       {
+        assertion = !(lib.any (folder: lib.any (lib.hasPrefix "${folder}/") [ conversationPath inboxPath ]) cfg.readableFolders);
+        message = ''
+          services.sancta-worker.readableFolders contains a folder that also
+          holds the conversation file or the page's inbox.
+        '';
+      }
+      {
         assertion = cfg.session == null || cfg.apiKeyFile != null;
         message = ''
           services.sancta-worker requires apiKeyFile when a live session is
@@ -228,13 +280,15 @@ in
     users.groups.${cfg.user} = { };
 
     systemd.services.sancta-worker = {
-      description = "Sancta membrane inbox relay (resumed claude -p)";
+      description = "Sancta membrane inbox relay (claude -p)";
+      # No `path` here, on purpose: the hooks of Sancta's own session are not for
+      # these turns and must find no interpreter. Checked in tests/module-eval.nix.
       wantedBy = lib.optional (cfg.session != null) "multi-user.target";
       after = [
         "network-online.target"
         "tailscaled.service"
         # The soul volume (~/.claude) must be mounted before the worker starts
-        # so CLAUDE_CONFIG_DIR lands on encrypted storage, not the bare dir.
+        # so the inbox and the replies land on encrypted storage, not the bare dir.
         "sancta-soul-mount.service"
       ];
       wants = [ "network-online.target" ];
@@ -247,25 +301,25 @@ in
       # created (the literal ".__no-session__"), so even a manual `systemctl
       # start` is a no-op. Alexandru creates the marker
       # (`touch /var/lib/sancta/session/<name>`) only when he names a real
-      # --resume session — that arms the unit.
+      # conversation — that arms the unit.
       unitConfig = {
         ConditionPathExists =
           if cfg.session == null
           then "/var/lib/sancta/session/.__no-session__"
           else "/var/lib/sancta/session/${cfg.session}";
         # Belt-and-suspenders: refuse to start unless the soul volume is actually
-        # MOUNTED — otherwise CLAUDE_CONFIG_DIR would land on the bare,
-        # unencrypted dir, writing soul state in plaintext. Derived from the
+        # MOUNTED — otherwise the replies would land on the bare, unencrypted
+        # dir, in plaintext. Derived from the
         # soul-volume option (not a duplicated literal) so an override of
         # mountPoint keeps this guard pointed at the real mount path.
         ConditionPathIsMountPoint = toString config.services.sancta-soul-volume.mountPoint;
       };
 
       environment = {
-        HOME = "/var/lib/sancta";
-        # ~/.claude substrate lives on the ENCRYPTED SOUL VOLUME (see
-        # ./soul-volume.nix — LUKS-on-loopback) — the worker's config/state dir.
-        CLAUDE_CONFIG_DIR = "/var/lib/sancta/.claude";
+        # The program's own state is worth nothing after a turn. The relay gives
+        # each turn a new home here (tmpfs, 0700, removed when the service stops),
+        # away from Sancta's settings and login.
+        SANCTA_STATE = "/run/sancta-worker";
         SANCTA_INBOX = inboxPath;
         SANCTA_INBOX_SKIP_HOOK = "1"; # This is the separate headless membrane consumer.
         SANCTA_REPLIES = repliesPath;
@@ -274,6 +328,11 @@ in
         SANCTA_WORKER_READY = runtimeReadyPath;
         SANCTA_REQUIRE_CREDENTIAL = if cfg.apiKeyFile != null then "1" else "0";
         SANCTA_PROJECT_DIR = projectDir;
+        SANCTA_CONVERSATION = conversationPath;
+        SANCTA_INSTRUCTIONS = lib.mkIf (cfg.instructionsFile != null) cfg.instructionsFile;
+        # Every turn is a new conversation, so the longer and dearer cache life
+        # would never be used; five minutes cover the steps within one turn.
+        FORCE_PROMPT_CACHING_5M = "1";
         CLAUDE_BIN = "${claudeCodePkg}/bin/claude";
         CLAUDE_ARGS_JSON = builtins.toJSON (
           [
@@ -284,17 +343,29 @@ in
             "stream-json"
             "--verbose"
             # Disable migrated hooks/plugins/connectors in this unattended,
-            # credential-authenticated worker. Session history still resumes.
+            # credential-authenticated worker.
             "--safe-mode"
             "--strict-mcp-config"
             "--mcp-config"
             (builtins.toJSON { mcpServers = { }; })
             "--tools"
             (lib.concatStringsSep "," cfg.allowedTools)
-            "--allowedTools"
-            (lib.concatStringsSep "," cfg.allowedTools)
+            "--permission-mode"
+            "default"
+            # Refused in any case; said twice for the places that matter most.
+            "--disallowedTools"
+            (lib.concatStringsSep "," [
+              "Read(//proc/**)"
+              "Read(//run/**)"
+              "Read(//var/lib/sancta/.claude/projects/*/*.jsonl)"
+            ])
           ]
-          ++ lib.optionals (cfg.session != null) [ "--resume" cfg.session ]
+          # A Read rule also covers Grep and Glob.
+          ++ lib.optionals (cfg.readableFolders != [ ]) [
+            "--allowedTools"
+            (lib.concatMapStringsSep "," (folder: "Read(/${folder}/**)") cfg.readableFolders)
+          ]
+          ++ [ "--no-session-persistence" "--model" cfg.model ]
           ++ lib.optionals (cfg.maxBudgetUsd != null) [ "--max-budget-usd" cfg.maxBudgetUsd ]
         );
       };
@@ -321,6 +392,7 @@ in
           set -euo pipefail
           ${lib.optionalString (cfg.apiKeyFile != null) ''
             credential="$(cat ${runtimeCredentialPath})"
+            rm -f ${runtimeCredentialPath}
             case "$credential" in
               sk-ant-api*) export ANTHROPIC_API_KEY="$credential" ;;
               sk-ant-oat*) export CLAUDE_CODE_OAUTH_TOKEN="$credential" ;;
@@ -331,23 +403,25 @@ in
           exec ${pkgs.nodejs_22}/bin/node ${relay}
         '';
 
-        # A failed or interrupted turn retains the inbox cursor and requires
-        # operator review. Recovery must compare its offset with committed
-        # reply checkpoints and inspect the resumed transcript/billing before
-        # manually clearing the marker; never auto-clear and re-spend.
+        # A refused or interrupted turn is reported on the page and is not tried
+        # again. An answer that could not be stored retains the inbox cursor and
+        # requires operator review: compare its offset with the committed reply
+        # checkpoints before clearing the marker by hand; never auto-clear and
+        # re-spend.
         Restart = "no";
 
         # ── systemd hardening (mirrors openclaw-service.nix) ─────────────────
         NoNewPrivileges = true;
         ProtectSystem = "strict";
         ProtectHome = "tmpfs";
-        # The resumed transcript belongs to the /home/nixos project key. Bind
+        # Claude works in the /home/nixos project folder. Bind
         # only a dedicated empty anchor into this service's private namespace;
         # never create or change the real host login home.
         BindReadOnlyPaths = [ "${projectAnchor}:${projectDir}" ];
         PrivateTmp = true;
         PrivateDevices = true;
-        ReadWritePaths = [ "/var/lib/sancta" ];
+        # Inbox, replies, cursor and marker; nothing else is written there.
+        ReadWritePaths = [ indexDir ];
         # Node.js/Claude Code needs JIT — no MemoryDenyWriteExecute.
       };
     };

@@ -44,7 +44,8 @@ pkgs.testers.runNixOSTest {
     # Started by hand below, so every run is a deliberate step.
     systemd.timers.soc-alarm-sessions.wantedBy = lib.mkForce [ ];
 
-    users.users.diag = { isSystemUser = true; group = "diag"; };
+    # A normal account, as on the server: its lines go to a journal of its own.
+    users.users.diag = { isNormalUser = true; group = "diag"; };
     users.groups.diag = { };
 
     services.soc-vigil-alarms = {
@@ -80,7 +81,7 @@ pkgs.testers.runNixOSTest {
             # session: through its stdout stream and through syslog.
             machine.succeed("chmod 644 /tmp/ts-lines")
             machine.succeed(f"systemd-run --unit=tailscaled --uid={as_user} --collect --wait -p Type=oneshot ${pkgs.runtimeShell} -c '${pkgs.coreutils}/bin/cat /tmp/ts-lines; ${pkgs.util-linux}/bin/logger -t tailscaled -f /tmp/ts-lines; ${pkgs.coreutils}/bin/sleep 1'")
-        machine.succeed("sleep 3")  # past the settle time
+        machine.succeed("sleep 6")  # past the settle time and the 2 s a login line may follow its connection line
 
     def declare(minutes, reason, as_user="diag"):
         machine.succeed(f"systemd-run --uid={as_user} --collect --wait -p Type=oneshot ${pkgs.util-linux}/bin/logger -t choir-diag -- 'expect {minutes} {reason}'")
@@ -90,6 +91,10 @@ pkgs.testers.runNixOSTest {
         return int(machine.succeed(f"stat -c %Y {state}/{name}").strip())
 
     machine.wait_for_unit("multi-user.target")
+    # The rule wants a journal that reaches back about a day. Three days pass
+    # at once, so the lines written while booting are old enough.
+    machine.execute("systemctl stop systemd-timesyncd.service")
+    machine.succeed("journalctl --sync; date -s '+3 days'; logger 'three days later'; journalctl --sync")
 
     with subtest("first run takes a baseline and stamps both clean"):
         session("root", 0)  # before the baseline: never judged
@@ -115,6 +120,9 @@ pkgs.testers.runNixOSTest {
         machine.succeed(f"grep '\"reason\": \"known\"' {state}/sessions-declared.jsonl | grep '\"user\": \"root\"' | grep -c '\"known\": false' | grep -qx 1")
         machine.succeed("journalctl -u soc-alarm-sessions.service -o cat | grep -q '^sessions: declared '")
         assert mtime("sessions-declared-clean") == 1
+        # Read from the account's own journal, and kept by the rule.
+        machine.fail("journalctl --system -t choir-diag -o cat | grep -q '^expect 1 known$'")
+        machine.succeed(f"grep -Eqx '[0-9]+ expect 1 known' {state}/sessions.declarations")
 
     with subtest("vigil sends the declared session as a note, not an incident"):
         machine.succeed("mkdir -p /tmp/c3 /tmp/v3 && cp ${noteContract} /tmp/c3/soc-sessions-note.toml")
