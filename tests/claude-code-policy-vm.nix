@@ -425,7 +425,7 @@ pkgs.testers.runNixOSTest {
         # Only a regular file and a folder of the account's own are used, and
         # nothing else is touched.
         def start(directory):
-            return policy.execute(f"HOME=/root CLAUDE_CONFIG_DIR={directory} timeout 20 {CLAUDE} --version 2>&1")
+            return policy.execute(f"HOME=/root CLAUDE_CONFIG_DIR={directory} timeout 20 {CLAUDE} --version </dev/null 2>&1", timeout=60)
 
         policy.succeed("mkdir -p /root/c/{good,linked,device,pipe,nowhere,foreign} /home/sancta/other; echo '{}' > /home/sancta/other/settings.json; chown -R sancta /home/sancta/other")
         policy.succeed("echo '{}' > /root/c/real.json; ln -s /root/c/real.json /root/c/linked/settings.json; ln -s /dev/null /root/c/device/settings.json; mkfifo /root/c/pipe/settings.json; ln -s /root/c/missing /root/c/nowhere/settings.json; ln -s /home/sancta/other/settings.json /root/c/foreign/settings.json")
