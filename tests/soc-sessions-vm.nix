@@ -44,7 +44,8 @@ pkgs.testers.runNixOSTest {
     # Started by hand below, so every run is a deliberate step.
     systemd.timers.soc-alarm-sessions.wantedBy = lib.mkForce [ ];
 
-    users.users.diag = { isSystemUser = true; group = "diag"; };
+    # A normal account, as on the server: its lines go to a journal of its own.
+    users.users.diag = { isNormalUser = true; group = "diag"; };
     users.groups.diag = { };
 
     services.soc-vigil-alarms = {
@@ -119,6 +120,9 @@ pkgs.testers.runNixOSTest {
         machine.succeed(f"grep '\"reason\": \"known\"' {state}/sessions-declared.jsonl | grep '\"user\": \"root\"' | grep -c '\"known\": false' | grep -qx 1")
         machine.succeed("journalctl -u soc-alarm-sessions.service -o cat | grep -q '^sessions: declared '")
         assert mtime("sessions-declared-clean") == 1
+        # Read from the account's own journal, and kept by the rule.
+        machine.fail("journalctl --system -t choir-diag -o cat | grep -q '^expect 1 known$'")
+        machine.succeed(f"grep -Eqx '[0-9]+ expect 1 known' {state}/sessions.declarations")
 
     with subtest("vigil sends the declared session as a note, not an incident"):
         machine.succeed("mkdir -p /tmp/c3 /tmp/v3 && cp ${noteContract} /tmp/c3/soc-sessions-note.toml")

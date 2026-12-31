@@ -1248,13 +1248,15 @@ def evaluate_audit_watchdog(a):
     return 0
 
 
-def _engine(cmd: list[str], name: str) -> tuple[str | None, str | None]:
+def _engine(cmd: list[str], name: str, timeout: float | None = None) -> tuple[str | None, str | None]:
     """(stdout, error): run one engine; a failure is an error, not an exception,
     so the other engine is still read and classified."""
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        p = subprocess.run(cmd, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=timeout)
     except OSError as e:
         return None, f"{name} could not run: {e}"
+    except subprocess.TimeoutExpired:
+        return None, f"{name} gave no answer within {timeout} s"
     if p.returncode != 0:
         return None, f"{name} exited {p.returncode}: {p.stderr.strip()[:300]}"
     return p.stdout, None
@@ -1342,6 +1344,29 @@ def _drop_intervals(notices: list[tuple[int, bool]]) -> list[tuple[float, float]
     return out
 
 
+def _accept_declarations(decls):
+    """(accepted, refused, over-limit hits): EXPECT_PER_DAY per UTC day, and
+    none while the time asked for by any earlier one, accepted or not, still
+    runs. So a verdict depends only on lines since one hour before its UTC day,
+    which every run that uses it reads whole: it is the same in every run."""
+    hits, accepted, refused, per_day = [], [], [], {}
+    running = 0
+    for d in decls:
+        blocked, running = running > d["start"], max(running, d["end"])
+        if blocked:
+            refused.append({**d, "why": "an earlier declaration is still running"})
+            continue
+        day = time.strftime("%Y-%m-%d", time.gmtime(d["start"] / 1e6))
+        per_day[day] = per_day.get(day, 0) + 1
+        if per_day[day] > EXPECT_PER_DAY:
+            hits.append({"kind": "over-limit-declaration", "at": d["start"] // 1_000_000,
+                         "sid": f"declaration-{d['start']}", "last": d["start"],
+                         "reason": d["reason"], "count": per_day[day]})
+            continue
+        accepted.append(d)
+    return accepted, refused, hits
+
+
 def sessions_scan(entries: list[dict], *, diag_uid: str, now: float, known=(), declarer=()) -> dict:
     """Classify journald JSON entries (tailscaled.service and the choir-diag
     tag, oldest first). Returns hits, declared (one per covered session),
@@ -1370,7 +1395,8 @@ def sessions_scan(entries: list[dict], *, diag_uid: str, now: float, known=(), d
             if m:
                 minutes = int(m["minutes"])
                 if 1 <= minutes <= EXPECT_MAX_MINUTES:
-                    decls.append({"start": t, "end": t + minutes * 60_000_000, "reason": m["reason"]})
+                    decls.append({"start": t, "end": t + minutes * 60_000_000, "reason": m["reason"],
+                                  "kept": "kept" in e})
             elif not isinstance(msg, str) or msg.split()[:1] == ["expect"]:
                 refused.append({"start": t, "reason": msg[:80] if isinstance(msg, str) else None,
                                 "why": "not in the exact form"})
@@ -1435,25 +1461,17 @@ def sessions_scan(entries: list[dict], *, diag_uid: str, now: float, known=(), d
                   first=g[0]["t"], last=g[-1]["t"])
     sessions.sort(key=lambda x: x["start"])
 
-    # Accept declarations: EXPECT_PER_DAY per UTC day, and none while the time
-    # asked for by any earlier one, accepted or not, still runs. So a verdict
-    # depends only on lines since one hour before its UTC day, which every run
-    # that uses it reads whole: it is the same in every run.
-    hits, accepted, per_day = [], [], {}
-    running = 0
-    for d in decls:
-        blocked, running = running > d["start"], max(running, d["end"])
-        if blocked:
-            refused.append({**d, "why": "an earlier declaration is still running"})
-            continue
-        day = time.strftime("%Y-%m-%d", time.gmtime(d["start"] / 1e6))
-        per_day[day] = per_day.get(day, 0) + 1
-        if per_day[day] > EXPECT_PER_DAY:
-            hits.append({"kind": "over-limit-declaration", "at": d["start"] // 1_000_000,
-                         "sid": f"declaration-{d['start']}", "last": d["start"],
-                         "reason": d["reason"], "count": per_day[day]})
-            continue
-        accepted.append(d)
+    # A kept declaration (see _keep_declarations) may only make the verdict
+    # stricter. So it is reached twice, with and without the kept ones: what
+    # covers must be accepted by both, what is over the limit in one is a hit.
+    accepted, more, hits = _accept_declarations(decls)
+    if any(d["kept"] for d in decls):
+        alone, more2, hits2 = _accept_declarations([d for d in decls if not d["kept"]])
+        accepted = [d for d in accepted if d in alone]
+        seen, over = {d["start"] for d in more}, {h["last"] for h in hits}
+        more += [d for d in more2 if d["start"] not in seen]
+        hits += [h for h in hits2 if h["last"] not in over]
+    refused += more
 
     # A known case is exact: account, node and Tailscale identity together,
     # never root. It is reported like a declaration.
@@ -1490,6 +1508,7 @@ def sessions_scan(entries: list[dict], *, diag_uid: str, now: float, known=(), d
 
 SESSIONS_LOOKBACK = 3600  # declarations last at most 60 minutes
 SESSIONS_MAX_GAP = 86400  # never judge more than a day back; older is an error
+SESSIONS_ASK_LIMIT = 45  # seconds for each of the two journal questions; the unit itself may take 120
 
 
 def _state_text(path):
@@ -1523,14 +1542,69 @@ def _renew_unshown(state, now, hold):
     """After a kill or a pause every hold that had not run out at the last
     completed stop step starts again: vigil may never have seen the signal.
     So a hold only runs out after 450 s of unbroken red, longer than vigil's
-    sampling period. An unusable stamp also starts again."""
+    sampling period. An unusable stamp also starts again. Returns what could
+    not be written; the run judges all the same, but does not count as shown."""
+    problems = []
     shown = _state_time(os.path.join(state, "sessions.last-shown"), now)
     for name in ("sessions.last-hit", "sessions.last-error", "sessions.last-declared"):
         path = os.path.join(state, name)
         since = _state_time(path, now)
         if since == -1 or (since is not None and shown is not None
                            and now - shown > RUN_GAP_MAX and shown - since < hold):
-            _write_durably(path, f"{now:.0f}\n")
+            try:
+                _write_durably(path, f"{now:.0f}\n")
+            except OSError as e:
+                problems.append(f"{name} cannot be written: {e}")
+    return problems
+
+
+KEPT_LINES = 10_000  # three days normally hold a few
+KEPT_MAX = 1_000_000  # characters read, more than that many lines need; a cut list is an error
+
+
+def _keep_declarations(path, entries, diag_uid, since, now):
+    """The journal of a normal account is rotated on its own, so its lines may
+    go earlier than those of the system. Each run therefore keeps the
+    declarations it read (three days of them) and adds to entries those that
+    the journal no longer returns, marked `kept` (journal fields are never in
+    small letters); sessions_scan lets those only make a verdict stricter.
+    A damaged file is replaced only once its error is stored. Returns what
+    went wrong."""
+    problems, kept = [], []
+    text = None
+    try:
+        with open(path) as f:
+            text = f.read(KEPT_MAX)
+    except FileNotFoundError:
+        pass  # the first run that keeps them
+    except (OSError, ValueError) as e:
+        problems.append(f"the kept declarations cannot be read: {e}")
+    if text is not None:
+        head, *lines, end = text.split("\n") if "\n" in text else ("", "")
+        for line in lines:
+            t, _, msg = line.partition(" ")
+            if re.fullmatch(r"[0-9]{1,17}", t) and int(t) <= (now + 1) * 1_000_000 and EXPECT_RE.fullmatch(msg):
+                kept.append((int(t), msg))
+        if end or head != f"declarations {len(lines)}" or len(kept) != len(lines):
+            problems.append("the kept declarations were damaged")
+    read = [(int(e["__REALTIME_TIMESTAMP"]), e["MESSAGE"]) for e in entries
+            if e.get("SYSLOG_IDENTIFIER") == "choir-diag" and e.get("_UID") == diag_uid
+            and e.get("__REALTIME_TIMESTAMP") and isinstance(e.get("MESSAGE"), str)
+            and EXPECT_RE.fullmatch(e["MESSAGE"])]
+    known = set(read)
+    gone = [x for x in kept if x not in known]
+    entries += [{"__REALTIME_TIMESTAMP": str(t), "SYSLOG_IDENTIFIER": "choir-diag", "_UID": diag_uid, "MESSAGE": msg,
+                 "kept": True}
+                for t, msg in gone if t >= since * 1_000_000]
+    keep = sorted((x for x in dict.fromkeys(gone + read) if x[0] >= (now - 3 * 86400) * 1_000_000),
+                  key=lambda x: x[0])[-KEPT_LINES:]
+    try:
+        if problems:
+            _write_durably(os.path.join(os.path.dirname(path), "sessions.last-error"), f"{now:.0f}\n")
+        _write_durably(path, "\n".join([f"declarations {len(keep)}", *(f"{t} {msg}" for t, msg in keep)]) + "\n")
+    except OSError as e:
+        problems.append(f"the kept declarations cannot be written: {e}")
+    return problems
 
 
 def cmd_sessions(a) -> int:
@@ -1553,7 +1627,7 @@ def cmd_sessions(a) -> int:
 
 def _cmd_sessions(a) -> int:
     """Exit status bits: 1 a hit inside the hold, 2 an evaluator error inside
-    the hold (3 both). Each run judges the sessions and errors that started in
+    the hold (3 both), 4 no complete verdict. Each run judges the sessions and errors that started in
     [checkpoint, now - settle), then moves the checkpoint to now - settle, so
     every session and every bad line is judged exactly once and the rule
     recovers by itself once the hold has passed. The settle time lets a
@@ -1572,20 +1646,22 @@ def _cmd_sessions(a) -> int:
     decl_path = os.path.join(a.state_dir, "sessions.last-declared")
     notes_path = os.path.join(a.state_dir, "sessions-declared.jsonl")
     known_day_path = os.path.join(a.state_dir, "sessions.known-day")
-    errors = []
-    _renew_unshown(a.state_dir, now, a.hold)
+    unshown = _renew_unshown(a.state_dir, now, a.hold)
+    errors = list(unshown)
     left = [known_day_path, hit_path, err_path, decl_path, notes_path,
             os.path.join(a.state_dir, "sessions-known-daily.jsonl"),
-            os.path.join(a.state_dir, "sessions.last-shown")]
+            os.path.join(a.state_dir, "sessions.last-shown"),
+            os.path.join(a.state_dir, "sessions.declarations")]
     try:
         saved = _read_text(ckpt_path)
         # Exactly what a run writes: a whole number, checked before converting.
         usable = saved is not None and re.fullmatch(r"[0-9]+", saved) is not None
         ckpt = int(saved) if usable else None
         usable = usable and ckpt <= int(now)
-    except ValueError:  # not even text, or far too long a number
+    except (OSError, ValueError):  # unreadable, not even text, or far too long a number
         saved, usable = "", False
-    if saved is None and not any(os.path.lexists(p) for p in left):
+    first_run = saved is None and not any(os.path.lexists(p) for p in left)
+    if first_run:
         # The first run. Its checkpoint is written before anything else, so a
         # first run that stops early is not read as a lost checkpoint later.
         ckpt = int(now)
@@ -1616,10 +1692,15 @@ def _cmd_sessions(a) -> int:
     if not (good and int(done_day) <= prev and int(done_day) % 86400 == 0):
         # First run: counting starts with today. Lost or damaged later: said,
         # and yesterday is counted (again, with the same numbers).
-        if saved is not None:
+        if not first_run:
             errors.append("the marker of the daily count was lost or damaged")
-        done_day = str(prev if saved is None else prev - 86400)
-        _write_durably(known_day_path, f"{done_day}\n")
+        done_day = str(prev if first_run else prev - 86400)
+        try:
+            if not first_run:  # the error first: a run that stops here has lost nothing
+                _write_durably(err_path, f"{now:.0f}\n")
+            _write_durably(known_day_path, f"{done_day}\n")
+        except OSError as e:
+            errors.append(f"the marker of the daily count cannot be written: {e}")
     # Only once every line of the previous day has arrived.
     summarise = bool(a.known) and int(done_day) < prev and cut >= today
     if summarise:
@@ -1630,16 +1711,17 @@ def _cmd_sessions(a) -> int:
             errors.append(f"no daily count of known logins for {skipped[0]} to {skipped[1]}")
     out, err = _engine([a.journalctl, "-o", "json", "--no-pager", "-q", f"--since=@{since}",
                         "_SYSTEMD_UNIT=tailscaled.service", "+", "SYSLOG_IDENTIFIER=choir-diag"],
-                       "journalctl")
+                       "journalctl", SESSIONS_ASK_LIMIT)
     entries = []
     if err:
         errors.append(err)
         cut = ckpt  # nothing was read: judge this interval on the next run
     else:
-        # The day counts need the whole stretch, so the journal must hold
-        # something at least as old as its start.
+        # The day counts need the whole stretch, so the system journal must
+        # hold something at least as old as its start. The declarations are
+        # in another account's journal: see _keep_declarations.
         older, err2 = _engine([a.journalctl, "--system", "-o", "json", "--no-pager", "-q", "-n", "1",
-                               f"--until=@{since}"], "journalctl")
+                               f"--until=@{since}"], "journalctl", SESSIONS_ASK_LIMIT)
         if err2:
             errors.append(err2)
         elif not older.strip():
@@ -1651,9 +1733,12 @@ def _cmd_sessions(a) -> int:
             entries.append(json.loads(line))
         except json.JSONDecodeError as e:
             errors.append(f"journal line {n} is not JSON: {e}")
-    entries.sort(key=lambda e: int(e.get("__REALTIME_TIMESTAMP") or 0) if isinstance(e, dict) else 0)
     entries = [e for e in entries if isinstance(e, dict)]
-    r = sessions_scan(entries, diag_uid=resolve_diag_uid(a.diag_uid, a.diag_user), now=now,
+    diag_uid = resolve_diag_uid(a.diag_uid, a.diag_user)
+    if not err:
+        errors += _keep_declarations(os.path.join(a.state_dir, "sessions.declarations"), entries, diag_uid, since, now)
+    entries.sort(key=lambda e: int(e.get("__REALTIME_TIMESTAMP") or 0))
+    r = sessions_scan(entries, diag_uid=diag_uid, now=now,
                       known=a.known, declarer=a.declarer)
 
     def judged(x):
@@ -1663,7 +1748,7 @@ def _cmd_sessions(a) -> int:
                   or lo <= x.get("last", x["t"]) // 1_000_000 < cut
                   # a chain without a pause is told while it still goes on
                   or x.get("last", 0) - x.get("first", 0) > CHAIN_MAX_US
-                  and lo <= max(t for t in x["times"]) // 1_000_000 < cut]
+                  and any(lo <= t // 1_000_000 < cut for t in x["times"])]
     errors += [x["msg"] for x in new_errors if not x.get("uncertain")]
     # Logins with incomplete lines are told as one line: how many, and whether
     # root is among them. Never which device: that would be a guess.
@@ -1682,7 +1767,12 @@ def _cmd_sessions(a) -> int:
     # The stamps come before the record: a record that cannot be written must
     # not hold back an alarm.
     if new_hits:
-        _write_durably(hit_path, f"{now:.0f}\n")
+        try:
+            _write_durably(hit_path, f"{now:.0f}\n")
+        except OSError as e:
+            # Red at once; the checkpoint stays, so the next run judges the same again.
+            _log(f"EVALUATOR ERROR (sessions): {e}")
+            return 1 | 2 | 4
     if errors:
         _write_durably(err_path, f"{now:.0f}\n")
     with open(notes_path, "a") as f:
@@ -1721,7 +1811,9 @@ def _cmd_sessions(a) -> int:
             f.write(line + "\n")
         _log("sessions: known daily " + line)
         _write_durably(known_day_path, f"{prev}\n")
-    code = 0
+    # Bit 4: an earlier hold could not start again, so this run settles nothing
+    # about it; the paging signal does not turn green and the next run tries again.
+    code = 4 if unshown else 0
     if _held(hit_path, now, a.hold):
         _log(f"sessions: red, last hit {now - _state_time(hit_path, now):.0f}s ago (hold {a.hold}s)")
         code |= 1
@@ -1767,8 +1859,9 @@ def cmd_sessions_stamp(a):
         write_signal(hits, False)
     write_signal(os.path.join(a.state_dir, "sessions-declared-clean"),
                  not _held(os.path.join(a.state_dir, "sessions.last-declared"), now, a.hold))
-    if code == "exited" and status in ("0", "1", "2", "3", "6", "7"):
-        # Last: from here on the signals above count as shown.
+    if code == "exited" and status in ("0", "1", "2", "3"):
+        # Last: from here on the signals above count as shown. A run with bit 4
+        # leaves something open, so the next complete one starts it again.
         _write_durably(os.path.join(a.state_dir, "sessions.last-shown"), f"{now:.0f}\n")
     return 0
 

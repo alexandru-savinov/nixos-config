@@ -580,6 +580,205 @@ class Runner(unittest.TestCase):
         os.remove(os.path.join(self.d, "short"))
         self.assertEqual(self.run_at(200 + 901), 0, "it recovers by itself")
 
+    def shown_at(self, seconds, *extra):
+        """One run and its stop step: (exit code, paging red, health red, note red)."""
+        code = self.run_at(seconds, "--declarer", DECLARER, *extra)
+        with unittest.mock.patch.dict(os.environ, {"EXIT_CODE": "exited", "EXIT_STATUS": str(code)}):
+            sva.main(["sessions-stamp", "--state-dir", self.state, "--now", str(T0 + seconds)])
+        return (code, *(os.stat(os.path.join(self.state, n)).st_mtime == 1
+                        for n in ("sessions-hits-clean", "sessions-clean", "sessions-declared-clean")))
+
+    def clean_at(self, start, end):
+        """Runs every five minutes, as the timer starts them: green at the end."""
+        for seconds in range(start, end, 300):
+            self.shown_at(seconds)
+        self.assertEqual(self.shown_at(end), (0, False, False, False), "it recovers by itself")
+
+    def broken(self, name):
+        """A directory where a file should be: neither readable nor replaceable."""
+        path = os.path.join(self.state, name)
+        if os.path.exists(path):
+            os.replace(path, path + ".old")
+        os.mkdir(path)
+        return path
+
+    def test_a_long_chain_is_told_as_soon_as_it_is_seen(self):
+        lines = [without(session(x, sid=f"c{x}"), "audit:") for x in range(91, 181, 2)]
+        lines += [session(x)[2:] for x in range(181, 700, 2)]
+        for end, code in ((271, 0), (273, 2)):  # 180 s and 182 s after the first line
+            with self.subTest(end=end):
+                self.tearDown()
+                self.setUp()
+                self.run_at(0)
+                self.write(*[g for g in lines if int(g[0]["__REALTIME_TIMESTAMP"]) <= (T0 + end) * 1_000_000])
+                self.assertEqual(self.run_at(end), code)
+
+    def test_whole_logins_in_a_row_are_judged_up_to_three_minutes(self):
+        for seconds, code in ((180, 1), (181, 2)):
+            with self.subTest(seconds=seconds):
+                self.tearDown()
+                self.setUp()
+                self.run_at(0)
+                self.write(*(session(100 + x) for x in range(0, seconds, 2)), session(100 + seconds))
+                self.assertEqual(self.run_at(600), code)
+
+    def test_an_unshown_signal_starts_again_after_an_interrupted_run(self):
+        for name, lines, place in (("last-hit", [session(300)], 1), ("last-error", [ts(300, None)], 2),
+                                   ("last-declared", [expect(290, 5), session(300)], 3)):
+            for refused in (0, 1, 3):  # runs that cannot store the new start
+                with self.subTest(name=name, refused=refused):
+                    self.tearDown()
+                    self.setUp()
+                    self.assertEqual(self.shown_at(200), (0, False, False, False))
+                    self.write(*lines)
+                    self.run_at(500, "--declarer", DECLARER)  # interrupted: no stop step
+                    if refused:
+                        path = self.broken(f"sessions.{name}.tmp")
+                        for i in range(refused):
+                            seen = self.shown_at(1500 + 300 * i)
+                            self.assertTrue(seen[0] & 4 and seen[2], seen)
+                        os.rmdir(path)
+                    end = 1500 + 300 * refused
+                    self.assertTrue(self.shown_at(end)[place])
+                    self.assertTrue(self.shown_at(end + 300)[place])
+                    self.clean_at(end + 600, end + 1500)
+
+    def test_a_broken_state_file_does_not_stop_the_judging(self):
+        for name in ("checkpoint", "last-hit", "last-error", "last-declared", "last-shown", "known-day", "declarations"):
+            with self.subTest(name=name):
+                self.tearDown()
+                self.setUp()
+                self.shown_at(200)
+                path = self.broken(f"sessions.{name}")
+                self.write(session(300))
+                with unittest.mock.patch.object(sva, "_log") as log:
+                    code, page, health, _ = self.shown_at(500)
+                self.assertTrue([c for c in log.call_args_list if c.args[0].startswith("ALARM session ")])
+                self.assertTrue(page and code & 1)
+                self.assertEqual(health, name != "last-shown")
+                os.rmdir(path)
+                self.clean_at(800, 2300)
+
+    def test_a_hit_whose_time_cannot_be_stored_is_red_at_once(self):
+        self.shown_at(200)
+        path = self.broken("sessions.last-hit.tmp")
+        self.write(session(300))
+        for seconds in (500, 800):
+            self.assertEqual(self.shown_at(seconds)[:3], (7, True, True))
+        os.rmdir(path)
+        self.assertTrue(self.shown_at(1100)[1])
+        self.clean_at(1400, 2000)
+
+    def test_a_refused_declaration_blocks_the_next_for_its_own_time(self):
+        # 10:00 for 30 min; 10:20 for 60 min is refused; 11:10 falls inside that; 11:21 does not.
+        lines = [expect(7200, 30), expect(8400, 60), expect(11400, 5), expect(12060, 5)]
+        for login, hit in ((11460, True), (12120, False)):
+            with self.subTest(login=login):
+                self.tearDown()
+                self.setUp()
+                self.shown_at(7000)
+                self.write(*lines, session(login))
+                self.assertEqual(self.shown_at(login + 200), (int(hit), hit, False, not hit))
+
+    def test_a_declaration_counts_although_the_journal_no_longer_has_it(self):
+        lines = [expect(300, 1), expect(400, 1), expect(500, 1), expect(3600, 5)]
+        self.shown_at(200)
+        self.write(*lines[:3])
+        self.shown_at(800)
+        self.write(lines[3], session(3660))
+        self.assertTrue(self.shown_at(3900)[1], "the fourth of the day")
+
+    def test_a_kept_declaration_covers_no_session_and_blocks_the_next(self):
+        for own in ([], [expect(290, 5)]):  # with and without a later one in the journal
+            with self.subTest(own=len(own)):
+                self.tearDown()
+                self.setUp()
+                self.shown_at(200)
+                with open(os.path.join(self.state, "sessions.declarations"), "w") as f:
+                    f.write(f"declarations 1\n{at(190)} expect 60 x\n")
+                self.write(*own, session(300))
+                self.assertEqual(self.shown_at(500), (1, True, False, False))
+
+    def test_a_wrong_kept_declaration_never_makes_the_rule_milder(self):
+        lines = [expect(300, 10), expect(1500, 1), expect(2100, 1), expect(4100, 5), session(4160)]
+        for kept in ((), (expect(300, 60),), (expect(250, 60),), (expect(1000, 10), expect(2050, 1))):
+            with self.subTest(kept=len(kept)):
+                self.tearDown()
+                self.setUp()
+                self.shown_at(200)
+                with open(os.path.join(self.state, "sessions.declarations"), "w") as f:
+                    f.write(f"declarations {len(kept)}\n"
+                            + "".join(f"{e['__REALTIME_TIMESTAMP']} {e['MESSAGE']}\n" for e in kept))
+                self.write(*lines)
+                with unittest.mock.patch.object(sva, "_log") as log:
+                    self.assertEqual(self.shown_at(4400)[1:], (True, False, False))
+                told = "".join(c.args[0] for c in log.call_args_list if c.args[0].startswith("ALARM session "))
+                self.assertEqual(told.count("over-limit-declaration"), 1, "the fourth of the day")
+                self.assertEqual(told.count("undeclared-session"), 1)
+
+    def test_a_damaged_file_is_an_error_also_when_the_run_is_interrupted(self):
+        write = sva._write_durably
+
+        class Stopped(BaseException):
+            pass
+        for name in ("sessions.declarations", "sessions.known-day", "sessions.checkpoint"):
+            for allowed in range(5):
+                with self.subTest(name=name, allowed=allowed):
+                    self.tearDown()
+                    self.setUp()
+                    self.shown_at(200)
+                    with open(os.path.join(self.state, name), "w") as f:
+                        f.write("x")
+                    left = [allowed]
+
+                    def stop(path, text):
+                        if not left[0]:
+                            raise Stopped
+                        left[0] -= 1
+                        write(path, text)
+                    with unittest.mock.patch.object(sva, "_write_durably", stop):
+                        try:
+                            self.run_at(500, "--declarer", DECLARER)
+                        except Stopped:
+                            pass
+                    self.assertTrue(self.shown_at(800)[2])
+                    self.assertTrue(self.shown_at(1100)[2])
+
+    def test_damaged_kept_declarations_are_an_error_and_recover(self):
+        for data in (b"", b"declarations 1\nrubbish\n", b"\xff", b"declarations 1\n99999999999999999 expect 5 x\n",
+                     b"declarations 1\n5 expect 5 x", b"declarations 2\n5 expect 5 x\n", b"9" * 1_500_000):
+            with self.subTest(data=data):
+                self.tearDown()
+                self.setUp()
+                self.shown_at(200)
+                with open(os.path.join(self.state, "sessions.declarations"), "wb") as f:
+                    f.write(data)
+                self.write(expect(290, 5), session(300))
+                self.assertEqual(self.shown_at(500), (2, False, True, True))
+                self.clean_at(800, 1400)
+
+    def test_a_journalctl_without_an_answer_is_an_error_and_hits_still_page(self):
+        self.assertLessEqual(2 * sva.SESSIONS_ASK_LIMIT, 100, "the unit's start limit is 120 s")
+        self.run_at(200)
+        self.write(session(300))
+        with open(self.fake) as f:
+            whole = f.read()
+        head, rest = whole.split("\n", 1)
+        for question, code in (("*--since=*", 2), ("*--until=*", 3)):
+            with open(self.fake, "w") as f:
+                f.write(f"{head}\ncase \"$*\" in {question}) exec sleep 30;; esac\n{rest}")
+            with unittest.mock.patch.object(sva, "SESSIONS_ASK_LIMIT", 1):
+                self.assertEqual(self.run_at(500), code)
+
+    def test_checkpoint_and_day_marker_lost_together_count_yesterday_again(self):
+        midnight = 16 * 3600
+        self.write(session(midnight - 5000, user=KNOWN[0].split(":")[0], uid="1000"))
+        self.run_at(midnight - 900, "--known", KNOWN[0])
+        for name in ("sessions.checkpoint", "sessions.known-day"):
+            os.replace(os.path.join(self.state, name), os.path.join(self.state, name + ".old"))
+        self.run_at(midnight + 300, "--known", KNOWN[0])
+        self.assertEqual([(x["day"], x["counts"]) for x in self.daily()], [("2026-12-25", {KNOWN[0]: 1})])
+
     def test_journalctl_failure_is_exit_2(self):
         self.run_at(200)
         open(os.path.join(self.d, "fail"), "w").close()
@@ -878,7 +1077,7 @@ class RateLimitedRunner(Runner):
         eleven_pm = 15 * 3600  # T0 is 08:00Z
         longest, shortest = self.uncertain_for(eleven_pm), self.uncertain_for(eleven_pm - 300)
         self.assertLessEqual(longest, 26 * 3600 + 600 + 300)  # reads 3 minutes further back; runs come every 5
-        self.assertLessEqual(shortest, 2 * 3600 + 1200 + 300)
+        self.assertLessEqual(shortest, 2 * 3600 + 1200)
 
 
 class PagingTiming(Runner):
