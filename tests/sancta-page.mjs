@@ -231,10 +231,10 @@ for (const [name, content, expected] of [
 }
 
 await test("odd times do not reach the prompt or the counts", async () => {
-  const deep = JSON.parse("[".repeat(5000) + "]".repeat(5000));
   const dir = folder([human("a", { timestamp: "PRIVATE" }), human("b", { timestamp: "T".repeat(300000) })]);
   assert.deepEqual((await readConversation(dir + "/conversation")).messages.map(m => m.ts), [null, null]);
-  const nested = folder([human("c", { timestamp: deep })]);
+  // Written as text: how deep JSON.stringify can go depends on the machine.
+  const nested = folder(lines([human("c")]).replace(JSON.stringify(TIME), "[".repeat(5000) + "]".repeat(5000)));
   assert.equal((await readConversation(nested + "/conversation")).messages[0].ts, null);
 });
 
