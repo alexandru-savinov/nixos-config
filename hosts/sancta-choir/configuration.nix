@@ -343,7 +343,7 @@
     enable = true;
     apiKeyFile = config.age.secrets.anthropic-api-key.path;
     user = "sancta";
-    session = "666bcb25-8bc5-467a-b603-4eecce495341";
+    session = "4edafb85-72ed-46ec-8fab-94563084784d";
     # SHA-256 of the authorized Tailscale-User-Login, normalized to lowercase.
     # This is an identity selector, not a credential; Serve supplies and
     # anti-spoofs the underlying login header before proxying to loopback.
