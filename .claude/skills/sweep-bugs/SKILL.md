@@ -23,7 +23,7 @@ Example: `/sweep-bugs 3` -- fix at most 3 bugs this sweep.
 
 ## Phase 0: Gather
 
-1. Fetch all open bug issues (the `bug` and `priority:*` labels are set by hand; an issue without them is not found here):
+1. Fetch all open bug issues (labels are set by hand: without `bug` an issue is not found here; `priority:*` only decides the order):
    ```bash
    gh issue list --state open --label bug --json number,title,labels,body,comments,createdAt
    ```
