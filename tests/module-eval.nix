@@ -3153,6 +3153,45 @@ let
       else
         builtins.throw "FAIL: sancta-choir claude-code-managed-settings wiring — failed checks: ${builtins.toJSON failed}";
 
+    # The router tool does not come back to the Pi by accident: the module, a
+    # package or login under the tool's name, its unit. A guard against a careless
+    # change, not against somebody who hides the tool under another name; that is
+    # for the review of the change. The log service (unifi-syslog) stays.
+    rpi5-no-router-tool =
+      let
+        inherit (nixpkgs) lib;
+        clean = cfg:
+          let
+            packages = cfg.environment.systemPackages
+              ++ lib.concatMap (u: u.packages) (builtins.attrValues cfg.users.users)
+              ++ lib.concatMap (u: u.home.packages) (builtins.attrValues (cfg.home-manager.users or { }));
+            isLogin = name: s: lib.any (lib.hasInfix "unifi-password") [ name s.name (toString s.file) (toString s.path) ];
+          in
+          !cfg.services.unifi-mcp.enable
+          && !(lib.any (n: isLogin n cfg.age.secrets.${n}) (builtins.attrNames cfg.age.secrets))
+          && !(lib.any (lib.hasPrefix "unifi-mcp") (builtins.attrNames cfg.systemd.services))
+          && !(lib.any (p: lib.hasPrefix "unifi-" (lib.getName p)) packages);
+        hosts = lib.genAttrs [ "rpi5" "rpi5-full" ] (h: self.nixosConfigurations.${h});
+        bad = builtins.attrNames (lib.filterAttrs (_: h: !(clean h.config)) hosts);
+        # Each way back in must be seen, or the check above proves nothing.
+        tool = nixpkgs.legacyPackages.aarch64-linux.writeShellScriptBin "unifi-network-mcp" "";
+        planted = {
+          system = { environment.systemPackages = [ tool ]; };
+          user = { users.users.nixos.packages = [ tool ]; };
+          home = { home-manager.users.nixos.home.packages = [ tool ]; };
+          login = { age.secrets.router-login.file = ../secrets/unifi-password.age; };
+          place = { age.secrets.router-login = { file = ../secrets/n8n-encryption-key.age; path = "/run/agenix/unifi-password"; }; };
+          unit = { systemd.services.unifi-mcp-again.script = "true"; };
+        };
+        missed = builtins.attrNames (lib.filterAttrs (_: m: clean (hosts.rpi5.extendModules { modules = [ m ]; }).config) planted);
+      in
+      if bad != [ ] then
+        builtins.throw "FAIL: router tool still on ${builtins.toJSON bad}"
+      else if missed != [ ] then
+        builtins.throw "FAIL: the router-tool check does not see ${builtins.toJSON missed}"
+      else
+        true;
+
     # ── sq085: studio n8n on sancta-choir ─────────────────────────
     # Two walls (hosts/sancta-choir/n8n-guard.nix): no model key, loopback
     # only. Each negative arm below asserts the SPECIFIC wall fires on the
