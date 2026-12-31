@@ -2972,7 +2972,7 @@ let
           [ rendered.statusLine.command ]
           ++ builtins.concatMap
             (
-              entries: builtins.concatMap (e: map (h: h.command) e.hooks) entries
+              entries: builtins.concatMap (e: map (h: nixpkgs.lib.concatStringsSep " " ([ h.command ] ++ (h.args or [ ]))) e.hooks) entries
             )
             (builtins.attrValues rendered.hooks);
 
@@ -3048,7 +3048,7 @@ let
                 e:
                 let
                   hook = builtins.head e.hooks;
-                  c = hook.command;
+                  c = nixpkgs.lib.last hook.args;
                 in
                 e.matcher == "Bash"
                 && builtins.length e.hooks == 1
@@ -3057,6 +3057,10 @@ let
                 && nixpkgs.lib.hasPrefix "who=$(/nix/store/" c
                 && nixpkgs.lib.hasInfix blockingIdentityCheck c
                 && (hook.onFailure or "") == "block"
+                # Started directly and privileged: no `sh -c` around it, and
+                # nothing taken from the environment's shell settings.
+                && builtins.match "/nix/store/[^ ]*/bin/bash" hook.command != null
+                && nixpkgs.lib.init hook.args == [ "-p" "-c" ]
                 && !(nixpkgs.lib.hasInfix "exec " c)
                 # A HANG must block too (PR #584 review round 2): the bound is
                 # taken here, with a store-path `timeout`, and 124 maps to a
@@ -3070,7 +3074,7 @@ let
                 # Claude Code's own field is a backstop that must never fire
                 # first, so it has to be strictly longer than the inner bound.
                 && (hook.timeout or 0) > 10;
-              commands = map (e: (builtins.head e.hooks).command) rendered.hooks.PreToolUse;
+              commands = map (e: nixpkgs.lib.last (builtins.head e.hooks).args) rendered.hooks.PreToolUse;
               carries = name: builtins.any (c: nixpkgs.lib.hasInfix name c) commands;
             in
             rendered.hooks.PreToolUse != [ ]
@@ -3172,10 +3176,12 @@ let
           "Read(//run/sancta-worker/**)"
           "Read(//run/unifi-mcp/**)"
           "Read(//proc/**/environ)"
-          "Read(~/.claude.json*)"
-          "Read(~/.claude/.claude.json*)"
-          "Read(~/.claude/.credentials.json*)"
-          "Read(~/.claude/backups/**)"
+          "Read(//proc/**/cmdline)"
+          "Read(//run/vigil-contracts/**)"
+          "Read(~/.local/state/agt-zmx/**)"
+          "Read(//**/.claude.json*)"
+          "Read(//**/.credentials.json*)"
+          "Read(//**/.claude/backups/**)"
         ];
         policyOk = host:
           let
@@ -3187,7 +3193,9 @@ let
           && p.pluginConfigs."cc-plugin-sec-default@builtin".options.allowManagedModsOnly == true
           && lib.subtractLists p.permissions.deny needed == [ ];
         root = self.nixosConfigurations.sancta-choir.config.home-manager.users.root;
-        rootPrograms = builtins.filter (p: lib.hasPrefix "claude" (p.name or "")) root.home.packages;
+        choir = self.nixosConfigurations.sancta-choir.config;
+        rootPrograms = builtins.filter (p: lib.hasPrefix "claude" (p.name or ""))
+          (root.home.packages ++ choir.users.users.root.packages ++ choir.environment.systemPackages);
         checks = {
           choirPolicy = policyOk "sancta-choir";
           rpi5Policy = policyOk "rpi5";

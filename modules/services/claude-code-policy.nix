@@ -17,10 +17,10 @@ let
   cfg = config.services.claudeCodePolicy;
 
   # On every host: secrets as deployed, the copies units make of them at run
-  # time, and the files Claude Code keeps its own logins and server settings in
-  # (with their backups; the second .claude.json is where it goes when
-  # CLAUDE_CONFIG_DIR is set). A new unit that writes a secret under /run
-  # belongs here too.
+  # time, what a process was started with, and the files Claude Code keeps its
+  # own logins and server settings in, with their backups (in any folder: other
+  # accounts, CLAUDE_CONFIG_DIR). A new unit that writes a secret outside its
+  # own state directory belongs here too; the VM test then asks for a probe.
   basePaths = [
     "/run/agenix/**"
     "/run/agenix.d/**"
@@ -32,14 +32,18 @@ let
     "/run/open-webui-setup/**"
     "/run/sancta-worker/**"
     "/run/unifi-mcp/**"
+    "/run/vigil-contracts/**"
+    "/tmp/n8n-community-packages-cookies.*"
+    "/var/lib/crowdsec/state/local_api_credentials.yaml*"
     "/proc/**/environ"
+    "/proc/**/cmdline"
     "/etc/shadow"
     "/etc/ssh/ssh_host_*_key"
     "~/.ssh/id_*"
-    "~/.claude.json*"
-    "~/.claude/.claude.json*"
-    "~/.claude/.credentials.json*"
-    "~/.claude/backups/**"
+    "~/.local/state/agt-zmx/**"
+    "/**/.claude.json*"
+    "/**/.credentials.json*"
+    "/**/.claude/backups/**"
   ];
 in
 {

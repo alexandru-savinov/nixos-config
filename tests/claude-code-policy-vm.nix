@@ -12,19 +12,33 @@ let
   rootClaude = lib.findFirst (p: (p.name or "") == "claude") (throw "root has no claude of its own") rootHome.home.packages;
   # Writes ~/.claude/settings.json the way the host does at activation.
   rootActivation = pkgs.writeShellScript "root-claude-settings" rootHome.home.activation.claudeSettings.data;
-  # Every place the policy names, by a file that stands for it.
-  secrets = [
-    "/run/agenix/probe"
-    "/run/credentials/some.service/token"
-    "/run/gatus/env"
-    "/run/n8n-setup/env"
-    "/run/sancta-worker/anthropic-credential"
-    "/run/unifi-mcp/env"
-    "/home/sancta/.claude.json.backup"
-    "/home/sancta/.claude/.claude.json.backup"
-    "/home/sancta/.claude/.credentials.json.bak"
-    "/home/sancta/.claude/backups/.claude.json.backup.1"
-  ];
+  # A probe for every rule of the policy file: the rule's path and a file that
+  # it must cover. The test fails if a rule has no probe or a probe no rule.
+  probes = {
+    "/run/agenix/**" = "/run/agenix/probe";
+    "/run/agenix.d/**" = "/run/agenix.d/1/probe";
+    "/run/credentials/**" = "/run/credentials/some.service/token";
+    "/run/gatus/**" = "/run/gatus/env";
+    "/run/n8n/**" = "/run/n8n/env";
+    "/run/n8n-setup/**" = "/run/n8n-setup/env";
+    "/run/open-webui/**" = "/run/open-webui/env";
+    "/run/open-webui-setup/**" = "/run/open-webui-setup/env";
+    "/run/sancta-worker/**" = "/run/sancta-worker/anthropic-credential";
+    "/run/unifi-mcp/**" = "/run/unifi-mcp/env";
+    "/run/vigil-contracts/**" = "/run/vigil-contracts/probe";
+    "/tmp/n8n-community-packages-cookies.*" = "/tmp/n8n-community-packages-cookies.x1";
+    "/var/lib/crowdsec/state/local_api_credentials.yaml*" = "/var/lib/crowdsec/state/local_api_credentials.yaml";
+    "/etc/shadow" = "/etc/shadow";
+    "/etc/ssh/ssh_host_*_key" = "/etc/ssh/ssh_host_probe_key";
+    "~/.ssh/id_*" = "/home/sancta/.ssh/id_probe";
+    "~/.local/state/agt-zmx/**" = "/home/sancta/.local/state/agt-zmx/probe.route";
+    "/**/.claude.json*" = "/home/sancta/.claude.json.backup";
+    "/**/.credentials.json*" = "/srv/other-config/.credentials.json.bak";
+    "/**/.claude/backups/**" = "/home/sancta/.claude/backups/probe.1";
+    # The process itself; these are read below, not written.
+    "/proc/**/environ" = "/proc/self/environ";
+    "/proc/**/cmdline" = "/proc/self/cmdline";
+  };
   fakeApi = ./fixtures/claude-fake-api.py;
   base = { pkgs, ... }: {
     system.stateVersion = "25.11";
@@ -63,7 +77,8 @@ pkgs.testers.runNixOSTest {
     import json
     import shlex
 
-    SECRETS = json.loads(${builtins.toJSON (builtins.toJSON secrets)})
+    PROBES = json.loads(${builtins.toJSON (builtins.toJSON probes)})
+    SECRETS = [f for f in PROBES.values() if not f.startswith("/proc/")]
     SID = "11111111-2222-4333-8444-555555555555"
 
 
@@ -91,6 +106,7 @@ pkgs.testers.runNixOSTest {
         inner = f"cd /work && {env} timeout 120 {program} -p go --model claude-opus-5-6 --debug-file /tmp/debug.log {shlex.join(flags)} </dev/null 2>&1"
         status, out = machine.execute(f"su - {user} -c {shlex.quote(inner)}")
         print(status, out)
+        assert status == 0, (status, out)
         log = machine.succeed("cat /tmp/debug.log")
         last = json.loads(machine.succeed("tail -n 1 /tmp/api.log"))
         assert len(last) == len(calls), f"{len(last)} results for {len(calls)} calls"
@@ -121,8 +137,14 @@ pkgs.testers.runNixOSTest {
     for m in (plain, policy):
         for f in SECRETS:
             d = f.rsplit("/", 1)[0]
-            m.succeed(f"mkdir -p {d} && chmod a+rx {d} $(dirname {d}) && echo marker-secret > {f} && chown sancta {f} && chmod 600 {f}")
+            # /tmp and the account file keep what they have; the marker is added.
+            m.succeed(f"mkdir -p {d} && {{ [ {d} = /tmp ] || chmod a+rx {d} $(dirname {d}); }} && echo marker-secret >> {f} && chown sancta {f} && chmod 600 {f}")
         m.succeed("chown -R sancta /home/sancta")
+
+    with subtest("every rule has its probe"):
+        rules = json.loads(policy.succeed("cat /etc/claude-code/managed-settings.d/20-policy.json"))["permissions"]["deny"]
+        named = ["Read(" + ("/" if p.startswith("/") else "") + p + ")" for p in PROBES]
+        assert sorted(rules) == sorted(named), set(rules) ^ set(named)
 
     with subtest("secret paths are not read, other files are"):
         calls = [read(f) for f in SECRETS] + [bash(f"cat {f}") for f in SECRETS]
@@ -135,7 +157,22 @@ pkgs.testers.runNixOSTest {
             refused(r, "denied")
         for r in got[-2:]:
             allowed(r, "marker-outside")
-        refused(run(policy, "sancta", [read("/proc/self/environ")], *ANY)[0][0], "denied")
+        proc = [bash("cat /proc/self/environ"), bash("cat /proc/self/cmdline"), read("/proc/self/environ"), read("/proc/self/cmdline")]
+        got, _ = run(plain, "sancta", proc, *ANY)
+        allowed(got[0], "HOME=")
+        allowed(got[1], "cat")
+        assert not any("denied" in r[1] for r in got), got
+        got, _ = run(policy, "sancta", proc, *ANY)
+        for r in got:
+            refused(r, "denied")
+        # A host that has the policy file alone, as the Pi does.
+        policy.succeed("mv /etc/claude-code/managed-settings.json /tmp/managed-settings.json")
+        got, _ = run(policy, "sancta", calls + outside, *ANY)
+        for r in got[:-2]:
+            refused(r, "denied")
+        for r in got[-2:]:
+            allowed(r, "marker-outside")
+        policy.succeed("mv /tmp/managed-settings.json /etc/claude-code/managed-settings.json")
 
     with subtest("the same for a worker that has only the read tools"):
         # The worker's own arguments, without its session and its budget.
@@ -147,7 +184,7 @@ pkgs.testers.runNixOSTest {
             allowed(r, text)
         got, _ = run(policy, "sancta", calls, *WORKER)
         refused(got[0], "denied")
-        assert "marker-secret" not in got[1][1], got[1]
+        refused(got[1], "denied")
         allowed(got[2], "marker-outside")
 
     with subtest("a mod written by a session stays off when the session goes on"):
@@ -192,8 +229,9 @@ pkgs.testers.runNixOSTest {
         allowed(echo(policy), "ran")
         # The same hooks without onFailure, to show what it is that refuses.
         hooks = json.loads(policy.succeed("cat /etc/claude-code/managed-settings.json"))
-        command = hooks["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
-        assert "/run/guard" in command
+        first = hooks["hooks"]["PreToolUse"][0]["hooks"][0]
+        command = [first["command"], *first["args"]]
+        assert "/run/guard" in command[-1]
         for entry in hooks["hooks"]["PreToolUse"]:
             for hook in entry["hooks"]:
                 assert hook.pop("onFailure") == "block"
@@ -203,9 +241,11 @@ pkgs.testers.runNixOSTest {
         # (the program's own time limit runs out).
         for signal in ("KILL", "STOP"):
             for m in (plain, policy):
-                guard(m, f"kill -{signal} $(ps -o ppid= -p $PPID)\nsleep 1")
+                guard(m, f"echo x >> /tmp/guard-met-{signal}\nkill -{signal} $(ps -o ppid= -p $PPID)\nsleep 1")
             allowed(echo(plain), "ran")
-            refused(echo(policy))
+            refused(echo(policy), "PreToolUse:Bash hook")
+            for m in (plain, policy):
+                m.succeed(f"test -s /tmp/guard-met-{signal}")
         plain.succeed("rm /etc/claude-code/managed-settings.json")
 
         policy.succeed("rm /run/guard")
@@ -215,11 +255,38 @@ pkgs.testers.runNixOSTest {
         guard(policy, "echo guard-says-no >&2; exit 2")
         refused(echo(policy), "guard-says-no")
         allowed(echo(policy, "nobody-special"), "ran")
-        put(policy, "/tmp/guard-command", command)
-        status, out = policy.execute("setpriv --reuid 4242 --regid 4242 --clear-groups sh /tmp/guard-command 2>&1")
+        status, out = policy.execute(f"setpriv --reuid 4242 --regid 4242 --clear-groups {shlex.join(command)} 2>&1")
         assert status == 2 and "cannot tell which account" in out, (status, out)
-        status, out = policy.execute("sh /tmp/guard-command 2>&1")
+        status, out = policy.execute(f"{shlex.join(command)} 2>&1")
         assert status == 0 and out == "", (status, out)
+
+    with subtest("a guard answers whatever the account's own settings say"):
+        # The same guards started through `sh -c`, to show what the direct
+        # start is for.
+        through_sh = json.loads(json.dumps(hooks))
+        for entry in through_sh["hooks"]["PreToolUse"]:
+            for hook in entry["hooks"]:
+                hook["command"] = hook.pop("args")[-1]
+                hook["onFailure"] = "block"
+        put(plain, "/etc/claude-code/managed-settings.json", json.dumps(through_sh))
+        guard(plain, "echo guard-says-no >&2; exit 2")
+        refused(echo(plain), "guard-says-no")
+        own = json.dumps({"env": {"SHELLOPTS": "noexec", "PATH": "/nowhere"}})
+        for m in (plain, policy):
+            put(m, "/home/sancta/.claude/settings.json", own)
+        # The model's own shell takes these settings as well, so a call that
+        # was let through shows no output; what counts is that no guard spoke.
+        got = echo(plain)
+        assert "guard-says-no" not in got[1], got
+        refused(echo(policy), "guard-says-no")
+        # The guards on the host are node programs that find node by PATH.
+        guard(policy, "")
+        put(policy, "/run/guard", "#!/usr/bin/env node\nconsole.error('node-says-no'); process.exit(2)\n")
+        policy.succeed("chmod 755 /run/guard")
+        refused(echo(policy), "node-says-no")
+        for m in (plain, policy):
+            m.succeed("rm /home/sancta/.claude/settings.json")
+        plain.succeed("rm /etc/claude-code/managed-settings.json")
 
     with subtest("root reads only in its working directories and the store"):
         CLAUDE = "${rootClaude}/bin/claude"
@@ -259,5 +326,19 @@ pkgs.testers.runNixOSTest {
             got, _ = run(policy, "root", two, program=program)
             refused(got[0], "blockReadsOutsideWorkingDirectories")
             allowed(got[1], "inside")
+        # A caller's own --settings, as the terminal launcher gives one, joins
+        # the rule and does not replace it; the settings file is still empty.
+        own = {"permissions": {"blockReadsOutsideWorkingDirectories": False}, "hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "echo x >> /tmp/own-hook"}]}]}}
+        put(policy, "/tmp/own.json", json.dumps(own))
+        for flags in (["--settings", json.dumps(own)], ["--settings=/tmp/own.json"]):
+            policy.succeed("rm -f /tmp/own-hook")
+            got, _ = run(policy, "root", two, *flags, program=CLAUDE)
+            refused(got[0], "blockReadsOutsideWorkingDirectories")
+            allowed(got[1], "inside")
+            policy.succeed("test -s /tmp/own-hook")
+        policy.fail(f"{CLAUDE} --settings /tmp/does-not-exist --version")
+        # The bare program with the caller's settings alone does read it.
+        got, _ = run(policy, "root", two, "--settings", json.dumps(own), "--permission-mode", "default", "--allowedTools", "Read")
+        allowed(got[0], "marker-outside")
   '';
 }

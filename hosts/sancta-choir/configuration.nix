@@ -15,10 +15,25 @@ let
     additionalDirectories = [ "/nix/store" "/run/current-system" ];
   };
   # Claude Code may rewrite ~/.claude/settings.json, so root's `claude` also
-  # brings the rule along from the store at every start.
-  rootClaude = pkgs.writeShellScriptBin "claude" ''
-    exec ${claude-code.packages.${pkgs.stdenv.hostPlatform.system}.default}/bin/claude \
-      --settings ${pkgs.writeText "claude-root-settings.json" (builtins.toJSON { permissions = rootClaudePermissions; })} "$@"
+  # brings the rule along from the store at every start. Claude Code keeps only
+  # the last --settings, so a caller's own one is joined with the rule; the
+  # rule's keys win. The joined text is an argument, so no secrets in there.
+  rootClaude = pkgs.writeScriptBin "claude" ''
+    #!${pkgs.bash}/bin/bash -p
+    own='{}' args=()
+    while [ $# -gt 0 ]; do
+      case $1 in
+        --settings) [ $# -ge 2 ] || { echo "claude: --settings needs a value" >&2; exit 2; }; own=$2; shift 2 ;;
+        --settings=*) own=''${1#--settings=}; shift ;;
+        --) args+=("$@"); break ;;
+        *) args+=("$1"); shift ;;
+      esac
+    done
+    if ! [[ $own =~ ^[[:space:]]*\{ ]]; then
+      own=$(${pkgs.coreutils}/bin/cat -- "$own") || exit 2
+    fi
+    settings=$(${pkgs.jq}/bin/jq -cn --argjson own "$own" --argjson rule ${lib.escapeShellArg (builtins.toJSON { permissions = rootClaudePermissions; })} '$own * $rule') || exit 2
+    exec ${claude-code.packages.${pkgs.stdenv.hostPlatform.system}.default}/bin/claude --settings "$settings" "''${args[@]}"
   '';
 in
 {
