@@ -3153,8 +3153,10 @@ let
       else
         builtins.throw "FAIL: sancta-choir claude-code-managed-settings wiring — failed checks: ${builtins.toJSON failed}";
 
-    # The Pi carries no router tool: no program in any profile, no unit, no
-    # login delivered under whatever name. The log service (unifi-syslog) stays.
+    # The router tool does not come back to the Pi by accident: the module, a
+    # package or login under the tool's name, its unit. A guard against a careless
+    # change, not against somebody who hides the tool under another name; that is
+    # for the review of the change. The log service (unifi-syslog) stays.
     rpi5-no-router-tool =
       let
         inherit (nixpkgs) lib;
