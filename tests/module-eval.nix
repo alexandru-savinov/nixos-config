@@ -4139,7 +4139,14 @@ let
             && after "--permission-mode" == "default"
             && builtins.elem "--safe-mode" args
             && !(builtins.elem "Read,Grep,Glob" (nixpkgs.lib.drop (nixpkgs.lib.lists.findFirstIndex (a: a == "--permission-mode") null args) args))
-            && worker.environment.CLAUDE_CONFIG_DIR == "/tmp/claude"
+            && worker.environment.SANCTA_STATE == "/run/sancta-worker"
+            && worker.serviceConfig.RuntimeDirectory == "sancta-worker"
+            && worker.serviceConfig.RuntimeDirectoryMode == "0700"
+            && builtins.all
+              (folder: !(builtins.tryEval (builtins.deepSeq
+                (host.extendModules { modules = [{ services.sancta-worker.readableFolders = nixpkgs.lib.mkForce [ folder ]; }]; }).config.services.sancta-worker.readableFolders
+                true)).success)
+              [ "/var/lib/sancta/.claude/index/jurnal/../../projects" "/var/lib/sancta/./.claude" "/var/lib/sancta/.." "/run/agenix" ]
             && worker.serviceConfig.PrivateTmp
             && worker.serviceConfig.ReadWritePaths == [ "/var/lib/sancta/.claude/index" ];
         };

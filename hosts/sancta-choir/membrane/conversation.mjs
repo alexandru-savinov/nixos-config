@@ -48,15 +48,19 @@ export function cut(text, limit) {
 function plainText(content) {
   if (typeof content === "string") return content.trim();
   if (!Array.isArray(content)) throw new ConversationError("unexpected");
+  if (content.some(block => typeof block?.type !== "string"
+      || (block.type === "text" && typeof block.text !== "string"))) {
+    throw new ConversationError("unexpected");
+  }
   return content
-    .filter(block => block?.type === "text" && typeof block.text === "string")
+    .filter(block => block.type === "text")
     .map(block => block.text)
     .join("\n")
     .trim();
 }
 
 // The time goes into the prompt and into the counts: only a real one.
-const time = value => typeof value === "string"
+export const time = value => typeof value === "string"
   && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,6})?Z$/.test(value) ? value : null;
 
 // Returns null for every record that is left out.
@@ -65,6 +69,10 @@ function classify(record, session) {
     throw new ConversationError("unexpected");
   }
   const ts = time(record.timestamp);
+  const marks = [record.isSidechain, record.isMeta, record.isCompactSummary, record.isApiErrorMessage, record.attachment?.isMeta];
+  if (marks.some(mark => mark !== undefined && mark !== null && typeof mark !== "boolean")) {
+    throw new ConversationError("unexpected");
+  }
   if (record.isSidechain) return null;
   if (!["user", "assistant", "attachment"].includes(record.type)) return null;
   if (record.sessionId !== undefined && record.sessionId !== session) {
@@ -74,6 +82,8 @@ function classify(record, session) {
     const queued = record.attachment;
     if (queued?.type !== "queued_command" || queued.origin?.kind !== "human"
         || queued.isMeta || record.isMeta) return null;
+    // The record around it must not name another sender.
+    if (record.origin && record.origin.kind !== "human") throw new ConversationError("unexpected");
     return { from: "owner", ts, text: plainText(queued.prompt) };
   }
   if (!record.message || record.message.role !== record.type) throw new ConversationError("unexpected");
@@ -125,7 +135,7 @@ export async function readConversation(file, limit = CONVERSATION_BYTES) {
   const newest = [];
   let summary = null;
   let used = 0;
-  let left = 0; // messages between the summary and the first later one that is kept
+  let left = 0; // messages left out after the summary, or at the beginning without one
   let full = false;
   // A last line without its line end is still being written and is left out.
   let end = buffer.lastIndexOf(10);
@@ -161,9 +171,9 @@ export async function readConversation(file, limit = CONVERSATION_BYTES) {
   // summary stays in any case; with no message of the owner so does the rest.
   const first = messages.findIndex(message => message.from === "owner");
   const kept = messages.filter((message, index) => index >= first || message.from === "summary");
-  if (messages[0].from === "summary") left += messages.length - kept.length;
+  if (!summary || messages[0].from === "summary") left += messages.length - kept.length;
   if (recordBytes(kept) > limit) throw new ConversationError("unexpected");
-  return { left, messages: kept };
+  return { left, summary: Boolean(summary), messages: kept };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -174,7 +184,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       summary: count("summary"),
       owner: count("owner"),
       sancta: count("sancta"),
-      left_out_after_summary: left,
+      left_out: left,
       bytes: recordBytes(messages),
       first: messages[0]?.ts ?? null,
       last: messages.at(-1)?.ts ?? null,

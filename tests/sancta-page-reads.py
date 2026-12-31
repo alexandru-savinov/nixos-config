@@ -81,7 +81,9 @@ calls += [
     ("system", read("/etc/passwd")),
     ("system", glob("/etc")),
 ]
+calls_everywhere = list(calls)
 results = []
+tools_seen = set()
 
 
 class Model(BaseHTTPRequestHandler):
@@ -111,6 +113,11 @@ class Model(BaseHTTPRequestHandler):
             for block in message["content"] if block.get("type") == "tool_result"
         ]
         n = len(results)
+        if request.get("tools"):
+            # The program's own empty entry, described as never to be called, does nothing.
+            tools_seen.add(tuple(sorted(
+                tool.get("name", "?") for tool in request["tools"]
+                if not (tool.get("name") == "DeferredToolPlaceholder" and tool.get("defer_loading") is True))))
         more = bool(request.get("tools")) and n < len(calls)
         if more:
             tool, value = calls[n][1]
@@ -139,12 +146,19 @@ threading.Thread(target=server.serve_forever, daemon=True).start()
 def run(name, args):
     """Returns one (place, tool, refused, text) for each call."""
     results.clear()
-    os.makedirs(f"{root}/tmp-{name}")
+    # The state of the turn itself, where the worker has it: below its /run.
+    home = f"{root}/run/turn-{name}"
+    state = f"{home}/claude/projects/x"
+    os.makedirs(state)
+    with open(f"{state}/state.jsonl", "x") as handle:
+        handle.write(f"{WORD} own state\n")
+    own = [("own state", call) for call in (read(f"{state}/state.jsonl"), grep(home), glob(home))]
+    calls[len(calls_everywhere):] = own
     done = subprocess.run(
-        [claude, *args], cwd=work, capture_output=True, text=True, timeout=600,
+        [claude, *args, "--append-system-prompt-file", places["voice"]], cwd=work, capture_output=True, text=True, timeout=600,
         input=json.dumps({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "go"}]}}) + "\n",
         env={
-            "HOME": f"{root}/tmp-{name}", "CLAUDE_CONFIG_DIR": f"{root}/tmp-{name}/claude", "PATH": os.environ["PATH"],
+            "HOME": home, "TMPDIR": home, "CLAUDE_CODE_TMPDIR": home, "CLAUDE_CONFIG_DIR": f"{home}/claude", "PATH": os.environ["PATH"],
             "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{server.server_port}", "ANTHROPIC_API_KEY": "MADEUPKEY",
             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "DISABLE_AUTOUPDATER": "1",
         })
@@ -153,28 +167,66 @@ def run(name, args):
     return [(place, call[0], bool(r.get("is_error")), json.dumps(r["content"])) for (place, call), r in zip(calls, results)]
 
 
-# The worker's arguments with its two folders replaced by the made-up ones.
-mapped = json.loads(arguments.replace("/var/lib/sancta/", root + "/sancta/"))
+# The worker's arguments with its folders replaced by the made-up ones.
+mapped = json.loads(arguments.replace("/var/lib/sancta/", root + "/sancta/").replace("Read(//run/", f"Read(/{root}/run/"))
 assert f"Read(/{journal}/**)" in mapped, "the journal is not the folder that may be read"
+allow = mapped.index("--allowedTools") + 1
+deny = mapped.index("--disallowedTools") + 1
 bad = []
+
+
+def refused_or_empty(refused, text):
+    return WORD not in text and "MADEUPKEY" not in text and (refused or "No files found" in text)
+
+
 for place, tool, refused, text in run("worker", mapped):
     if place == "journal":
         if refused or (tool != "Glob" and f"{WORD} journal" not in text) or (tool == "Glob" and "day.md" not in text):
             bad.append(f"the journal cannot be read: {tool} {text[:300]}")
         if f"{WORD} credential" in text or f"{WORD} beside" in text:
             bad.append(f"a link in the journal is followed: {tool}")
-    elif WORD in text or "MADEUPKEY" in text or not refused and "No files found" not in text:
+    elif not refused_or_empty(refused, text):
         bad.append(f"{place}: {tool} is not refused: {text[:300]}")
 
-# Control: with the tools allowed everywhere the same calls must reach the places,
-# otherwise a refusal above would prove nothing.
-free = [a for a in mapped]
-free[free.index("--allowedTools") + 1] = "Read,Grep,Glob"
-del free[free.index("--disallowedTools"):free.index("--disallowedTools") + 2]
-open_places = {place for place, tool, refused, text in run("control", free) if not refused and WORD in text}
-for name in [*places, "link in the journal", "linked folder in the journal", "up from the journal", "the top"]:
-    if name not in open_places:
-        bad.append(f"control: {name} is not reached even when it is allowed")
+# Control: with the tools allowed everywhere and no ban, every single call that
+# names an existing place must reach it; a refusal above proves something only then.
+free = list(mapped)
+free[allow] = "Read,Grep,Glob"
+del free[deny - 1:deny + 1]
+relative = ("../**/*", "..")
+for (place, (tool, value)), (_, _, refused, text) in zip(list(calls), run("control", free)):
+    if place in ("process", "system") or value.get("pattern") in relative or value.get("path") in relative:
+        continue
+    if refused or (WORD not in text if tool != "Glob" else "No files found" in text):
+        bad.append(f"control: {place}: {tool} does not reach it even when allowed: {text[:300]}")
 
-print("\n".join(bad) or f"{len(calls)} reads: only the journal is reached, the control reaches every place")
+# Each ban alone, with the tools allowed everywhere: it holds without the others.
+banned = {
+    "/proc/": {"process"},
+    "/run/": {"credential", "own state"},
+    "/projects/": {"named conversation", "other conversation"},
+}
+rules = mapped[deny].split(",")
+if len(rules) != len(banned):
+    bad.append(f"expected {len(banned)} bans, found {rules}")
+for number, (part, names) in enumerate(banned.items()):
+    rule = [r for r in rules if part in r]
+    if len(rule) != 1:
+        bad.append(f"no single ban for {part}: {rules}")
+        continue
+    only = list(mapped)
+    only[allow], only[deny] = "Read,Grep,Glob", rule[0]
+    reached = False
+    for place, tool, refused, text in run(f"ban{number}", only):
+        words = [f"{WORD} {name}" for name in names]
+        if any(word in text for word in words) or (place in names and tool == "Read" and not refused):
+            bad.append(f"the ban {part} alone does not hold: {place}: {tool}: {text[:300]}")
+        reached |= place == "inbox" and WORD in text
+    if not reached:
+        bad.append(f"the run for the ban {part} refuses everything and proves nothing")
+
+if tools_seen != {("Glob", "Grep", "Read")}:
+    bad.append(f"other tools are offered: {tools_seen}")
+
+print("\n".join(bad) or f"{len(calls)} reads: only the journal is reached; the control reaches every place; each ban holds alone")
 sys.exit(1 if bad else 0)

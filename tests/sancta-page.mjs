@@ -20,8 +20,10 @@ const fs = require("fs");
 const input = fs.readFileSync(0, "utf8");
 fs.appendFileSync(process.env.FAKE_DIR + "/given", input);
 fs.appendFileSync(process.env.FAKE_DIR + "/seen", JSON.stringify({
-  args: process.argv.slice(2), marker: fs.existsSync(process.env.SANCTA_FAILURE),
+  home: process.env.HOME, args: process.argv.slice(2), marker: fs.existsSync(process.env.SANCTA_FAILURE),
 }) + "\\n");
+fs.mkdirSync(process.env.CLAUDE_CONFIG_DIR);
+fs.writeFileSync(process.env.CLAUDE_CONFIG_DIR + "/state", "x");
 const text = JSON.parse(input).message.content.at(-1).text;
 const out = event => process.stdout.write(JSON.stringify(event) + "\\n");
 out({ type: "system", subtype: "init", apiKeySource: text.endsWith("odd kind") ? "PRIVATE words" : "none" });
@@ -48,11 +50,12 @@ function folder(records) {
   const dir = fs.mkdtempSync(path.join(root, "case-"));
   if (records !== null) fs.writeFileSync(dir + "/conversation", Array.isArray(records) ? lines(records) : records);
   fs.writeFileSync(dir + "/inbox", "");
+  fs.mkdirSync(dir + "/state");
   fs.writeFileSync(dir + "/cursor", '{"offset":0}\n');
   return dir;
 }
-const ask = (dir, message, decision = "proceed") => fs.appendFileSync(dir + "/inbox",
-  JSON.stringify({ ts: "ask-" + message, decision, message }) + "\n");
+const ask = (dir, message, decision = "proceed", more = {}) => fs.appendFileSync(dir + "/inbox",
+  JSON.stringify({ ts: "ask-" + message, decision, message, ...more }) + "\n");
 const read = (dir, name) => fs.existsSync(dir + "/" + name)
   ? fs.readFileSync(dir + "/" + name, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)) : [];
 
@@ -64,7 +67,7 @@ async function relay(dir, env = {}) {
       PATH: process.env.PATH, FAKE_DIR: dir, CLAUDE_BIN: fake, CLAUDE_ARGS_JSON: "[]",
       SANCTA_INBOX: dir + "/inbox", SANCTA_REPLIES: dir + "/replies", SANCTA_CURSOR: dir + "/cursor",
       SANCTA_FAILURE: dir + "/failure", SANCTA_WORKER_READY: dir + "/ready", SANCTA_PROJECT_DIR: root,
-      SANCTA_CONVERSATION: dir + "/conversation", ...env,
+      SANCTA_CONVERSATION: dir + "/conversation", SANCTA_STATE: dir + "/state", ...env,
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -75,7 +78,7 @@ async function relay(dir, env = {}) {
   const size = fs.statSync(dir + "/inbox").size;
   for (let i = 0; i < 100 && !ended && !log.includes("ready"); i += 1) await new Promise(resolve => setTimeout(resolve, 50));
   for (let i = 0; i < 300 && !ended; i += 1) {
-    if (JSON.parse(fs.readFileSync(dir + "/cursor", "utf8")).offset === size && !fs.existsSync(dir + "/failure")) break;
+    if (read(dir, "cursor")[0]?.offset === size && !fs.existsSync(dir + "/failure")) break;
     await new Promise(resolve => setTimeout(resolve, 50));
   }
   const alone = ended;
@@ -150,6 +153,29 @@ await test("the size is bounded, the newest stays, the gap is named", async () =
   assert.ok(Buffer.byteLength(text) < CONVERSATION_BYTES + 2000);
 });
 
+await test("without a summary the missing beginning is named as such", async () => {
+  const dir = folder(Array.from({ length: 100 }, (_, i) => [human(`q${i} ` + "x".repeat(9000)), say("a" + i)]).flat());
+  const { left, summary: found, messages } = await readConversation(dir + "/conversation");
+  assert.equal(found, false);
+  assert.equal(left, 200 - messages.length);
+  ask(dir, "hello");
+  await relay(dir);
+  const [first] = read(dir, "given")[0].message.content[0].text.split("\n");
+  assert.ok(first.includes(`${left} messages before the first record`) && !first.includes("after it"));
+});
+
+await test("each turn has an empty state of its own, and nothing of it stays", async () => {
+  const dir = folder([human("x")]);
+  ask(dir, "one");
+  ask(dir, "killed");
+  ask(dir, "two");
+  await relay(dir);
+  const homes = read(dir, "seen").map(entry => entry.home);
+  assert.equal(new Set(homes).size, 3);
+  assert.ok(homes.every(home => home.startsWith(dir + "/state/turn-")));
+  assert.deepEqual(fs.readdirSync(dir + "/state"), []);
+});
+
 await test("the bound holds to the byte for whole records", async () => {
   for (const records of [
     [summary("S".repeat(200000)), ...Array.from({ length: 5000 }, (_, i) => human("m" + i))],
@@ -179,6 +205,9 @@ for (const [name, content, expected] of [
   ["missing", null, /nu există/], ["empty", "", /nu arată/], ["damaged", lines([human("x")]) + "{no json\n" + lines([say("y")]), /nu arată/],
   ["another format", lines([{ type: "user", text: "x" }]), /nu arată/],
   ["roles that contradict", lines([human("x"), { ...human("y"), message: { role: "assistant", content: "y" } }]), /nu arată/],
+  ["a queued message with two senders", lines([human("x"), { type: "attachment", origin: { kind: "peer" }, attachment: { type: "queued_command", prompt: "y", origin: { kind: "human" } } }]), /nu arată/],
+  ["a mark that is no yes or no", lines([human("x"), { type: "user", isCompactSummary: "false", origin: { kind: "task-notification" }, message: { role: "user", content: "y" } }]), /nu arată/],
+  ["a broken text block", lines([human([{ type: "text", text: "x" }, { type: "text", text: 7 }])]), /nu arată/],
   ["of another number", lines([human("x", { sessionId: "other" })]), /nu arată/],
   ["not text", Buffer.concat([Buffer.from(lines([human("x")]).slice(0, -5)), Buffer.from([0xff, 0xfe]), Buffer.from('"}}\n')]), /nu arată/],
 ]) {
@@ -311,6 +340,44 @@ await test("an interrupted turn is told on the page, not repeated, and the next 
   assert.equal(read(dir, "given").length, 1);
 });
 
+const checkpoint = (dir, line, offset) => {
+  const { ts } = JSON.parse(line);
+  const hash = crypto.createHash("sha256").update(line).digest("hex");
+  fs.appendFileSync(dir + "/replies", JSON.stringify({
+    source: "sancta-worker", from: "sancta", text: "a", inbox_ts: ts, inbox_offset: offset,
+    inbox_next_offset: offset + Buffer.byteLength(line + "\n"), inbox_hash: hash, inbox_checkpoint: `${offset}:${ts}:${hash}`,
+  }) + "\n");
+};
+
+await test("a mark belongs to one message: no loss and no second try when the files disagree", async () => {
+  // The reply to A is stored, the cursor still stands at A, B was interrupted.
+  const dir = folder([human("x")]);
+  ask(dir, "A");
+  const a = fs.readFileSync(dir + "/inbox", "utf8").trimEnd();
+  checkpoint(dir, a, 0);
+  ask(dir, "B");
+  fs.writeFileSync(dir + "/failure", JSON.stringify({ offset: Buffer.byteLength(a + "\n"), inbox_ts: "ask-B", reason: "Claude turn in progress" }) + "\n");
+  await relay(dir);
+  assert.deepEqual(read(dir, "given"), []);
+  assert.deepEqual(read(dir, "replies").map(reply => [reply.kind || "answer", reply.inbox_ts]), [["answer", "ask-A"], ["notice", "ask-B"]]);
+
+  // No cursor, but a mark: not a new worker.
+  const lost = folder([human("x")]);
+  ask(lost, "A");
+  fs.writeFileSync(lost + "/failure", '{"offset":0,"inbox_ts":"ask-A","reason":"Claude turn in progress"}\n');
+  fs.unlinkSync(lost + "/cursor");
+  const { endedAlone, log } = await relay(lost);
+  assert.equal(endedAlone, true, log);
+  assert.deepEqual([read(lost, "given"), read(lost, "replies"), fs.existsSync(lost + "/failure"), fs.existsSync(lost + "/cursor")], [[], [], true, false]);
+
+  // Another message stands where the interrupted one stood.
+  const other = folder([human("x")]);
+  ask(other, "new");
+  fs.writeFileSync(other + "/failure", '{"offset":0,"inbox_ts":"ask-old","reason":"Claude turn in progress"}\n');
+  assert.equal((await relay(other)).endedAlone, true);
+  assert.deepEqual([read(other, "given"), read(other, "replies")], [[], []]);
+});
+
 await test("any other mark, and a damaged cursor, still stop the worker", async () => {
   for (const reason of ["reply commit failed after Claude success", "Claude invocation failed"]) {
     const dir = folder([human("x")]);
@@ -352,12 +419,13 @@ await test("the standing instructions go along; without them the page still answ
 await test("the log and the counting run by hand show no text", async () => {
   const dir = folder([human("PRIVATEWORDS"), say("PRIVATEWORDS")]);
   ask(dir, "PRIVATEQUESTION");
-  ask(dir, "odd kind");
+  ask(dir, "odd kind", "proceed", { ts: TIME });
   fs.writeFileSync(dir + "/replies", "PRIVATE no json\n");
   const { log } = await relay(dir);
   assert.match(log, /conversation read: 2 records/);
   assert.match(log, /credential kind: other/);
-  assert.ok(!/PRIVATE/.test(log.replaceAll("ask-PRIVATEQUESTION", "")));
+  assert.ok(!log.includes("PRIVATE"), log);
+  assert.match(log, new RegExp("starting turn for inbox ts=" + TIME));
   const run = spawnSync(process.execPath, [membrane + "/conversation.mjs", dir + "/conversation"], { encoding: "utf8" });
   assert.equal(run.status, 0, run.stderr);
   assert.equal(JSON.parse(run.stdout).owner, 1);

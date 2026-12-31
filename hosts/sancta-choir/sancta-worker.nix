@@ -75,6 +75,8 @@ let
   membraneSrc = ./membrane;
 
   relay = "${membraneSrc}/relay.mjs";
+  # A path below Sancta's home without "." or ".." as a part of it.
+  soulPath = "^/var/lib/sancta(/[.]?[A-Za-z0-9_-][A-Za-z0-9._-]*)+$";
 
   # ── Scoped journal export (replaces a host-wide systemd-journal grant) ──
   # An external review flagged that grant MEDIUM: systemd-journal group
@@ -131,7 +133,7 @@ in
     };
 
     readableFolders = lib.mkOption {
-      type = lib.types.listOf (lib.types.strMatching "^/var/lib/sancta(/[A-Za-z0-9._-]+)+$");
+      type = lib.types.listOf (lib.types.strMatching soulPath);
       default = [ ];
       description = ''
         Folders the worker's tools may read, besides its empty working folder.
@@ -171,7 +173,7 @@ in
     };
 
     instructionsFile = lib.mkOption {
-      type = lib.types.nullOr (lib.types.strMatching "^/var/lib/sancta/.+");
+      type = lib.types.nullOr (lib.types.strMatching soulPath);
       default = null;
       description = ''
         File on the soul volume with Sancta's standing instructions, given to
@@ -312,10 +314,10 @@ in
       };
 
       environment = {
-        # The program's own state is worth nothing after a turn. It stays in the
-        # service's private /tmp, away from Sancta's settings and login.
-        HOME = "/tmp";
-        CLAUDE_CONFIG_DIR = "/tmp/claude";
+        # The program's own state is worth nothing after a turn. The relay gives
+        # each turn a new home here (tmpfs, 0700, removed when the service stops),
+        # away from Sancta's settings and login.
+        SANCTA_STATE = "/run/sancta-worker";
         SANCTA_INBOX = inboxPath;
         SANCTA_INBOX_SKIP_HOOK = "1"; # This is the separate headless membrane consumer.
         SANCTA_REPLIES = repliesPath;

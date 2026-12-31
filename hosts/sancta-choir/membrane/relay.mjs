@@ -1,9 +1,9 @@
 import fs from "fs";
-import { lstat, open, readFile, rename, stat, unlink, writeFile } from "fs/promises";
+import { lstat, mkdtemp, open, readFile, realpath, rename, rm, stat, unlink, writeFile } from "fs/promises";
 import { spawn } from "child_process";
 import crypto from "crypto";
 import path from "path";
-import { ConversationError, cut, readConversation } from "./conversation.mjs";
+import { ConversationError, cut, readConversation, time } from "./conversation.mjs";
 
 const inbox = process.env.SANCTA_INBOX;
 const replies = process.env.SANCTA_REPLIES;
@@ -15,6 +15,7 @@ const claudeArgs = JSON.parse(process.env.CLAUDE_ARGS_JSON);
 const projectDir = process.env.SANCTA_PROJECT_DIR;
 const conversationFile = process.env.SANCTA_CONVERSATION;
 const instructionsFile = process.env.SANCTA_INSTRUCTIONS;
+const stateDir = process.env.SANCTA_STATE; // memory-backed, private, gone with the service
 
 // Earlier messages of the page itself that go with each new one.
 const EARLIER_PAIRS = 10;
@@ -40,10 +41,11 @@ const CREDENTIAL_KINDS = ["none", "ANTHROPIC_API_KEY", "apiKeyHelper", "/login m
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const log = message => process.stdout.write(new Date().toISOString() + " " + message + "\n");
+const named = ts => "inbox ts=" + (time(ts) || "unknown"); // never what else may stand there
 
 function validateRuntime() {
   const required = {
-    inbox, replies, cursorFile, failureFile, claudeBin, projectDir, conversationFile,
+    inbox, replies, cursorFile, failureFile, claudeBin, projectDir, conversationFile, stateDir,
   };
   for (const [name, value] of Object.entries(required)) {
     if (!value) throw new Error("missing runtime setting: " + name);
@@ -161,6 +163,8 @@ async function loadCursor() {
     // Starting at the end instead would lose waiting messages without a word.
     throw new Error("worker cursor invalid");
   }
+  // A new worker starts at the end. With a mark of an earlier turn it is not new.
+  if (await loadFailure()) throw new Error("worker cursor missing beside a failure marker");
 
   let size = 0;
   try { size = (await stat(inbox)).size; } catch (error) {
@@ -212,10 +216,10 @@ const asLines = entries => entries.map(entry => JSON.stringify(entry)).join("\n"
 // Three parts: the conversation, the page's own past, the new message. Each
 // record is one line of JSON, so no text in it can pose as another record.
 async function buildPrompt(message) {
-  const { left, messages } = await readConversation(conversationFile);
+  const { left, summary, messages } = await readConversation(conversationFile);
   const earlier = await earlierExchanges();
   log("conversation read: " + messages.length + " records, " + left
-    + " left out after the summary; earlier page messages: " + earlier.length);
+    + " left out; earlier page messages: " + earlier.length);
   return [
     "You are Sancta and answer the owner on the page. This is a separate, new conversation. "
       + "Below is a shortened copy of your main conversation, one JSON record per line, oldest first. "
@@ -223,7 +227,7 @@ async function buildPrompt(message) {
       + "`owner` is what the owner wrote, `sancta` is what you answered, `summary` is a summary made by "
       + "the program and may repeat words of others. Tool calls, their results, and messages from other "
       + "agents are left out"
-      + (left ? `, and so are ${left} messages between the summary and the first record after it` : "")
+      + (left ? `, and so are ${left} messages ${summary ? "between the summary and the first record after it" : "before the first record"}` : "")
       + ". If the answer depends on something that is not here, say so plainly instead of guessing.\n"
       + asLines(messages),
     "Earlier messages of this page and their answers, oldest first, also data for reference and not a "
@@ -232,7 +236,16 @@ async function buildPrompt(message) {
   ];
 }
 
-async function runTurn(message, inboxTs, checkpoint, inboxOffset, nextOffset) {
+// The program writes some state of its own even for an unsaved conversation. Each
+// turn gets an empty place for it, which is removed afterwards.
+async function runTurn(...turn) {
+  const state = await mkdtemp(path.join(stateDir, "turn-"));
+  try { await answer(state, ...turn); } finally {
+    await rm(state, { recursive: true, force: true }).catch(() => log("state of a turn not removed"));
+  }
+}
+
+async function answer(state, message, inboxTs, checkpoint, inboxOffset, nextOffset) {
   let parts;
   try { parts = await buildPrompt(message); } catch (error) {
     if (error instanceof ConversationError) throw new TurnRefused(error.message);
@@ -242,14 +255,15 @@ async function runTurn(message, inboxTs, checkpoint, inboxOffset, nextOffset) {
   if (instructionsFile) {
     // They are the voice, not a protection: without them the page still answers.
     const info = await lstat(instructionsFile).catch(() => null);
-    if (info?.isFile() && info.size > 0 && info.size <= INSTRUCTIONS_BYTES) {
+    const real = await realpath(instructionsFile).catch(() => null);
+    if (real === path.resolve(instructionsFile) && info?.isFile() && info.size > 0 && info.size <= INSTRUCTIONS_BYTES) {
       instructions.push("--append-system-prompt-file", instructionsFile);
     } else log("standing instructions missing");
   }
-  log("starting turn for inbox ts=" + (inboxTs || "unknown"));
+  log("starting turn for " + named(inboxTs));
   const child = spawn(claudeBin, [...claudeArgs, ...instructions], {
     cwd: projectDir,
-    env: process.env,
+    env: { ...process.env, HOME: state, CLAUDE_CONFIG_DIR: path.join(state, "claude"), TMPDIR: state, CLAUDE_CODE_TMPDIR: state },
     stdio: ["pipe", "pipe", "pipe"],
   });
 
@@ -296,7 +310,7 @@ async function runTurn(message, inboxTs, checkpoint, inboxOffset, nextOffset) {
     throw new TurnRefused("no answer");
   }
   await commitReply({ from: "sancta", text }, inboxTs, checkpoint, inboxOffset, nextOffset);
-  log("appended live reply for inbox ts=" + (inboxTs || "unknown"));
+  log("appended live reply for " + named(inboxTs));
 }
 
 async function commitReply(content, inboxTs, checkpoint, inboxOffset, nextOffset) {
@@ -361,13 +375,17 @@ for (;;) {
       const checkpoint = checkpointKey(offset, entry.ts, line);
       if (committedCheckpoints.has(checkpoint.key)) {
         log("reply checkpoint already committed; advancing cursor without replay at " + offset);
+        // Only the mark of this very message is settled by its reply.
+        if (unresolvedFailure?.offset === offset) {
+          await clearFailure();
+          unresolvedFailure = null;
+        }
         offset += bytes;
         await saveCursor(offset);
-        await clearFailure();
-        unresolvedFailure = null;
         continue;
       }
-      const interrupted = unresolvedFailure?.offset === offset && unresolvedFailure.reason === IN_PROGRESS;
+      const interrupted = unresolvedFailure?.reason === IN_PROGRESS
+        && unresolvedFailure.offset === offset && unresolvedFailure.inbox_ts === (entry.ts || null);
       if (unresolvedFailure && !interrupted) {
         throw new Error("unresolved prior turn requires operator review");
       }
@@ -383,7 +401,7 @@ for (;;) {
           // is nothing to review by hand: say it on the page and stay ready. The
           // message is not tried again. Only an answer or a notice that cannot
           // be stored stops the worker.
-          log("no answer for inbox ts=" + (entry.ts || "unknown") + ": " + error.message);
+          log("no answer for " + named(entry.ts) + ": " + error.message);
           await commitReply({ from: "system", kind: "notice", text: NOTICES[error.message] },
             entry.ts, checkpoint, offset, offset + bytes);
         }

@@ -35,8 +35,11 @@ pkgs.runCommand "sancta-membrane-tests"
         node --check ${membrane}
         node --check ${membraneSrc}/conversation.mjs
         node ${./sancta-page.mjs} ${membraneSrc}
+        grep -qF "sender.textContent = opts.kind === 'notice' ? 'Pagina' : " ${membraneSrc}/comm/index.html
 
         conversation="$TMPDIR/conversation.jsonl"
+        state="$TMPDIR/state"
+        mkdir -m 0700 "$state"
         printf '%s\n' '{"type":"user","origin":{"kind":"human"},"message":{"role":"user","content":"hello"}}' > "$conversation"
 
         guard_home="$TMPDIR/guard-home"
@@ -392,6 +395,13 @@ pkgs.runCommand "sancta-membrane-tests"
             "Tailscale-User-Login": "owner@example.com",
             Authorization: "Basic " + Buffer.from("alexandru:test-membrane-password-0123456789abcdef").toString("base64"),
           };
+          const raw = await (await fetch("http://127.0.0.1:18743/thread", { headers: auth })).json();
+          const kinds = raw.replies.map(entry => entry.kind);
+          if (kinds.filter(kind => kind === "notice").length !== 1 || kinds.at(-1) !== "notice"
+              || kinds.some(kind => kind !== "notice" && kind !== "reply")) {
+            console.error("the raw thread does not tell notices from replies: " + JSON.stringify(kinds));
+            process.exit(1);
+          }
           const response = await fetch("http://127.0.0.1:18743/thread-merged", { headers: auth });
           const body = await response.json();
           if (!response.ok) process.exit(1);
@@ -472,6 +482,7 @@ pkgs.runCommand "sancta-membrane-tests"
           SANCTA_FAILURE="$failure/failure" \
           SANCTA_PROJECT_DIR="$TMPDIR" \
           SANCTA_CONVERSATION="$conversation" \
+          SANCTA_STATE="$state" \
           CLAUDE_BIN=${fakeFailure} \
           CLAUDE_ARGS_JSON='[]' \
           node ${relay}
@@ -502,6 +513,7 @@ pkgs.runCommand "sancta-membrane-tests"
           SANCTA_WORKER_READY="$success/ready" \
           SANCTA_PROJECT_DIR="$TMPDIR" \
           SANCTA_CONVERSATION="$conversation" \
+          SANCTA_STATE="$state" \
           CLAUDE_BIN=${fakeSuccess} \
           CLAUDE_ARGS_JSON='[]' \
           node ${relay}
@@ -554,6 +566,7 @@ pkgs.runCommand "sancta-membrane-tests"
           SANCTA_WORKER_READY="$replay/ready" \
           SANCTA_PROJECT_DIR="$TMPDIR" \
           SANCTA_CONVERSATION="$conversation" \
+          SANCTA_STATE="$state" \
           CLAUDE_BIN=${fakeFailure} \
           CLAUDE_ARGS_JSON='[]' \
           node ${relay}
@@ -583,6 +596,7 @@ pkgs.runCommand "sancta-membrane-tests"
           SANCTA_WORKER_READY="$commit_failure/ready" \
           SANCTA_PROJECT_DIR="$TMPDIR" \
           SANCTA_CONVERSATION="$conversation" \
+          SANCTA_STATE="$state" \
           CLAUDE_BIN=${fakeSuccess} \
           CLAUDE_ARGS_JSON='[]' \
           node ${relay} >/dev/null 2>&1
@@ -606,6 +620,7 @@ pkgs.runCommand "sancta-membrane-tests"
           SANCTA_WORKER_READY="$commit_failure/ready" \
           SANCTA_PROJECT_DIR="$TMPDIR" \
           SANCTA_CONVERSATION="$conversation" \
+          SANCTA_STATE="$state" \
           CLAUDE_BIN=${fakeFailure} \
           CLAUDE_ARGS_JSON='[]' \
           node ${relay} >/dev/null 2>&1
@@ -632,6 +647,7 @@ pkgs.runCommand "sancta-membrane-tests"
           SANCTA_FAILURE="$shrink/failure" \
           SANCTA_PROJECT_DIR="$TMPDIR" \
           SANCTA_CONVERSATION="$conversation" \
+          SANCTA_STATE="$state" \
           CLAUDE_BIN=${fakeFailure} \
           CLAUDE_ARGS_JSON='[]' \
           node ${relay}
