@@ -35,6 +35,10 @@ else if (/ draft$/.test(text)) {
   out({ type: "assistant", message: { content: [{ type: "text", text: "SECRET DETAIL" }] } });
   if (text.endsWith("empty draft")) out({ type: "result", subtype: "success", result: "" });
 }
+else if (text.endsWith("asked twice")) {
+  for (const answer of ["FIRST ANSWER", "last answer"]) out({ type: "assistant", message: { content: [{ type: "text", text: answer }] } });
+  out({ type: "result", subtype: "success", result: "last answer" });
+}
 else if (text.endsWith("killed")) process.kill(process.pid, "SIGTERM");
 else out({ type: "result", subtype: "success", result: "answer to " + text.split("\\n").at(-1) });
 `, { mode: 0o755 });
@@ -162,6 +166,13 @@ await test("without a summary the missing beginning is named as such", async () 
   await relay(dir);
   const [first] = read(dir, "given")[0].message.content[0].text.split("\n");
   assert.ok(first.includes(`${left} messages before the first record`) && !first.includes("after it"));
+});
+
+await test("of two answers in one turn only the last one is a reply, and it stands alone", async () => {
+  const dir = folder([human("x")]);
+  ask(dir, "asked twice");
+  await relay(dir);
+  assert.deepEqual(read(dir, "replies").map(reply => [reply.text, reply.kind || "reply"]), [["last answer", "reply"]]);
 });
 
 await test("each turn has an empty state of its own, and nothing of it stays", async () => {

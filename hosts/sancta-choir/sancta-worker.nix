@@ -281,6 +281,8 @@ in
 
     systemd.services.sancta-worker = {
       description = "Sancta membrane inbox relay (claude -p)";
+      # No `path` here, on purpose: the hooks of Sancta's own session are not for
+      # these turns and must find no interpreter. Checked in tests/module-eval.nix.
       wantedBy = lib.optional (cfg.session != null) "multi-user.target";
       after = [
         "network-online.target"

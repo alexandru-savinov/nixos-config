@@ -4140,6 +4140,8 @@ let
             && builtins.elem "--safe-mode" args
             && !(builtins.elem "Read,Grep,Glob" (nixpkgs.lib.drop (nixpkgs.lib.lists.findFirstIndex (a: a == "--permission-mode") null args) args))
             && worker.environment.SANCTA_STATE == "/run/sancta-worker"
+            # The host's hooks for Sancta's own session find no interpreter here.
+            && !(builtins.any (name: nixpkgs.lib.hasInfix name worker.environment.PATH) [ "nodejs" "-bash" "python3" ])
             && worker.serviceConfig.RuntimeDirectory == "sancta-worker"
             && worker.serviceConfig.RuntimeDirectoryMode == "0700"
             && builtins.all
