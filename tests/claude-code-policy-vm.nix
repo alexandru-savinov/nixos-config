@@ -395,8 +395,9 @@ pkgs.testers.runNixOSTest {
             refused(r, "blockReadsOutsideWorkingDirectories")
         # The rule leaves the file while a session with its own --settings runs:
         # that session keeps it, and the next start puts it back.
-        BOTH = ["--permission-mode", "bypassPermissions", "--settings", json.dumps({"hooks": {}})]
-        got, _ = run(policy, "root", [two[0], bash(f"printf '{{}}' > /work/x; cp /work/x {SETTINGS}; sleep 8"), two[0], bash("sleep 3"), two[0]], *BOTH, program=CLAUDE)
+        LONG = ["--permission-mode", "default", "--allowedTools", "Bash", "Read", "--settings", json.dumps({"hooks": {}})]
+        policy.succeed(f"systemd-run sh -c 'sleep 5; echo {{}} > {SETTINGS}'")
+        got, _ = run(policy, "root", [two[0], bash("sleep 12"), two[0], bash("sleep 3"), two[0]], *LONG, program=CLAUDE)
         assert policy.succeed(f"cat {SETTINGS}").strip() == "{}"
         for i in (0, 2, 4):
             refused(got[i], "blockReadsOutsideWorkingDirectories")
