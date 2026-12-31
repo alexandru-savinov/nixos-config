@@ -82,7 +82,7 @@
     # ── Sancta home + live membrane worker ────────────────────────────────
     ./soul-volume.nix # encrypted ~/.claude (LUKS-on-loopback, non-destructive)
     ./sancta-inbox.nix # acknowledged file inbox on the soul volume
-    ./sancta-worker.nix # guarded comm gateway + resumed `claude -p` worker
+    ./sancta-worker.nix # guarded comm gateway + `claude -p` worker
     ../../modules/services/sancta-soul-mirror.nix # choir-local encrypted soul vault (rpi5 pulls)
     ../../modules/services/sancta-doctrine-guard.nix # assert the authored substrate is present + recoverable
     ../../modules/services/sancta-gallery.nix # the rendered surface, declared instead of hand-started
@@ -116,7 +116,7 @@
   # The claude-shared settings activation rewrites ~/.claude/settings.json
   # from the merged declarative set; without these keys it would strip the
   # runtime-chosen model/verbose that the migrated soul carried over from
-  # rpi5 (and that the sancta-worker's resumed session runs with).
+  # rpi5 (and that the sancta-worker runs with).
   #
   # spinnerTipsEnabled lives HERE, not in services.claudeCodeManagedSettings
   # (2026-08-20, PR #569 finding P1): that module is machine-wide (root,
@@ -343,14 +343,14 @@
     enable = true;
     apiKeyFile = config.age.secrets.anthropic-api-key.path;
     user = "sancta";
-    session = "666bcb25-8bc5-467a-b603-4eecce495341";
+    session = "4edafb85-72ed-46ec-8fab-94563084784d";
     # SHA-256 of the authorized Tailscale-User-Login, normalized to lowercase.
     # This is an identity selector, not a credential; Serve supplies and
     # anti-spoofs the underlying login header before proxying to loopback.
     operatorLoginSha256 = "4c064ffbc887c819d1e2b6173bc3ce1bf65ea629e02cb10d55f868177b7b2b5b";
     authSecretFile = config.age.secrets.sancta-membrane-auth.path;
-    # This resumed context has a measured ~$1.054 input floor. Keep enough
-    # headroom for one reply while retaining a strict per-invocation ceiling.
+    # Per message. The copied conversation is bounded to about 100 000 tokens,
+    # roughly $0.50 by the price list; the rest is room for the answer.
     maxBudgetUsd = "2.00";
     # Safe module tool default remains in force: [ "Read" "Grep" "Glob" ].
   };

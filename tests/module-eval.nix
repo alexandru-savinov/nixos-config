@@ -4120,6 +4120,22 @@ let
             && socket.SocketMode == "0660" && socket.SocketGroup == "sancta-inbox-status"
             && cfg.systemd.services."sancta-inbox-status@".serviceConfig.ProtectSystem == "strict";
           membraneSkipsHook = cfg.systemd.services.sancta-worker.environment.SANCTA_INBOX_SKIP_HOOK == "1";
+          # The page reads one named conversation and never resumes or saves one.
+          pageReadsNamedConversation =
+            let
+              worker = cfg.systemd.services.sancta-worker;
+              args = builtins.fromJSON worker.environment.CLAUDE_ARGS_JSON;
+              number = cfg.services.sancta-worker.session;
+              after = flag: builtins.elemAt args (nixpkgs.lib.lists.findFirstIndex (a: a == flag) null args + 1);
+            in
+            worker.environment.SANCTA_CONVERSATION
+            == "/var/lib/sancta/.claude/projects/-home-nixos/${number}.jsonl"
+            && worker.unitConfig.ConditionPathExists == "/var/lib/sancta/session/${number}"
+            && builtins.elem "--no-session-persistence" args
+            && !(builtins.any (a: builtins.elem a args) [ "--resume" "-r" "--continue" "-c" ])
+            && after "--model" == "claude-opus-5-6"
+            && after "--max-budget-usd" == "2.00"
+            && after "--tools" == "Read,Grep,Glob";
         };
         failed = builtins.attrNames (nixpkgs.lib.filterAttrs (_: ok: !ok) checks);
       in

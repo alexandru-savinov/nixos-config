@@ -1,16 +1,25 @@
-# sancta-choir — tailnet membrane gateway + resumed Claude worker.
+# sancta-choir — tailnet membrane gateway + Claude worker.
 #
 # Adapted (do NOT re-derive) from stage/sancta-hetzner-host's
 # hosts/sancta-core/membrane-worker.nix, which itself slimmed the SANCTA
 # WORKER pattern from modules/services/openclaw.nix + sancta-claw's
 # openclaw-service.nix. The long-running relay consumes only membrane-approved
-# inbox records, invokes one resumed turn at a time, and writes successful
-# responses to comm-replies.jsonl for /sim.
+# inbox records, invokes one turn at a time, and writes successful responses to
+# comm-replies.jsonl for /sim.
+#
+# A turn does NOT resume a session. Resuming reads the whole conversation again
+# with every message, and a session that runs elsewhere at the same time refuses
+# it or is split by it. The relay instead reads the plain texts of the one
+# conversation named by `session` (membrane/conversation.mjs, read-only, bounded
+# in size) and hands them to a new, unsaved conversation as data, together with
+# the last exchanges of the page. If that conversation is missing or looks
+# unexpected, the page says so and nothing is sent; there is no other source.
 #
 #   claude -p \
 #     --input-format  stream-json \
 #     --output-format stream-json \
-#     --resume <session> \
+#     --no-session-persistence \
+#     --model <model> \
 #     --strict-mcp-config \
 #     --tools <READ-ONLY set> \
 #     --allowedTools <READ-ONLY set> \
@@ -53,6 +62,10 @@ let
   indexDir = "/var/lib/sancta/.claude/index";
   inboxPath = "${indexDir}/comm-inbox.jsonl";
   repliesPath = "${indexDir}/comm-replies.jsonl";
+  # Claude Code keeps a conversation under the folder it was started in; Sancta's
+  # own sessions start in projectDir.
+  conversationPath = "/var/lib/sancta/.claude/projects/"
+    + "${lib.replaceStrings [ "/" ] [ "-" ] projectDir}/${toString cfg.session}.jsonl";
   cursorPath = "${indexDir}/comm-worker-cursor.json";
   failurePath = "${indexDir}/comm-worker-failure.json";
   rateLimitPath = "${indexDir}/comm-rate-limit.json";
@@ -60,7 +73,7 @@ let
   projectDir = "/home/nixos";
   membraneSrc = ./membrane;
 
-  relay = ./membrane/relay.mjs;
+  relay = "${membraneSrc}/relay.mjs";
 
   # ── Scoped journal export (replaces a host-wide systemd-journal grant) ──
   # An external review flagged that grant MEDIUM: systemd-journal group
@@ -80,7 +93,7 @@ let
 in
 {
   options.services.sancta-worker = {
-    enable = lib.mkEnableOption "sancta-choir live membrane and resumed Claude worker";
+    enable = lib.mkEnableOption "sancta-choir live membrane and Claude worker";
 
     apiKeyFile = lib.mkOption {
       type = lib.types.nullOr lib.types.path;
@@ -97,7 +110,7 @@ in
     # ── HIS-HAND DIALS (read-only-safe defaults) ───────────────────────────
     # These three are the operator's steering wheel. Defaults are deliberately
     # the SAFEST possible: read-only tools, a low budget cap, and NO session
-    # (so the unit is inert until Alexandru sets a real resume target).
+    # (so the unit is inert until Alexandru names a real conversation).
 
     allowedTools = lib.mkOption {
       type = lib.types.listOf lib.types.str;
@@ -128,15 +141,23 @@ in
     };
 
     session = lib.mkOption {
-      type = lib.types.nullOr lib.types.str;
+      # The number becomes part of a file name.
+      type = lib.types.nullOr (lib.types.strMatching "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$");
       default = null; # inert until set — the unit will not start without a session
-      example = "sancta-choir";
+      example = "00000000-0000-4000-8000-000000000000";
       description = ''
-        HIS-HAND DIAL — session id/name for `--resume <session>`. Default null
+        HIS-HAND DIAL — number of the conversation whose texts the worker gives
+        to every turn as data. It is read, never resumed or written. Default null
         keeps the worker INERT (ConditionPathExists on the session marker is
         never satisfied, so the unit is skipped) until Alexandru names a real
-        resumable session.
+        conversation.
       '';
+    };
+
+    model = lib.mkOption {
+      type = lib.types.str;
+      default = "claude-opus-5-6";
+      description = "Model of the worker's turns, passed as `--model`.";
     };
 
     user = lib.mkOption {
@@ -228,7 +249,7 @@ in
     users.groups.${cfg.user} = { };
 
     systemd.services.sancta-worker = {
-      description = "Sancta membrane inbox relay (resumed claude -p)";
+      description = "Sancta membrane inbox relay (claude -p)";
       wantedBy = lib.optional (cfg.session != null) "multi-user.target";
       after = [
         "network-online.target"
@@ -247,7 +268,7 @@ in
       # created (the literal ".__no-session__"), so even a manual `systemctl
       # start` is a no-op. Alexandru creates the marker
       # (`touch /var/lib/sancta/session/<name>`) only when he names a real
-      # --resume session — that arms the unit.
+      # conversation — that arms the unit.
       unitConfig = {
         ConditionPathExists =
           if cfg.session == null
@@ -274,6 +295,10 @@ in
         SANCTA_WORKER_READY = runtimeReadyPath;
         SANCTA_REQUIRE_CREDENTIAL = if cfg.apiKeyFile != null then "1" else "0";
         SANCTA_PROJECT_DIR = projectDir;
+        SANCTA_CONVERSATION = conversationPath;
+        # Every turn is a new conversation, so the longer and dearer cache life
+        # would never be used; five minutes cover the steps within one turn.
+        FORCE_PROMPT_CACHING_5M = "1";
         CLAUDE_BIN = "${claudeCodePkg}/bin/claude";
         CLAUDE_ARGS_JSON = builtins.toJSON (
           [
@@ -284,7 +309,7 @@ in
             "stream-json"
             "--verbose"
             # Disable migrated hooks/plugins/connectors in this unattended,
-            # credential-authenticated worker. Session history still resumes.
+            # credential-authenticated worker.
             "--safe-mode"
             "--strict-mcp-config"
             "--mcp-config"
@@ -294,7 +319,7 @@ in
             "--allowedTools"
             (lib.concatStringsSep "," cfg.allowedTools)
           ]
-          ++ lib.optionals (cfg.session != null) [ "--resume" cfg.session ]
+          ++ [ "--no-session-persistence" "--model" cfg.model ]
           ++ lib.optionals (cfg.maxBudgetUsd != null) [ "--max-budget-usd" cfg.maxBudgetUsd ]
         );
       };
@@ -331,17 +356,18 @@ in
           exec ${pkgs.nodejs_22}/bin/node ${relay}
         '';
 
-        # A failed or interrupted turn retains the inbox cursor and requires
-        # operator review. Recovery must compare its offset with committed
-        # reply checkpoints and inspect the resumed transcript/billing before
-        # manually clearing the marker; never auto-clear and re-spend.
+        # A refused turn is reported on the page and is not tried again. An
+        # interrupted turn, or an answer that could not be stored, retains the
+        # inbox cursor and requires operator review: compare its offset with the
+        # committed reply checkpoints before clearing the marker by hand; never
+        # auto-clear and re-spend.
         Restart = "no";
 
         # ── systemd hardening (mirrors openclaw-service.nix) ─────────────────
         NoNewPrivileges = true;
         ProtectSystem = "strict";
         ProtectHome = "tmpfs";
-        # The resumed transcript belongs to the /home/nixos project key. Bind
+        # Claude works in the /home/nixos project folder. Bind
         # only a dedicated empty anchor into this service's private namespace;
         # never create or change the real host login home.
         BindReadOnlyPaths = [ "${projectAnchor}:${projectDir}" ];

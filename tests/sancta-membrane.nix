@@ -1,9 +1,10 @@
 { pkgs }:
 
 let
-  relay = ../hosts/sancta-choir/membrane/relay.mjs;
-  server = ../hosts/sancta-choir/membrane/comm/server.mjs;
-  membrane = ../hosts/sancta-choir/membrane/bin/comm-membrane;
+  membraneSrc = ../hosts/sancta-choir/membrane;
+  relay = "${membraneSrc}/relay.mjs"; # imports its neighbour conversation.mjs
+  server = "${membraneSrc}/comm/server.mjs";
+  membrane = "${membraneSrc}/bin/comm-membrane";
   authLogin = "owner@example.com";
   authHash = builtins.hashString "sha256" authLogin;
   authPassword = "test-membrane-password-0123456789abcdef";
@@ -32,6 +33,11 @@ pkgs.runCommand "sancta-membrane-tests"
         node --check ${relay}
         node --check ${server}
         node --check ${membrane}
+        node --check ${membraneSrc}/conversation.mjs
+        node ${./sancta-page.mjs} ${membraneSrc}
+
+        conversation="$TMPDIR/conversation.jsonl"
+        printf '%s\n' '{"type":"user","origin":{"kind":"human"},"message":{"role":"user","content":"hello"}}' > "$conversation"
 
         guard_home="$TMPDIR/guard-home"
         mkdir -p "$guard_home/.claude/index"
@@ -377,6 +383,7 @@ pkgs.runCommand "sancta-membrane-tests"
             { ts: "2020-01-01T00:00:03.000Z", text: "the fake code is 12345678 and 987654321 too" },
             { ts: "2020-01-01T00:00:04.000Z", text: "ping @fakehandle_zzz and @second_fake now" },
             { ts: "2020-01-01T00:00:05.000Z", text: "cod 123456 dragostea e liniștea" },
+            { ts: "2020-01-01T00:00:06.000Z", kind: "notice", from: "system", text: "no answer" },
           ].map(entry => JSON.stringify(entry) + "\n").join(""));
         ' "$gateway"
         node - <<'NODE'
@@ -398,6 +405,7 @@ pkgs.runCommand "sancta-membrane-tests"
             ["2020-01-01T00:00:03.000Z", "sancta", "the fake code is [number] and [number] too"],
             ["2020-01-01T00:00:04.000Z", "sancta", "ping [handle] and [handle] now"],
             ["2020-01-01T00:00:05.000Z", "sancta", "cod 123456 dragostea e liniștea"],
+            ["2020-01-01T00:00:06.000Z", "system", "no answer"],
           ];
           for (const [ts, role, text] of expected) {
             const entry = byTs.get(ts);
@@ -456,26 +464,29 @@ pkgs.runCommand "sancta-membrane-tests"
         mkdir -p "$failure"
         printf '%s\n' '{"ts":"failure-ts","decision":"proceed","message":"test"}' > "$failure/inbox"
         printf '%s\n' '{"offset":0}' > "$failure/cursor"
-        if env \
+        set +e
+        timeout 2s env \
           SANCTA_INBOX="$failure/inbox" \
           SANCTA_REPLIES="$failure/replies" \
           SANCTA_CURSOR="$failure/cursor" \
           SANCTA_FAILURE="$failure/failure" \
           SANCTA_PROJECT_DIR="$TMPDIR" \
+          SANCTA_CONVERSATION="$conversation" \
           CLAUDE_BIN=${fakeFailure} \
           CLAUDE_ARGS_JSON='[]' \
-          node ${relay}; then
-          echo "relay unexpectedly succeeded after a failed turn" >&2
-          exit 1
-        fi
+          node ${relay}
+        failure_status=$?
+        set -e
+        # A turn without an answer is told on the page; the worker stays up.
+        test "$failure_status" -eq 124
         node -e '
           const fs = require("fs");
           const dir = process.argv[1];
           const cursor = JSON.parse(fs.readFileSync(dir + "/cursor", "utf8"));
-          const failure = JSON.parse(fs.readFileSync(dir + "/failure", "utf8"));
-          if (cursor.offset !== 0 || failure.offset !== 0) process.exit(1);
-          if (failure.inbox_ts !== "failure-ts" || failure.reason !== "Claude exited 7") process.exit(1);
-          if (fs.existsSync(dir + "/replies")) process.exit(1);
+          const reply = JSON.parse(fs.readFileSync(dir + "/replies", "utf8").trim());
+          if (cursor.offset !== fs.statSync(dir + "/inbox").size) process.exit(1);
+          if (reply.kind !== "notice" || reply.from !== "system" || reply.inbox_ts !== "failure-ts") process.exit(1);
+          if (fs.existsSync(dir + "/failure")) process.exit(1);
         ' "$failure"
 
         success="$TMPDIR/success"
@@ -490,6 +501,7 @@ pkgs.runCommand "sancta-membrane-tests"
           SANCTA_FAILURE="$success/failure" \
           SANCTA_WORKER_READY="$success/ready" \
           SANCTA_PROJECT_DIR="$TMPDIR" \
+          SANCTA_CONVERSATION="$conversation" \
           CLAUDE_BIN=${fakeSuccess} \
           CLAUDE_ARGS_JSON='[]' \
           node ${relay}
@@ -541,6 +553,7 @@ pkgs.runCommand "sancta-membrane-tests"
           SANCTA_FAILURE="$replay/failure" \
           SANCTA_WORKER_READY="$replay/ready" \
           SANCTA_PROJECT_DIR="$TMPDIR" \
+          SANCTA_CONVERSATION="$conversation" \
           CLAUDE_BIN=${fakeFailure} \
           CLAUDE_ARGS_JSON='[]' \
           node ${relay}
@@ -569,6 +582,7 @@ pkgs.runCommand "sancta-membrane-tests"
           SANCTA_FAILURE="$commit_failure/failure" \
           SANCTA_WORKER_READY="$commit_failure/ready" \
           SANCTA_PROJECT_DIR="$TMPDIR" \
+          SANCTA_CONVERSATION="$conversation" \
           CLAUDE_BIN=${fakeSuccess} \
           CLAUDE_ARGS_JSON='[]' \
           node ${relay} >/dev/null 2>&1
@@ -591,6 +605,7 @@ pkgs.runCommand "sancta-membrane-tests"
           SANCTA_FAILURE="$commit_failure/failure" \
           SANCTA_WORKER_READY="$commit_failure/ready" \
           SANCTA_PROJECT_DIR="$TMPDIR" \
+          SANCTA_CONVERSATION="$conversation" \
           CLAUDE_BIN=${fakeFailure} \
           CLAUDE_ARGS_JSON='[]' \
           node ${relay} >/dev/null 2>&1
@@ -616,6 +631,7 @@ pkgs.runCommand "sancta-membrane-tests"
           SANCTA_CURSOR="$shrink/cursor" \
           SANCTA_FAILURE="$shrink/failure" \
           SANCTA_PROJECT_DIR="$TMPDIR" \
+          SANCTA_CONVERSATION="$conversation" \
           CLAUDE_BIN=${fakeFailure} \
           CLAUDE_ARGS_JSON='[]' \
           node ${relay}
