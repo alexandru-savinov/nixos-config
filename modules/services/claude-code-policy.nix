@@ -1,6 +1,7 @@
 # Machine-wide rules for every Claude Code session on a host, whatever its
 # account or permission mode. They sit in the managed layer, which outranks
-# user, project and command-line settings and which a session cannot rewrite.
+# user, project and command-line settings and which a session that is not root
+# cannot rewrite.
 #
 # A drop-in file of its own, so a host can use it with or without
 # claude-code-managed-settings.nix (Claude Code merges the two; lists add up).
@@ -39,6 +40,8 @@ let
     "/proc/**/cmdline"
     "/etc/shadow"
     "/etc/ssh/ssh_host_*_key"
+    # Public halves (.pub) included: the rules cannot leave them out. A session
+    # that needs one can ask `ssh-add -L` or `ssh-keygen -y`.
     "/**/.ssh/id_*"
     "/**/.local/state/agt-zmx/**"
     "/**/.claude.json*"

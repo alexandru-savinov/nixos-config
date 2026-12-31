@@ -14,12 +14,9 @@ let
     blockReadsOutsideWorkingDirectories = true;
     additionalDirectories = [ "/nix/store" "/run/current-system" ];
   };
-  # Claude Code may rewrite ~/.claude/settings.json, so root's `claude` puts the
-  # rule back there at every start. A `true` in that file holds whatever the
-  # caller's own --settings say. Claude Code skips the whole file when another
-  # value in it is wrong, so the rule also goes along as an argument, unless the
-  # caller has a --settings of its own (only the last one counts) or starts
-  # remote control (which takes none). The caller's arguments are never changed.
+  # Claude Code may rewrite ~/.claude/settings.json, so root's `claude` checks the
+  # rule there at every start and, where Claude Code takes it, also passes it as
+  # an argument. The caller's own arguments are never changed.
   rootClaude = pkgs.writeScriptBin "claude" ''
     #!${pkgs.bash}/bin/bash -p
     ${pkgs.coreutils}/bin/env -u NODE_OPTIONS -u NODE_PATH ${pkgs.nodejs}/bin/node ${./root-claude-rule.mjs} ${lib.escapeShellArg (builtins.toJSON rootClaudePermissions)} || exit 2
