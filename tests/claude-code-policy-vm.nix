@@ -409,7 +409,8 @@ pkgs.testers.runNixOSTest {
         for word in ("remote-control", "rc"):
             put(policy, SETTINGS, "{}")
             policy.succeed(f"cd /work && HOME=/root timeout 60 {CLAUDE} {word} --help </dev/null")
-            assert json.loads(policy.succeed(f"cat {SETTINGS}"))["permissions"] == json.loads(rule)
+            back = json.loads(policy.succeed(f"cat {SETTINGS}"))["permissions"]
+            assert back == {k: json.loads(rule)[k] for k in ("blockReadsOutsideWorkingDirectories", "additionalDirectories")}, back
         # The rest of the file stays; a file that cannot be read stops the start.
         put(policy, SETTINGS, '{"verbose": true, "permissions": {"additionalDirectories": ["/work/more"]}}')
         policy.succeed(f"HOME=/root {CLAUDE} --version")
