@@ -1,0 +1,11 @@
+[contract]
+nume = "units-failed"
+ce = "Service health: no failed systemd unit"
+driver = "operational"
+verifica = "age"
+tinta = "/var/lib/vigil-units/no-failed-units"
+picat_dupa = 2
+prag = "20m"
+
+[spune]
+nivel = "incident"
