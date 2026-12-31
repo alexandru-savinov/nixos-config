@@ -1331,8 +1331,10 @@ class LiveZmxTests(unittest.TestCase):
             def wait_file(path, master):
                 deadline = time.monotonic() + 8
                 while time.monotonic() < deadline:
-                    if path.exists():
-                        return path.read_text().strip()
+                    # The shell creates the file before it writes the line.
+                    text = path.read_text() if path.exists() else ""
+                    if text.endswith("\n"):
+                        return text.strip()
                     if select.select([master], [], [], 0.1)[0]:
                         try:
                             os.read(master, 65536)
