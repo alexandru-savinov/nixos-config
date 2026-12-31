@@ -347,7 +347,7 @@
     # SHA-256 of the authorized Tailscale-User-Login, normalized to lowercase.
     # This is an identity selector, not a credential; Serve supplies and
     # anti-spoofs the underlying login header before proxying to loopback.
-    operatorLoginSha256 = "4c064ffbc887c819d1e2b6173bc3ce1bf65ea629e02cb10d55f868177b7b2b5b";
+    operatorLoginSha256 = "3eb1d67cad82de05fe93c54bd854a215a946abbeab4a58b89873abc5abe71d31";
     authSecretFile = config.age.secrets.sancta-membrane-auth.path;
     # Per message. The copied conversation is bounded to about 100 000 tokens,
     # roughly $0.50 by the price list; the rest is room for the answer.
