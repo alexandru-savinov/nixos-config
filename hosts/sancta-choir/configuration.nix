@@ -14,28 +14,20 @@ let
     blockReadsOutsideWorkingDirectories = true;
     additionalDirectories = [ "/nix/store" "/run/current-system" ];
   };
-  # Claude Code may rewrite ~/.claude/settings.json, so root's `claude` also
-  # brings the rule along from the store at every start. Claude Code keeps only
-  # the last --settings, so a caller's own one is joined with the rule; the
-  # rule's keys win. Only JSON text is taken: a file's content would have to be
-  # copied into an argument, where every account can see it.
+  # Claude Code may rewrite ~/.claude/settings.json, so root's `claude` puts the
+  # rule back there at every start. A `true` in that file holds whatever the
+  # caller's own --settings say. Claude Code skips the whole file when another
+  # value in it is wrong, so the rule also goes along as an argument, unless the
+  # caller has a --settings of its own (only the last one counts) or starts
+  # remote control (which takes none). The caller's arguments are never changed.
   rootClaude = pkgs.writeScriptBin "claude" ''
     #!${pkgs.bash}/bin/bash -p
-    own='{}' args=()
-    while [ $# -gt 0 ]; do
-      case $1 in
-        --settings) [ $# -ge 2 ] || { echo "claude: --settings needs a value" >&2; exit 2; }; own=$2; shift 2 ;;
-        --settings=*) own=''${1#--settings=}; shift ;;
-        --) args+=("$@"); break ;;
-        *) args+=("$1"); shift ;;
-      esac
+    ${pkgs.coreutils}/bin/env -u NODE_OPTIONS -u NODE_PATH ${pkgs.nodejs}/bin/node ${./root-claude-rule.mjs} ${lib.escapeShellArg (builtins.toJSON rootClaudePermissions)} || exit 2
+    rule=(--settings ${pkgs.writeText "claude-root-settings.json" (builtins.toJSON { permissions = rootClaudePermissions; })})
+    for a in "$@"; do
+      case $a in --settings | --settings=* | remote-control | rc) rule=() ;; esac
     done
-    if ! [[ $own =~ ^[[:space:]]*\{ ]]; then
-      echo "claude: here --settings takes JSON text, not a file" >&2
-      exit 2
-    fi
-    settings=$(${pkgs.jq}/bin/jq -cn --argjson own "$own" --argjson rule ${lib.escapeShellArg (builtins.toJSON { permissions = rootClaudePermissions; })} '$own * $rule') || exit 2
-    exec ${claude-code.packages.${pkgs.stdenv.hostPlatform.system}.default}/bin/claude --settings "$settings" "''${args[@]}"
+    exec ${claude-code.packages.${pkgs.stdenv.hostPlatform.system}.default}/bin/claude "''${rule[@]}" "$@"
   '';
 in
 {

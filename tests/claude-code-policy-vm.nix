@@ -345,30 +345,54 @@ pkgs.testers.runNixOSTest {
         for r in got[:-1]:
             refused(r, "denied")
         allowed(got[-1], "marker-other")
-        # In the mode the host sets, and after the settings file lost the rule.
-        # Both ways alone: the file with the bare program, the wrapper without it.
+        # In the mode the host sets, and after the settings file lost the rule or
+        # got a wrong value, for which Claude Code skips the whole file. The bare
+        # program shows what each of the two ways does alone.
         two = [read("/srv/outside/file"), read("/work/inside")]
-        for program, lost in (("claude", False), (CLAUDE, False), (CLAUDE, True)):
-            if lost:
-                put(policy, "/root/.claude/settings.json", "{}")
-            got, _ = run(policy, "root", two, program=program)
-            refused(got[0], "blockReadsOutsideWorkingDirectories")
+        SETTINGS = "/root/.claude/settings.json"
+        ALONE = ["--permission-mode", "default", "--allowedTools", "Read"]
+        rule = json.dumps(json.loads(policy.succeed(f"cat {SETTINGS}"))["permissions"])
+        for program, text, flags, held in (
+            ("claude", None, [], True),
+            (CLAUDE, None, [], True),
+            (CLAUDE, "{}", [], True),
+            ("claude", "{}", ALONE, False),
+            (CLAUDE, '{"model": 5}', [], True),
+            ("claude", '{"model": 5, "permissions": ' + rule + "}", ALONE, False),
+        ):
+            if text is not None:
+                put(policy, SETTINGS, text)
+            got, _ = run(policy, "root", two, *flags, program=program)
+            if held:
+                refused(got[0], "blockReadsOutsideWorkingDirectories")
+            else:
+                allowed(got[0], "marker-outside")
             allowed(got[1], "inside")
-        # A caller's own --settings, as the terminal launcher gives one, joins
-        # the rule and does not replace it; the settings file is still empty.
+        # A caller's own --settings, as the terminal launcher gives one: they
+        # count, but do not switch the rule off, also after the file lost it.
         own = {"permissions": {"blockReadsOutsideWorkingDirectories": False}, "hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "echo x >> /tmp/own-hook"}]}]}}
-        for flags in (["--settings", json.dumps(own)], ["--settings=" + json.dumps(own)]):
+        put(policy, "/tmp/own.json", json.dumps(own))
+        for flags in (["--settings", json.dumps(own)], ["--settings=/tmp/own.json"]):
+            put(policy, SETTINGS, "{}")
             policy.succeed("rm -f /tmp/own-hook")
-            got, _ = run(policy, "root", two, *flags, program=CLAUDE)
+            got, _ = run(policy, "root", two, *flags, *ALONE, program=CLAUDE)
             refused(got[0], "blockReadsOutsideWorkingDirectories")
             allowed(got[1], "inside")
             policy.succeed("test -s /tmp/own-hook")
-        put(policy, "/tmp/own.json", json.dumps(own))
-        for value in ("/tmp/own.json", "-", "{broken"):
-            status, out = policy.execute(f"{CLAUDE} --settings {shlex.quote(value)} --version </dev/null 2>&1")
-            assert status == 2, (value, status, out)
-        # The bare program with the caller's settings alone does read it.
-        got, _ = run(policy, "root", two, "--settings", json.dumps(own), "--permission-mode", "default", "--allowedTools", "Read")
+        put(policy, SETTINGS, "{}")
+        got, _ = run(policy, "root", two, "--settings", json.dumps(own), *ALONE)
         allowed(got[0], "marker-outside")
+        # Remote control takes no --settings before it.
+        policy.succeed(f"cd /work && HOME=/root timeout 60 {CLAUDE} remote-control --help </dev/null")
+        # The rest of the file stays; a file that cannot be read stops the start.
+        put(policy, SETTINGS, '{"verbose": true, "permissions": {"additionalDirectories": ["/work/more"]}}')
+        policy.succeed(f"HOME=/root {CLAUDE} --version")
+        settings = json.loads(policy.succeed(f"cat {SETTINGS}"))
+        assert settings["verbose"] is True and settings["permissions"]["blockReadsOutsideWorkingDirectories"] is True, settings
+        assert settings["permissions"]["additionalDirectories"] == ["/work/more", "/nix/store", "/run/current-system"], settings
+        for text in ("{broken", '{"n": 01}', "[]"):
+            put(policy, SETTINGS, text)
+            status, out = policy.execute(f"HOME=/root {CLAUDE} --version 2>&1")
+            assert status == 2 and "repair it first" in out, (text, status, out)
   '';
 }
