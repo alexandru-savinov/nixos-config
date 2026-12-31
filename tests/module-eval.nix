@@ -4120,6 +4120,37 @@ let
             && socket.SocketMode == "0660" && socket.SocketGroup == "sancta-inbox-status"
             && cfg.systemd.services."sancta-inbox-status@".serviceConfig.ProtectSystem == "strict";
           membraneSkipsHook = cfg.systemd.services.sancta-worker.environment.SANCTA_INBOX_SKIP_HOOK == "1";
+          # The page reads one named conversation and never resumes or saves one.
+          pageReadsNamedConversation =
+            let
+              worker = cfg.systemd.services.sancta-worker;
+              args = builtins.fromJSON worker.environment.CLAUDE_ARGS_JSON;
+              number = cfg.services.sancta-worker.session;
+              after = flag: builtins.elemAt args (nixpkgs.lib.lists.findFirstIndex (a: a == flag) null args + 1);
+            in
+            worker.environment.SANCTA_CONVERSATION
+            == "/var/lib/sancta/.claude/projects/-home-nixos/${number}.jsonl"
+            && worker.unitConfig.ConditionPathExists == "/var/lib/sancta/session/${number}"
+            && builtins.elem "--no-session-persistence" args
+            && !(builtins.any (a: hasPrefix "--resume" a || hasPrefix "--continue" a || hasPrefix "-r" a || hasPrefix "-c" a) args)
+            && after "--model" == "claude-opus-5-6"
+            && after "--max-budget-usd" == "2.00"
+            && after "--tools" == "Read,Grep,Glob"
+            && after "--permission-mode" == "default"
+            && builtins.elem "--safe-mode" args
+            && !(builtins.elem "Read,Grep,Glob" (nixpkgs.lib.drop (nixpkgs.lib.lists.findFirstIndex (a: a == "--permission-mode") null args) args))
+            && worker.environment.SANCTA_STATE == "/run/sancta-worker"
+            # The host's hooks for Sancta's own session find no interpreter here.
+            && !(builtins.any (name: nixpkgs.lib.hasInfix name worker.environment.PATH) [ "nodejs" "-bash" "python3" ])
+            && worker.serviceConfig.RuntimeDirectory == "sancta-worker"
+            && worker.serviceConfig.RuntimeDirectoryMode == "0700"
+            && builtins.all
+              (folder: !(builtins.tryEval (builtins.deepSeq
+                (host.extendModules { modules = [{ services.sancta-worker.readableFolders = nixpkgs.lib.mkForce [ folder ]; }]; }).config.services.sancta-worker.readableFolders
+                true)).success)
+              [ "/var/lib/sancta/.claude/index/jurnal/../../projects" "/var/lib/sancta/./.claude" "/var/lib/sancta/.." "/run/agenix" ]
+            && worker.serviceConfig.PrivateTmp
+            && worker.serviceConfig.ReadWritePaths == [ "/var/lib/sancta/.claude/index" ];
         };
         failed = builtins.attrNames (nixpkgs.lib.filterAttrs (_: ok: !ok) checks);
       in

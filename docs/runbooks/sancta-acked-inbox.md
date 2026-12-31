@@ -138,7 +138,7 @@ The pre-check found an interactive Claude Code 2.1.283 process under zmx.
 `sancta-reconnect` handler reaches its kill-only path and does not start a
 Claude turn. The dispatcher implementation lives on the soul volume outside
 this checkout. The membrane appends to `comm-inbox.jsonl`, which
-`sancta-worker` consumes by spawning a separate `claude -p --resume` process.
+`sancta-worker` consumes by spawning a separate, unsaved `claude -p` process.
 Neither source submits a prompt to the interactive process. A filesystem
 arrival runs systemd delivery and leaves an idle conversation idle.
 

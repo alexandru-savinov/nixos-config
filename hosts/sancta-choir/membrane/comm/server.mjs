@@ -314,7 +314,7 @@ function render(entries) {
   threadEl.innerHTML = entries.map(function(e) {
     const cls = e.role === 'alex' ? 'alex' : 'sancta';
     const tag = e.decision ? '<span class="tag ' + e.decision + '">' + e.decision + '</span>' : '';
-    const who = e.role === 'alex' ? 'Alexandru' : 'Sancta';
+    const who = e.role === 'alex' ? 'Alexandru' : e.role === 'system' ? 'Page' : 'Sancta';
     return '<div class="bubble ' + cls + '">' +
       escHtml(e.text) +
       '<div class="meta">' + who + tag + ' &nbsp; ' + fmt(e.ts) + '</div>' +
@@ -503,7 +503,7 @@ const server = http.createServer(async (req, res) => {
       .filter(e => e.decision === 'proceed' || e.decision === 'escalate')
       .map(e => ({ ts: e.ts, decision: e.decision, message: e.message || '' }));
     const replies = readJSONL(REPLIES_FILE)
-      .map(e => ({ ts: e.ts, from: e.from || 'sancta', text: e.text || '' }));
+      .map(e => ({ ts: e.ts, from: e.from || 'sancta', kind: e.kind === 'notice' ? 'notice' : 'reply', text: e.text || '' }));
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-cache' });
     return res.end(JSON.stringify({ sent, replies }));
   }
@@ -518,7 +518,7 @@ const server = http.createServer(async (req, res) => {
       .map(e => ({ ts: e.ts, role: 'alex', text: redactPII(e.message || ''), decision: e.decision }));
 
     const sanctaEntries = replies
-      .map(e => ({ ts: e.ts, role: 'sancta', text: redactPII(e.text || '') }));
+      .map(e => ({ ts: e.ts, role: e.kind === 'notice' ? 'system' : 'sancta', text: redactPII(e.text || '') }));
 
     const thread = [...alexEntries, ...sanctaEntries]
       .sort((a, b) => (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0));
