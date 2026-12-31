@@ -19,6 +19,8 @@ feed_url="https://alerts.home-assistant.io/alerts.json"
 input_file=""
 host_name=""
 components=""
+ack_file=""
+ack_sha256=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -54,6 +56,18 @@ while [[ $# -gt 0 ]]; do
       components="$2"
       shift 2
       ;;
+    --ack-file)
+      # Optional file of acknowledged findings (services.advisory-check.ackFile,
+      # a runtime path); it requires --ack-sha256. See "Acknowledged findings".
+      [[ $# -ge 2 ]] || { printf 'advisory-check: missing value for %s\n' "$1" >&2; exit 2; }
+      ack_file="$2"
+      shift 2
+      ;;
+    --ack-sha256)
+      [[ $# -ge 2 ]] || { printf 'advisory-check: missing value for %s\n' "$1" >&2; exit 2; }
+      ack_sha256="$2"
+      shift 2
+      ;;
     *)
       printf 'advisory-check: unknown argument: %s\n' "$1" >&2
       exit 2
@@ -73,6 +87,10 @@ fi
 tmp_feed=""
 tmp_status=""
 tmp_result=""
+tmp_ackraw=""
+tmp_acks=""
+tmp_unmatched=""
+tmp_marked=""
 # Set once the run's final status.json is written; after that the error path
 # no longer rewrites it.
 status_final=""
@@ -81,6 +99,10 @@ cleanup() {
   if [[ -n "$tmp_feed" ]]; then rm -f -- "$tmp_feed"; fi
   if [[ -n "$tmp_status" ]]; then rm -f -- "$tmp_status"; fi
   if [[ -n "$tmp_result" ]]; then rm -f -- "$tmp_result"; fi
+  if [[ -n "$tmp_ackraw" ]]; then rm -f -- "$tmp_ackraw"; fi
+  if [[ -n "$tmp_acks" ]]; then rm -f -- "$tmp_acks"; fi
+  if [[ -n "$tmp_unmatched" ]]; then rm -f -- "$tmp_unmatched"; fi
+  if [[ -n "$tmp_marked" ]]; then rm -f -- "$tmp_marked"; fi
 }
 trap cleanup EXIT
 
@@ -152,9 +174,129 @@ on_error() {
 }
 trap on_error ERR
 
+# Acknowledged findings (optional). The ack file is
+#   {"nonce": "<32-256 lowercase hex>",
+#    "acks": [{"id", "package", "reason", "tracking_pr", "created", "expires"}, ...]}
+# A finding is covered by an ack with the same advisory id and package (exact,
+# no wildcards) whose `expires` (YYYY-MM-DD, UTC) is today or later.
+# advisory-clean is touched iff every finding is covered; acks never change
+# advisory-ok, the exit code (findings still exit 10) or which findings
+# status.json lists (each carries acknowledged true/false).
+# The file is read once into a private temp copy; the sha256 of exactly those
+# bytes is logged (the only thing logged about the file: never its nonce or any
+# entry) and must equal --ack-sha256. The nonce exists so that the published
+# digest cannot be used to confirm guesses about the contents.
+# Every failure here is its own error and fails the run (exit 2, fetch_ok=false,
+# no stamps), never an empty list: a missing or unreadable file, a digest
+# mismatch, a malformed file or entry, `expires` more than 14 days after
+# `created`, a `created` in the future, a duplicate entry, and (below) an ack
+# that matches no current finding, expired or not, so the list cannot rot.
+# Messages name entries by index only.
+today="$(date -u +%Y-%m-%d)"
+tmp_acks="$(mktemp "${TMPDIR:-/tmp}/advisory-check-acks.XXXXXX")"
+tmp_unmatched="$(mktemp "${TMPDIR:-/tmp}/advisory-check-unmatched.XXXXXX")"
+# ack_fail MESSAGE: record a failed run for an ack file problem and exit 2.
+ack_fail() {
+  printf 'advisory-check: ack file: %s\n' "$1" >&2
+  write_status false
+  exit 2
+}
+IFS= read -r -d '' acks_filter <<'EOF' || true
+def valid_date:
+  type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+  and ((try (strptime("%Y-%m-%d") | mktime | strftime("%Y-%m-%d")) catch null) == .);
+def day_number: strptime("%Y-%m-%d") | mktime / 86400 | floor;
+# The first problem with entry $e, or null.
+def entry_problem($e):
+  if ($e | type) != "object" then "must be an object"
+  elif ($e | keys) != ["created", "expires", "id", "package", "reason", "tracking_pr"] then
+    "fields must be exactly created, expires, id, package, reason, tracking_pr"
+  elif ($e.id | type == "string" and test("^[A-Za-z0-9][A-Za-z0-9._-]{0,511}$")) | not then
+    "id must be an exact advisory id (letters, digits, '.', '_', '-'; no wildcards)"
+  elif ($e.package | type == "string" and test("^[a-z0-9][a-z0-9_-]{0,127}$")) | not then
+    "package must be an exact package name (a-z, 0-9, '_', '-'; no wildcards)"
+  elif ($e.reason | type == "string" and length > 0 and length <= 512) | not then
+    "reason must be a non-empty string of at most 512 characters"
+  elif ($e.tracking_pr | type == "string" and test("^https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9]+$")) | not then
+    "tracking_pr must be a GitHub pull request URL"
+  elif ($e.created | valid_date | not) then "created is not a valid date (YYYY-MM-DD)"
+  elif ($e.expires | valid_date | not) then "expires is not a valid date (YYYY-MM-DD)"
+  elif $e.expires <= $e.created then "expires must be after created"
+  elif (($e.expires | day_number) - ($e.created | day_number)) > 14 then
+    "expires must be at most 14 days after created"
+  elif $e.created > $today then "created is in the future"
+  else null end;
+if length != 1 or (.[0] | type) != "object" then
+  { error: "expected a JSON object" }
+elif (.[0] | keys) != ["acks", "nonce"] then
+  { error: "top-level fields must be exactly acks, nonce" }
+elif (.[0].nonce | type == "string" and test("^[0-9a-f]{32,256}$")) | not then
+  { error: "nonce must be 32 to 256 lowercase hex characters" }
+elif (.[0].acks | type) != "array" then
+  { error: "acks must be an array" }
+else
+  .[0].acks as $acks
+  | ([ $acks | to_entries[] | entry_problem(.value) as $m
+       | select($m != null) | "entry \(.key): \($m)" ] | first) as $problem
+  | if $problem != null then { error: $problem }
+    else
+      ([ $acks | to_entries | group_by([.value.id, .value.package])[]
+         | select(length > 1) | "entries \(.[0].key) and \(.[1].key) are duplicates" ] | first) as $dup
+      | if $dup != null then { error: $dup } else { acks: $acks } end
+    end
+end
+EOF
+if [[ -z "$ack_file" && -z "$ack_sha256" ]]; then
+  printf '[]\n' > "$tmp_acks"
+else
+  if [[ -z "$ack_file" || -z "$ack_sha256" ]]; then
+    ack_fail "--ack-file and --ack-sha256 go together"
+  fi
+  if [[ ! "$ack_sha256" =~ ^[0-9a-f]{64}$ ]]; then
+    ack_fail "--ack-sha256 must be 64 lowercase hex characters"
+  fi
+  tmp_ackraw="$(mktemp "${TMPDIR:-/tmp}/advisory-check-ackraw.XXXXXX")"
+  if ! cat -- "$ack_file" > "$tmp_ackraw" 2> /dev/null; then
+    ack_fail "cannot read ${ack_file}"
+  fi
+  ack_digest="$(sha256sum < "$tmp_ackraw")"
+  ack_digest="${ack_digest%% *}"
+  printf 'advisory-check: ack file sha256 %s\n' "$ack_digest" >&2
+  if [[ "$ack_digest" != "$ack_sha256" ]]; then
+    ack_fail "sha256 does not match --ack-sha256 (services.advisory-check.ackSha256)"
+  fi
+  # jq's own messages could quote the input, so they are dropped.
+  if ! jq -s --arg today "$today" "$acks_filter" "$tmp_ackraw" > "$tmp_acks" 2> /dev/null; then
+    ack_fail "not valid JSON"
+  fi
+  ack_error="$(jq -r '.error // empty' "$tmp_acks")"
+  if [[ -n "$ack_error" ]]; then
+    ack_fail "$ack_error"
+  fi
+  jq '.acks' "$tmp_acks" > "$tmp_unmatched"
+  mv -f -- "$tmp_unmatched" "$tmp_acks"
+  tmp_unmatched="$(mktemp "${TMPDIR:-/tmp}/advisory-check-unmatched.XXXXXX")"
+fi
+
+# fail_unmatched_acks FILE: FILE holds the index of each ack that matches no
+# current finding, one per line. If there is any, name each, record a failed
+# run and exit 2.
+fail_unmatched_acks() {
+  if [[ -s "$1" ]]; then
+    while IFS= read -r i; do
+      printf 'advisory-check: ack file: entry %s matches no current finding\n' "$i" >&2
+    done < "$1"
+    write_status false
+    exit 2
+  fi
+}
+
 # If Home Assistant is not enabled on this host, record a clean check without
 # making unnecessary outbound requests.
 if [[ -z "$ha_version" ]]; then
+  # No finding can exist, so every ack is unmatched.
+  jq -r 'keys[]' "$tmp_acks" > "$tmp_unmatched"
+  fail_unmatched_acks "$tmp_unmatched"
   write_status true
   status_final=1
   touch "${state_dir}/advisory-ok" "${state_dir}/advisory-clean"
@@ -319,6 +461,10 @@ else
       $alerts[]
       | select(applies(.range; $running))
       | select(for_this_host)
+      # The packages an ack must name to cover this finding: the alert's
+      # integrations on this host, or "homeassistant" (core) when it names none.
+      | (if (.packages | length) == 0 then ["homeassistant"]
+         else .packages | map(select(. == "homeassistant" or (. as $p | $components | index($p)))) end) as $pk
       | .alert
       | {
           source: "home-assistant",
@@ -328,7 +474,8 @@ else
           fixed_in: (
             (.homeassistant.resolved_in_version | if non_empty_str then . else null end)
             // (.homeassistant.max | if non_empty_str then . else null end)
-          )
+          ),
+          packages: $pk
         }
     ],
     unranged: [
@@ -359,10 +506,32 @@ if ! jq -s --arg ha_version "$ha_version" --arg components_csv "$components" "$j
   exit 2
 fi
 
+# Mark each finding acknowledged (every package it was matched on has an
+# unexpired ack with its id) and list the acks that match no finding at all.
+tmp_marked="$(mktemp "${TMPDIR:-/tmp}/advisory-check-marked.XXXXXX")"
+if ! jq --slurpfile acks "$tmp_acks" --arg today "$today" '
+    $acks[0] as $acks
+    | .findings as $fs
+    | .findings = [ $fs[] | . as $f
+        | . + { acknowledged: (($f.packages | length) > 0
+            and all($f.packages[]; . as $p
+              | any($acks[]; .id == $f.id and .package == $p and .expires >= $today))) } ]
+    | .unmatched_acks = [ $acks | to_entries[] | .value as $a
+        | select(any($fs[]; .id == $a.id and any(.packages[]; . == $a.package)) | not)
+        | .key ]' "$tmp_result" > "$tmp_marked" \
+  || ! mv -f -- "$tmp_marked" "$tmp_result"; then
+  printf 'advisory-check: failed to match acknowledged findings\n' >&2
+  write_status false
+  exit 2
+fi
+jq -r '.unmatched_acks[]' "$tmp_result" > "$tmp_unmatched"
+fail_unmatched_acks "$tmp_unmatched"
+
 finding_count="$(jq '.findings | length' "$tmp_result")"
-if [[ "$finding_count" -gt 0 ]]; then
+unacked_count="$(jq '[.findings[] | select(.acknowledged | not)] | length' "$tmp_result")"
+if [[ "$unacked_count" -gt 0 ]]; then
   # Remove the clean stamp first: a fresh advisory-ok must never sit beside a
-  # stale advisory-clean while status.json holds findings.
+  # stale advisory-clean while status.json holds unacknowledged findings.
   rm -f -- "${state_dir}/advisory-clean"
   write_status true "$tmp_result"
   status_final=1
@@ -370,7 +539,11 @@ if [[ "$finding_count" -gt 0 ]]; then
   exit 10
 fi
 
+# No findings, or every finding acknowledged: both stamps. Findings still exit 10.
 write_status true "$tmp_result"
 status_final=1
 touch "${state_dir}/advisory-ok" "${state_dir}/advisory-clean"
+if [[ "$finding_count" -gt 0 ]]; then
+  exit 10
+fi
 exit 0

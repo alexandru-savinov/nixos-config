@@ -80,6 +80,12 @@ let
       "--host"
       config.networking.hostName
     ]
+    ++ lib.optionals (cfg.ackFile != null) [
+      "--ack-file"
+      cfg.ackFile
+      "--ack-sha256"
+      (toString cfg.ackSha256)
+    ]
     ++ lib.optionals (haVersion != "") [
       "--ha-version"
       haVersion
@@ -103,6 +109,41 @@ in
       description = "Systemd OnCalendar schedule for the advisory check timer.";
     };
 
+    # Acknowledged findings. A finding can be accepted for a bounded time (a fix
+    # in flight) without leaving the check red: advisory-clean is touched iff
+    # every finding is covered by an unexpired ack. The entries are not public:
+    # the file is decrypted at activation (e.g. an age.secrets entry owned by
+    # the advisory-check user) and read at run time from that path, so it never
+    # enters the nix store. Its format and every run-time check are described
+    # in scripts/advisory-check.sh ("Acknowledged findings").
+    #
+    # ackSha256 is the sha256 of the decrypted file; the run fails unless the
+    # file it read has exactly that digest, binding the reviewed plaintext to
+    # what is deployed. The file carries a random nonce so that the published
+    # digest cannot be used to confirm guesses about the contents. Reviewer
+    # checklist for any change to the file: a fresh nonce (at least 128 bits,
+    # from a CSPRNG) on every edit, and an ackSha256 that has never appeared in
+    # this repository's history before.
+    ackFile = lib.mkOption {
+      type = lib.types.nullOr (lib.types.strMatching "/.+");
+      default = null;
+      example = "/run/agenix/advisory-check-acks";
+      description = ''
+        Absolute runtime path of the acknowledged-findings file, or null (the
+        default) for no acknowledgements. A string, not a path, so the file is
+        never copied into the nix store. Requires ackSha256.
+      '';
+    };
+
+    ackSha256 = lib.mkOption {
+      type = lib.types.nullOr (lib.types.strMatching "[0-9a-f]{64}");
+      default = null;
+      description = ''
+        sha256 (64 lowercase hex characters) of the file at ackFile. Required
+        when ackFile is set; a run whose file has another digest fails.
+      '';
+    };
+
     randomizedDelaySec = lib.mkOption {
       type = lib.types.str;
       default = "1h";
@@ -119,6 +160,18 @@ in
       {
         assertion = !haEnabled || haVersion == "" || haVersion == haData.haVersion;
         message = "services.advisory-check: Home Assistant is ${haVersion}, but modules/services/advisory-check-ha-components.json was derived from ${haData.haVersion}. Regenerate it from the new source with scripts/advisory-check-ha-components.py.";
+      }
+      {
+        assertion = cfg.ackFile == null || cfg.ackSha256 != null;
+        message = "services.advisory-check: ackFile needs ackSha256 (the sha256 of the reviewed file).";
+      }
+      {
+        assertion = cfg.ackSha256 == null || cfg.ackFile != null;
+        message = "services.advisory-check: ackSha256 needs ackFile.";
+      }
+      {
+        assertion = cfg.ackFile == null || !lib.hasPrefix "/nix/store" cfg.ackFile;
+        message = "services.advisory-check: ackFile must not be in /nix/store; use a runtime path (e.g. an age.secrets path).";
       }
     ];
 
