@@ -10,6 +10,7 @@
 #   - The file tools refuse the listed paths. Shell commands that name such a
 #     path are refused too where Claude Code recognises them; file ownership
 #     stays the real boundary for everything else a shell can do.
+#   - The file tools do not change the files a host lists as protected.
 #
 # tests/claude-code-policy-vm.nix runs the real program against these rules.
 { config, lib, ... }:
@@ -58,13 +59,21 @@ in
       default = [ ];
       description = "Absolute or home-relative paths (gitignore patterns) that Claude Code must not read, on top of the module's own list.";
     };
+
+    protectedFiles = lib.mkOption {
+      type = lib.types.listOf (lib.types.strMatching "/.+");
+      default = [ ];
+      description = "Absolute paths (gitignore patterns) that Claude Code must not change.";
+    };
   };
 
   config = lib.mkIf cfg.enable {
     environment.etc."claude-code/managed-settings.d/20-policy.json".text = builtins.toJSON {
       pluginConfigs."cc-plugin-sec-default@builtin".options.allowManagedModsOnly = true;
       # In a rule, "//" starts an absolute path; one slash would be relative.
-      permissions.deny = map (p: "Read(${lib.optionalString (lib.hasPrefix "/" p) "/"}${p})") (basePaths ++ cfg.extraSecretPaths);
+      permissions.deny =
+        map (p: "Read(${lib.optionalString (lib.hasPrefix "/" p) "/"}${p})") (basePaths ++ cfg.extraSecretPaths)
+        ++ map (p: "Edit(/${p})") cfg.protectedFiles;
     };
   };
 }

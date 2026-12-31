@@ -8,7 +8,8 @@
 
 let
   # Root's file tools stay inside its working directories and the store. A folder
-  # listed here also counts for edits, so only read-only ones belong here.
+  # listed here also counts for edits, so only read-only ones belong here. This
+  # is the whole list: the start command drops others from root's settings.
   # Only for root, so it cannot sit in the machine-wide policy file.
   rootClaudePermissions = {
     blockReadsOutsideWorkingDirectories = true;
@@ -189,7 +190,11 @@ in
   # to the sancta identity; root gets an instant no-op, not a permission
   # error, from the 0700 soul volume).
   services.claudeCodeManagedSettings.enable = true;
-  services.claudeCodePolicy.enable = true;
+  services.claudeCodePolicy = {
+    enable = true;
+    # Root's own Claude Code settings, where root's read rule is kept.
+    protectedFiles = [ "/root/.claude/settings*.json" ];
+  };
   home-manager.users.root = {
     programs.claude-code = {
       extraSettings.permissions = rootClaudePermissions;

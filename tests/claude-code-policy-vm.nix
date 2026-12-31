@@ -77,6 +77,7 @@ pkgs.testers.runNixOSTest {
     services.claudeCodePolicy = {
       enable = true;
       extraSecretPaths = [ "~/extra-secret/**" ];
+      protectedFiles = [ "/root/.claude/settings*.json" ];
     };
     services.claudeCodeManagedSettings = {
       enable = true;
@@ -161,7 +162,7 @@ pkgs.testers.runNixOSTest {
 
     with subtest("every rule has its probe"):
         rules = json.loads(policy.succeed("cat /etc/claude-code/managed-settings.d/20-policy.json"))["permissions"]["deny"]
-        named = ["Read(" + ("/" if p.startswith("/") else "") + p + ")" for p in PROBES]
+        named = ["Read(" + ("/" if p.startswith("/") else "") + p + ")" for p in PROBES] + ["Edit(//root/.claude/settings*.json)"]
         assert sorted(rules) == sorted(named), set(rules) ^ set(named)
 
     with subtest("secret paths are not read, other files are"):
@@ -393,19 +394,25 @@ pkgs.testers.runNixOSTest {
             allowed(r, text)
         for r in run(policy, "root", search, *TOOLS, program=CLAUDE)[0]:
             refused(r, "blockReadsOutsideWorkingDirectories")
-        # The rule leaves the file while a session with its own --settings runs:
-        # that session keeps it, and the next start puts it back.
+        # The rule leaves the file, or is turned off there, while a session with
+        # its own --settings runs: that session goes on refusing.
         LONG = ["--permission-mode", "default", "--allowedTools", "Bash", "Read", "--settings", json.dumps({"hooks": {}})]
-        policy.succeed(f"systemd-run ${pkgs.runtimeShell} -c '${pkgs.coreutils}/bin/sleep 5; echo {{}} > {SETTINGS}'")
-        got, _ = run(policy, "root", [two[0], bash("sleep 12"), two[0], bash("sleep 3"), two[0]], *LONG, program=CLAUDE)
-        assert policy.succeed(f"cat {SETTINGS}").strip() == "{}"
-        for i in (0, 2, 4):
-            refused(got[i], "blockReadsOutsideWorkingDirectories")
-        allowed(got[1])
+        for name, later in (("empty", {}), ("off", {"permissions": {"blockReadsOutsideWorkingDirectories": False}})):
+            put(policy, f"/tmp/later-{name}", json.dumps(later))
+            policy.succeed(f"systemd-run ${pkgs.runtimeShell} -c '${pkgs.coreutils}/bin/sleep 5; ${pkgs.coreutils}/bin/cat /tmp/later-{name} > {SETTINGS}'")
+            got, _ = run(policy, "root", [two[0], bash("sleep 12"), two[0], bash("sleep 3"), two[0]], *LONG, program=CLAUDE)
+            assert json.loads(policy.succeed(f"cat {SETTINGS}")) == later
+            for i in (0, 2, 4):
+                refused(got[i], "blockReadsOutsideWorkingDirectories")
+            allowed(got[1])
+        # The same settings from the start, without the start command: no block.
+        got, _ = run(policy, "root", two, *LONG)
+        allowed(got[0], "marker-outside")
         # Remote control refuses a --settings before it, so there the file alone
         # has to carry the rule: it is back in the file when the command starts.
         RULE = shlex.quote('{"permissions": ' + rule + "}")
-        policy.fail(f"cd /work && HOME=/root timeout 60 claude --settings {RULE} remote-control --help </dev/null")
+        status, out = policy.execute(f"cd /work && HOME=/root timeout 60 claude --settings {RULE} remote-control --help </dev/null 2>&1", timeout=90)
+        assert status != 0 and "`--settings` before `remote-control`" in out, (status, out)
         for word in ("remote-control", "rc"):
             put(policy, SETTINGS, "{}")
             policy.succeed(f"cd /work && HOME=/root timeout 60 {CLAUDE} {word} --help </dev/null")
@@ -416,7 +423,25 @@ pkgs.testers.runNixOSTest {
         policy.succeed(f"HOME=/root {CLAUDE} --version")
         settings = json.loads(policy.succeed(f"cat {SETTINGS}"))
         assert settings["verbose"] is True and settings["permissions"]["blockReadsOutsideWorkingDirectories"] is True, settings
-        assert settings["permissions"]["additionalDirectories"] == ["/work/more", "/nix/store", "/run/current-system"], settings
+        assert settings["permissions"]["additionalDirectories"] == ["/nix/store", "/run/current-system"], settings
+        # A session does not change root's settings; the start command still does.
+        # On the plain machine the answer is a question, not a flat no.
+        changed = json.dumps({"verbose": True, "changed": True})
+        writes = [write(f, changed) for f in (SETTINGS, "/root/.claude/settings.local.json")] + [bash(f"echo '{changed}' > {SETTINGS}")]
+        EDITS = ["--permission-mode", "acceptEdits", "--allowedTools", "Bash", "Write", "Edit"]
+        for m, program in ((plain, "claude"), (policy, CLAUDE)):
+            m.succeed("mkdir -p /root/.claude")
+            put(m, SETTINGS, "{}")
+            got, _ = run(m, "root", writes + [write("/work/may-write", "x")], *EDITS, program=program)
+            allowed(got[-1])
+            for r in got[:-1]:
+                assert ("denied" in r[1]) == (m is policy), r
+            if m is policy:
+                for r in got[:-1]:
+                    refused(r)
+        policy.succeed("! test -e /root/.claude/settings.local.json")
+        back = json.loads(policy.succeed(f"cat {SETTINGS}"))
+        assert back == {"permissions": {k: json.loads(rule)[k] for k in ("blockReadsOutsideWorkingDirectories", "additionalDirectories")}}, back
         for text in ("{broken", '{"n": 01}', "[]"):
             put(policy, SETTINGS, text)
             status, out = policy.execute(f"HOME=/root {CLAUDE} --version 2>&1")
@@ -428,17 +453,23 @@ pkgs.testers.runNixOSTest {
             return policy.execute(f"HOME=/root CLAUDE_CONFIG_DIR={directory} timeout 20 {CLAUDE} --version </dev/null 2>&1", timeout=60)
 
         policy.succeed("mkdir -p /root/c/{good,linked,device,pipe,nowhere,foreign} /home/sancta/other; echo '{}' > /home/sancta/other/settings.json; chown -R sancta /home/sancta/other")
+        # Folders of another account: empty, with a link to a file of root's own,
+        # and one that is not there yet; and a folder of root's own that links to
+        # a file of root's in such a folder.
+        policy.succeed("mkdir /root/c/into /home/sancta/empty /home/sancta/linking; echo '{}' > /home/sancta/linking/kept.json; ln -s /home/sancta/linking/kept.json /root/c/into/settings.json; echo '{}' > /root/c/kept.json; ln -s /root/c/kept.json /home/sancta/linking/settings.json; chown sancta /home/sancta/empty /home/sancta/linking")
         policy.succeed("echo '{}' > /root/c/real.json; ln -s /root/c/real.json /root/c/linked/settings.json; ln -s /dev/null /root/c/device/settings.json; mkfifo /root/c/pipe/settings.json; ln -s /root/c/missing /root/c/nowhere/settings.json; ln -s /home/sancta/other/settings.json /root/c/foreign/settings.json")
         for directory in ("/root/c/good", "/root/c/linked"):
             status, out = start(directory)
             assert status == 0, (directory, out)
             policy.succeed(f"grep -q blockReadsOutsideWorkingDirectories {directory}/settings.json")
         policy.succeed("test -L /root/c/linked/settings.json")
-        for directory in ("/root/c/device", "/root/c/pipe", "/root/c/nowhere", "/root/c/foreign", "/home/sancta/other"):
+        for directory in ("/root/c/device", "/root/c/pipe", "/root/c/nowhere", "/root/c/foreign", "/root/c/into", "/home/sancta/other", "/home/sancta/empty", "/home/sancta/linking", "/home/sancta/new/deep"):
             status, out = start(directory)
             assert status == 2 and "repair it first" in out, (directory, status, out)
         policy.succeed("test -c /dev/null && test -p /root/c/pipe/settings.json && ! test -e /root/c/missing")
         assert policy.succeed("stat -c %U /home/sancta/other/settings.json; cat /home/sancta/other/settings.json").split() == ["sancta", "{}"]
-        assert policy.succeed("find /root/c /home/sancta/other -name '*.tmp'") == ""
+        assert policy.succeed("cat /root/c/kept.json /home/sancta/linking/kept.json; ls -A /home/sancta/empty").split() == ["{}", "{}"]
+        policy.succeed("! test -e /home/sancta/new")
+        assert policy.succeed("find /root/c /home/sancta -name '*.tmp'") == ""
   '';
 }

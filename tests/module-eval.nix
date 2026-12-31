@@ -3199,6 +3199,8 @@ let
           (root.home.packages ++ choir.users.users.root.packages ++ choir.environment.systemPackages);
         checks = {
           choirPolicy = policyOk "sancta-choir";
+          rootSettingsProtected = builtins.elem "Edit(//root/.claude/settings*.json)"
+            (builtins.fromJSON choir.environment.etc."claude-code/managed-settings.d/20-policy.json".text).permissions.deny;
           rpi5Policy = policyOk "rpi5";
           rpi5FullPolicy = policyOk "rpi5-full";
           rootSettings = root.programs.claude-code.extraSettings.permissions.blockReadsOutsideWorkingDirectories;
