@@ -396,7 +396,7 @@ pkgs.testers.runNixOSTest {
         # The rule leaves the file while a session with its own --settings runs:
         # that session keeps it, and the next start puts it back.
         LONG = ["--permission-mode", "default", "--allowedTools", "Bash", "Read", "--settings", json.dumps({"hooks": {}})]
-        policy.succeed(f"systemd-run sh -c 'sleep 5; echo {{}} > {SETTINGS}'")
+        policy.succeed(f"systemd-run ${pkgs.runtimeShell} -c '${pkgs.coreutils}/bin/sleep 5; echo {{}} > {SETTINGS}'")
         got, _ = run(policy, "root", [two[0], bash("sleep 12"), two[0], bash("sleep 3"), two[0]], *LONG, program=CLAUDE)
         assert policy.succeed(f"cat {SETTINGS}").strip() == "{}"
         for i in (0, 2, 4):
