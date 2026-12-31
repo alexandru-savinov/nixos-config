@@ -1542,24 +1542,47 @@ def _renew_unshown(state, now, hold):
     """After a kill or a pause every hold that had not run out at the last
     completed stop step starts again: vigil may never have seen the signal.
     So a hold only runs out after 450 s of unbroken red, longer than vigil's
-    sampling period. An unusable stamp also starts again. Returns what could
-    not be written; the run judges all the same, but does not count as shown."""
-    problems = []
+    sampling period. While no completed stop step is on record, every hold
+    of the last day starts again. So does an unusable stamp, once its error
+    is stored. The record of the stop step is written back when it is old: if
+    that fails, no red could ever run out, so it is told.
+    Returns (damaged, unwritten): what was unusable, and what could not be
+    written; after the latter the run judges all the same, but does not count
+    as shown."""
+    names = ("sessions.last-error", "sessions.last-hit", "sessions.last-declared")
     shown = _state_time(os.path.join(state, "sessions.last-shown"), now)
-    for name in ("sessions.last-hit", "sessions.last-error", "sessions.last-declared"):
-        path = os.path.join(state, name)
-        since = _state_time(path, now)
-        if since == -1 or (since is not None and shown is not None
-                           and now - shown > RUN_GAP_MAX and shown - since < hold):
+    times = {name: _state_time(os.path.join(state, name), now) for name in names}
+    damaged = [f"{name} was damaged" for name, t in [*times.items(), ("sessions.last-shown", shown)] if t == -1]
+    unknown = shown is None or shown < 1
+    problems = []
+    for name in names:  # the error first: a run that stops here has lost nothing
+        since = times[name]
+        if (since == -1 or (name == "sessions.last-error" and damaged)
+                or (since is not None and (now - since < SESSIONS_MAX_GAP if unknown
+                                           else now - shown > RUN_GAP_MAX and shown - since < hold))):
             try:
-                _write_durably(path, f"{now:.0f}\n")
+                _write_durably(os.path.join(state, name), f"{now:.0f}\n")
             except OSError as e:
                 problems.append(f"{name} cannot be written: {e}")
-    return problems
+                if name == "sessions.last-error" and damaged:
+                    return damaged, problems  # the damage stays until its error can be stored
+    # Not before the first checkpoint: a file left here would hide a first run.
+    if (unknown or now - shown > RUN_GAP_MAX) and os.path.lexists(os.path.join(state, "sessions.checkpoint")):
+        try:
+            _write_durably(os.path.join(state, "sessions.last-shown"), f"{0 if unknown else shown}\n")
+        except OSError as e:
+            problems.append(f"sessions.last-shown cannot be written: {e}")
+    return damaged, problems
 
 
 KEPT_LINES = 10_000  # three days normally hold a few
 KEPT_MAX = 1_000_000  # characters read, more than that many lines need; a cut list is an error
+
+
+def _usec(e):
+    """A journal entry's time in microseconds; 0 when it has none that is usable."""
+    t = str(e.get("__REALTIME_TIMESTAMP"))
+    return int(t) if re.fullmatch(r"[0-9]{1,17}", t) else 0
 
 
 def _keep_declarations(path, entries, diag_uid, since, now):
@@ -1568,28 +1591,50 @@ def _keep_declarations(path, entries, diag_uid, since, now):
     declarations it read (three days of them) and adds to entries those that
     the journal no longer returns, marked `kept` (journal fields are never in
     small letters); sessions_scan lets those only make a verdict stricter.
-    A damaged file is replaced only once its error is stored. Returns what
-    went wrong."""
-    problems, kept = [], []
+    Each line is read for itself. The time at which a line was last lost, or
+    may have been (damage, a full list, a list that cannot be read or
+    written), goes into sessions.declarations-lost: that is an error in every
+    run that still judges a day such a line could count for. A damaged list is
+    replaced only once that time and the error are stored, one that cannot be
+    read is not replaced. Returns what went wrong."""
+    problems, kept, damaged = [], [], False
+    lost_path = path + "-lost"
+    lost = _state_time(lost_path, now) or 0
+    if lost == -1:
+        problems.append("the time of the last lost declaration was damaged")
+
+    def lose():
+        nonlocal lost
+        lost = int(now)
+        try:
+            _write_durably(lost_path, f"{lost}\n")
+            return True
+        except OSError as e:
+            problems.append(f"the time of a lost declaration cannot be written: {e}")
+            return False
     text = None
     try:
-        with open(path) as f:
-            text = f.read(KEPT_MAX)
+        with open(path, "rb") as f:
+            # An unreadable byte spoils its own line only.
+            text = f.read(KEPT_MAX).decode("ascii", "replace")
     except FileNotFoundError:
         pass  # the first run that keeps them
-    except (OSError, ValueError) as e:
+    except OSError as e:
         problems.append(f"the kept declarations cannot be read: {e}")
+        lose()
+        return problems
     if text is not None:
         head, *lines, end = text.split("\n") if "\n" in text else ("", "")
-        for line in lines:
+        for line in [*lines, end]:  # the last one also without its line end
             t, _, msg = line.partition(" ")
             if re.fullmatch(r"[0-9]{1,17}", t) and int(t) <= (now + 1) * 1_000_000 and EXPECT_RE.fullmatch(msg):
                 kept.append((int(t), msg))
         if end or head != f"declarations {len(lines)}" or len(kept) != len(lines):
             problems.append("the kept declarations were damaged")
+            damaged = True
     read = [(int(e["__REALTIME_TIMESTAMP"]), e["MESSAGE"]) for e in entries
             if e.get("SYSLOG_IDENTIFIER") == "choir-diag" and e.get("_UID") == diag_uid
-            and e.get("__REALTIME_TIMESTAMP") and isinstance(e.get("MESSAGE"), str)
+            and _usec(e) and isinstance(e.get("MESSAGE"), str)
             and EXPECT_RE.fullmatch(e["MESSAGE"])]
     known = set(read)
     gone = [x for x in kept if x not in known]
@@ -1597,13 +1642,20 @@ def _keep_declarations(path, entries, diag_uid, since, now):
                  "kept": True}
                 for t, msg in gone if t >= since * 1_000_000]
     keep = sorted((x for x in dict.fromkeys(gone + read) if x[0] >= (now - 3 * 86400) * 1_000_000),
-                  key=lambda x: x[0])[-KEPT_LINES:]
+                  key=lambda x: x[0])
+    full = len(keep) > KEPT_LINES
+    keep = keep[-KEPT_LINES:]
+    if (problems or full) and not lose() and (damaged or full):
+        return problems  # nothing is replaced before the loss is on record
+    if lost and lost >= since:
+        problems.append(f"kept declarations may have been lost at @{lost}: a fourth of that day may not be told")
     try:
         if problems:
             _write_durably(os.path.join(os.path.dirname(path), "sessions.last-error"), f"{now:.0f}\n")
         _write_durably(path, "\n".join([f"declarations {len(keep)}", *(f"{t} {msg}" for t, msg in keep)]) + "\n")
     except OSError as e:
         problems.append(f"the kept declarations cannot be written: {e}")
+        lose()
     return problems
 
 
@@ -1646,12 +1698,13 @@ def _cmd_sessions(a) -> int:
     decl_path = os.path.join(a.state_dir, "sessions.last-declared")
     notes_path = os.path.join(a.state_dir, "sessions-declared.jsonl")
     known_day_path = os.path.join(a.state_dir, "sessions.known-day")
-    unshown = _renew_unshown(a.state_dir, now, a.hold)
-    errors = list(unshown)
+    damaged, unshown = _renew_unshown(a.state_dir, now, a.hold)
+    errors = damaged + unshown
     left = [known_day_path, hit_path, err_path, decl_path, notes_path,
             os.path.join(a.state_dir, "sessions-known-daily.jsonl"),
             os.path.join(a.state_dir, "sessions.last-shown"),
-            os.path.join(a.state_dir, "sessions.declarations")]
+            os.path.join(a.state_dir, "sessions.declarations"),
+            os.path.join(a.state_dir, "sessions.declarations-lost")]
     try:
         saved = _read_text(ckpt_path)
         # Exactly what a run writes: a whole number, checked before converting.
@@ -1737,7 +1790,7 @@ def _cmd_sessions(a) -> int:
     diag_uid = resolve_diag_uid(a.diag_uid, a.diag_user)
     if not err:
         errors += _keep_declarations(os.path.join(a.state_dir, "sessions.declarations"), entries, diag_uid, since, now)
-    entries.sort(key=lambda e: int(e.get("__REALTIME_TIMESTAMP") or 0))
+    entries.sort(key=_usec)
     r = sessions_scan(entries, diag_uid=diag_uid, now=now,
                       known=a.known, declarer=a.declarer)
 
@@ -1771,7 +1824,13 @@ def _cmd_sessions(a) -> int:
             _write_durably(hit_path, f"{now:.0f}\n")
         except OSError as e:
             # Red at once; the checkpoint stays, so the next run judges the same again.
-            _log(f"EVALUATOR ERROR (sessions): {e}")
+            errors.append(f"the hit cannot be stored: {e}")
+            try:
+                _write_durably(err_path, f"{now:.0f}\n")
+            except OSError as e2:
+                errors.append(f"the error cannot be stored: {e2}")
+            for msg in errors:
+                _log(f"EVALUATOR ERROR (sessions): {msg[:300]}")
             return 1 | 2 | 4
     if errors:
         _write_durably(err_path, f"{now:.0f}\n")
@@ -1811,9 +1870,10 @@ def _cmd_sessions(a) -> int:
             f.write(line + "\n")
         _log("sessions: known daily " + line)
         _write_durably(known_day_path, f"{prev}\n")
-    # Bit 4: an earlier hold could not start again, so this run settles nothing
-    # about it; the paging signal does not turn green and the next run tries again.
-    code = 4 if unshown else 0
+    # Bit 4: an earlier hold could not start again, or the journal gave no
+    # answer, so this run settles nothing about an earlier hit; the paging
+    # signal does not turn green and the next run tries again.
+    code = 4 if unshown or err else 0
     if _held(hit_path, now, a.hold):
         _log(f"sessions: red, last hit {now - _state_time(hit_path, now):.0f}s ago (hold {a.hold}s)")
         code |= 1
