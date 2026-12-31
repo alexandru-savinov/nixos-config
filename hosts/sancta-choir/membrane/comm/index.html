@@ -314,7 +314,7 @@ function addBubble(opts) {
 
     const sender = document.createElement('div');
     sender.className = 'sender-label';
-    sender.textContent = 'Sancta 🖤';
+    sender.textContent = opts.kind === 'notice' ? 'Pagina' : 'Sancta 🖤';
 
     const bubble = document.createElement('div');
     bubble.className = 'bubble left';

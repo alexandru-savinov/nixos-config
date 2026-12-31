@@ -439,6 +439,13 @@
           # cursor, successful turns commit once, and truncation never replays.
           sancta-membrane = import ./tests/sancta-membrane.nix { inherit pkgs; };
 
+          # The installed Claude Code with the worker's own arguments: which
+          # places its read-only tools reach, and which are refused.
+          sancta-page-reads = import ./tests/sancta-page-reads.nix {
+            inherit pkgs;
+            worker = self.nixosConfigurations.sancta-choir.config.systemd.services.sancta-worker;
+          };
+
           # Doctrine guard branch coverage. Every case asserts a NON-ZERO exit
           # and the specific message: a guard that cannot be shown to fail is
           # the 2026-07-21 silent loss with better paperwork.
