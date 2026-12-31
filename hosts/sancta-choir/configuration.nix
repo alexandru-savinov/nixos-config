@@ -17,7 +17,8 @@ let
   # Claude Code may rewrite ~/.claude/settings.json, so root's `claude` also
   # brings the rule along from the store at every start. Claude Code keeps only
   # the last --settings, so a caller's own one is joined with the rule; the
-  # rule's keys win. The joined text is an argument, so no secrets in there.
+  # rule's keys win. Only JSON text is taken: a file's content would have to be
+  # copied into an argument, where every account can see it.
   rootClaude = pkgs.writeScriptBin "claude" ''
     #!${pkgs.bash}/bin/bash -p
     own='{}' args=()
@@ -30,7 +31,8 @@ let
       esac
     done
     if ! [[ $own =~ ^[[:space:]]*\{ ]]; then
-      own=$(${pkgs.coreutils}/bin/cat -- "$own") || exit 2
+      echo "claude: here --settings takes JSON text, not a file" >&2
+      exit 2
     fi
     settings=$(${pkgs.jq}/bin/jq -cn --argjson own "$own" --argjson rule ${lib.escapeShellArg (builtins.toJSON { permissions = rootClaudePermissions; })} '$own * $rule') || exit 2
     exec ${claude-code.packages.${pkgs.stdenv.hostPlatform.system}.default}/bin/claude --settings "$settings" "''${args[@]}"

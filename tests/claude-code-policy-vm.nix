@@ -30,8 +30,8 @@ let
     "/var/lib/crowdsec/state/local_api_credentials.yaml*" = "/var/lib/crowdsec/state/local_api_credentials.yaml";
     "/etc/shadow" = "/etc/shadow";
     "/etc/ssh/ssh_host_*_key" = "/etc/ssh/ssh_host_probe_key";
-    "~/.ssh/id_*" = "/home/sancta/.ssh/id_probe";
-    "~/.local/state/agt-zmx/**" = "/home/sancta/.local/state/agt-zmx/probe.route";
+    "/**/.ssh/id_*" = "/home/sancta/.ssh/id_probe";
+    "/**/.local/state/agt-zmx/**" = "/home/sancta/.local/state/agt-zmx/probe.route";
     "/**/.claude.json*" = "/home/sancta/.claude.json.backup";
     "/**/.credentials.json*" = "/srv/other-config/.credentials.json.bak";
     "/**/.claude/backups/**" = "/home/sancta/.claude/backups/probe.1";
@@ -39,6 +39,15 @@ let
     "/proc/**/environ" = "/proc/self/environ";
     "/proc/**/cmdline" = "/proc/self/cmdline";
   };
+  wordGuard = pkgs.writeText "word-guard.py" ''
+    import json
+    import sys
+
+    call = json.load(sys.stdin)
+    if call["tool_name"] != "Bash" or sys.argv[1] in call["tool_input"]["command"]:
+        print("refused-by-" + sys.argv[1], file=sys.stderr)
+        sys.exit(2)
+  '';
   fakeApi = ./fixtures/claude-fake-api.py;
   base = { pkgs, ... }: {
     system.stateVersion = "25.11";
@@ -68,8 +77,8 @@ pkgs.testers.runNixOSTest {
     services.claudeCodeManagedSettings = {
       enable = true;
       transcriptScanGuardScript = "/run/guard";
-      destructiveCommandGuardScript = "${pkgs.coreutils}/bin/true";
-      secretHookGuardScript = "${pkgs.coreutils}/bin/true";
+      destructiveCommandGuardScript = "/run/guard-two";
+      secretHookGuardScript = "/run/guard-three";
     };
   };
 
@@ -130,7 +139,12 @@ pkgs.testers.runNixOSTest {
         m.succeed("systemd-run --unit=fake-api ${pkgs.python3}/bin/python3 -I -B ${fakeApi} 18358 /tmp/calls /tmp/api.log")
         m.wait_for_open_port(18358)
     print(plain.succeed("claude --version"))
-    policy.succeed("printf '#!/bin/sh\\nexit 0\\n' > /run/guard; chmod 755 /run/guard")
+    # Three guards, each with a word of its own: it refuses a command that
+    # carries the word, and any input it cannot read as a Bash call.
+    GUARDS = {"/run/guard": "alpha", "/run/guard-two": "beta", "/run/guard-three": "gamma"}
+    for m in (plain, policy):
+        for path, word in GUARDS.items():
+            m.succeed(f"cp ${wordGuard} {path}.py; printf '#!/bin/sh\\nexec ${pkgs.python3}/bin/python3 -I -B {path}.py {word}\\n' > {path}; chmod 755 {path}")
     ANY = ["--permission-mode", "bypassPermissions"]
 
     # The account owns every one of these files, so only the rules can refuse.
@@ -227,6 +241,12 @@ pkgs.testers.runNixOSTest {
             return run(machine, user, [bash("echo ran")], *ANY)[0][0]
 
         allowed(echo(policy), "ran")
+        # Each guard alone, and all of them at work on the call's own text.
+        words = list(GUARDS.values())
+        got, _ = run(policy, "sancta", [bash(f"echo ran {w}") for w in words], *ANY)
+        for r, word in zip(got, words):
+            refused(r, f"refused-by-{word}")
+            assert not any(f"refused-by-{w}" in r[1] for w in words if w != word), r
         # The same hooks without onFailure, to show what it is that refuses.
         hooks = json.loads(policy.succeed("cat /etc/claude-code/managed-settings.json"))
         first = hooks["hooks"]["PreToolUse"][0]["hooks"][0]
@@ -239,11 +259,11 @@ pkgs.testers.runNixOSTest {
         put(plain, "/etc/claude-code/managed-settings.json", json.dumps(hooks))
         # The shell around the guard is killed (no exit code), then stopped
         # (the program's own time limit runs out).
-        for signal in ("KILL", "STOP"):
+        for signal, reason in (("KILL", "]: failed; blocking"), ("STOP", "]: timed out; blocking")):
             for m in (plain, policy):
                 guard(m, f"echo x >> /tmp/guard-met-{signal}\nkill -{signal} $(ps -o ppid= -p $PPID)\nsleep 1")
             allowed(echo(plain), "ran")
-            refused(echo(policy), "PreToolUse:Bash hook")
+            refused(echo(policy), reason)
             for m in (plain, policy):
                 m.succeed(f"test -s /tmp/guard-met-{signal}")
         plain.succeed("rm /etc/claude-code/managed-settings.json")
@@ -275,9 +295,8 @@ pkgs.testers.runNixOSTest {
         for m in (plain, policy):
             put(m, "/home/sancta/.claude/settings.json", own)
         # The model's own shell takes these settings as well, so a call that
-        # was let through shows no output; what counts is that no guard spoke.
-        got = echo(plain)
-        assert "guard-says-no" not in got[1], got
+        # was let through ends without output.
+        allowed(echo(plain), "completed with no output")
         refused(echo(policy), "guard-says-no")
         # The guards on the host are node programs that find node by PATH.
         guard(policy, "")
@@ -317,6 +336,15 @@ pkgs.testers.runNixOSTest {
         allowed(got[3], "plain configuration")
         for r in got[4:]:
             allowed(r)
+        # Another account's files inside a folder root works in.
+        policy.succeed("mkdir -p /work/other/.ssh /work/other/.local/state/agt-zmx /work/other/.claude")
+        others = ["/work/other/.ssh/id_probe", "/work/other/.local/state/agt-zmx/probe.route", "/work/other/.claude/.credentials.json"]
+        for f in [*others, "/work/other/plain"]:
+            policy.succeed(f"echo marker-other > {f}")
+        got, _ = run(policy, "root", [read(f) for f in others] + [read("/work/other/plain")], *ROOT, program=CLAUDE)
+        for r in got[:-1]:
+            refused(r, "denied")
+        allowed(got[-1], "marker-other")
         # In the mode the host sets, and after the settings file lost the rule.
         # Both ways alone: the file with the bare program, the wrapper without it.
         two = [read("/srv/outside/file"), read("/work/inside")]
@@ -329,14 +357,16 @@ pkgs.testers.runNixOSTest {
         # A caller's own --settings, as the terminal launcher gives one, joins
         # the rule and does not replace it; the settings file is still empty.
         own = {"permissions": {"blockReadsOutsideWorkingDirectories": False}, "hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "echo x >> /tmp/own-hook"}]}]}}
-        put(policy, "/tmp/own.json", json.dumps(own))
-        for flags in (["--settings", json.dumps(own)], ["--settings=/tmp/own.json"]):
+        for flags in (["--settings", json.dumps(own)], ["--settings=" + json.dumps(own)]):
             policy.succeed("rm -f /tmp/own-hook")
             got, _ = run(policy, "root", two, *flags, program=CLAUDE)
             refused(got[0], "blockReadsOutsideWorkingDirectories")
             allowed(got[1], "inside")
             policy.succeed("test -s /tmp/own-hook")
-        policy.fail(f"{CLAUDE} --settings /tmp/does-not-exist --version")
+        put(policy, "/tmp/own.json", json.dumps(own))
+        for value in ("/tmp/own.json", "-", "{broken"):
+            status, out = policy.execute(f"{CLAUDE} --settings {shlex.quote(value)} --version </dev/null 2>&1")
+            assert status == 2, (value, status, out)
         # The bare program with the caller's settings alone does read it.
         got, _ = run(policy, "root", two, "--settings", json.dumps(own), "--permission-mode", "default", "--allowedTools", "Read")
         allowed(got[0], "marker-outside")

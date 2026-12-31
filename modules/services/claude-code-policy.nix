@@ -18,8 +18,8 @@ let
 
   # On every host: secrets as deployed, the copies units make of them at run
   # time, what a process was started with, and the files Claude Code keeps its
-  # own logins and server settings in, with their backups (in any folder: other
-  # accounts, CLAUDE_CONFIG_DIR). A new unit that writes a secret outside its
+  # own logins and server settings in, with their backups. What belongs to an
+  # account is named in any folder, so it holds for the other accounts too. A new unit that writes a secret outside its
   # own state directory belongs here too; the VM test then asks for a probe.
   basePaths = [
     "/run/agenix/**"
@@ -39,8 +39,8 @@ let
     "/proc/**/cmdline"
     "/etc/shadow"
     "/etc/ssh/ssh_host_*_key"
-    "~/.ssh/id_*"
-    "~/.local/state/agt-zmx/**"
+    "/**/.ssh/id_*"
+    "/**/.local/state/agt-zmx/**"
     "/**/.claude.json*"
     "/**/.credentials.json*"
     "/**/.claude/backups/**"
