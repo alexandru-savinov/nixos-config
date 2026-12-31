@@ -4132,10 +4132,16 @@ let
             == "/var/lib/sancta/.claude/projects/-home-nixos/${number}.jsonl"
             && worker.unitConfig.ConditionPathExists == "/var/lib/sancta/session/${number}"
             && builtins.elem "--no-session-persistence" args
-            && !(builtins.any (a: builtins.elem a args) [ "--resume" "-r" "--continue" "-c" ])
+            && !(builtins.any (a: hasPrefix "--resume" a || hasPrefix "--continue" a || hasPrefix "-r" a || hasPrefix "-c" a) args)
             && after "--model" == "claude-opus-5-6"
             && after "--max-budget-usd" == "2.00"
-            && after "--tools" == "Read,Grep,Glob";
+            && after "--tools" == "Read,Grep,Glob"
+            && after "--permission-mode" == "default"
+            && builtins.elem "--safe-mode" args
+            && !(builtins.elem "Read,Grep,Glob" (nixpkgs.lib.drop (nixpkgs.lib.lists.findFirstIndex (a: a == "--permission-mode") null args) args))
+            && worker.environment.CLAUDE_CONFIG_DIR == "/tmp/claude"
+            && worker.serviceConfig.PrivateTmp
+            && worker.serviceConfig.ReadWritePaths == [ "/var/lib/sancta/.claude/index" ];
         };
         failed = builtins.attrNames (nixpkgs.lib.filterAttrs (_: ok: !ok) checks);
       in

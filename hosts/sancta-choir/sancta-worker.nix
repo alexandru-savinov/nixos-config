@@ -22,7 +22,8 @@
 #     --model <model> \
 #     --strict-mcp-config \
 #     --tools <READ-ONLY set> \
-#     --allowedTools <READ-ONLY set> \
+#     --allowedTools <reading in the named folders> \
+#     --disallowedTools <places that are never read> \
 #     --max-budget-usd <cap>
 #
 # CLI CONTRACT VERIFIED 2026-07-20 against the installed, flake-pinned Claude
@@ -117,15 +118,24 @@ in
       # READ-ONLY default set — no Write/Edit/Bash/execution. Alexandru widens
       # this by hand only when a task needs it (and via the council/gate).
       default = [ "Read" "Grep" "Glob" ];
-      example = [ "Read" "Grep" "Glob" "Bash(git status)" ];
+      example = [ "Read" "Grep" "Glob" ];
       description = ''
-        HIS-HAND DIAL — Claude Code tool availability and auto-approval list.
-        The value is passed to both `--tools` (the structural built-in-tool
-        whitelist) and `--allowedTools` (permission-prompt bypass for the same
-        tools). Default is strictly READ-ONLY (Read/Grep/Glob); an empty list
-        disables all built-in tools. MCP tools are independently disabled with
-        `--strict-mcp-config` and an empty MCP config. Anything mutating or
-        executing must be added explicitly by Alexandru.
+        HIS-HAND DIAL — the tools that exist for the worker (`--tools`, the
+        structural built-in-tool whitelist). Default is strictly READ-ONLY
+        (Read/Grep/Glob); an empty list disables all built-in tools. Where they
+        may read is set by `readableFolders`. MCP tools are independently
+        disabled with `--strict-mcp-config` and an empty MCP config. Anything
+        mutating or executing must be added explicitly by Alexandru, and also
+        needs a rule of its own in the arguments below.
+      '';
+    };
+
+    readableFolders = lib.mkOption {
+      type = lib.types.listOf (lib.types.strMatching "^/var/lib/sancta(/[A-Za-z0-9._-]+)+$");
+      default = [ ];
+      description = ''
+        Folders the worker's tools may read, besides its empty working folder.
+        Everything else is refused, because nobody is there to allow it.
       '';
     };
 
@@ -158,6 +168,18 @@ in
       type = lib.types.str;
       default = "claude-opus-5-6";
       description = "Model of the worker's turns, passed as `--model`.";
+    };
+
+    instructionsFile = lib.mkOption {
+      type = lib.types.nullOr (lib.types.strMatching "^/var/lib/sancta/.+");
+      default = null;
+      description = ''
+        File on the soul volume with Sancta's standing instructions, given to
+        every turn with `--append-system-prompt-file`. `--safe-mode` keeps
+        CLAUDE.md, rules, memory and output styles out, so this is the only way
+        for them. At most 40 000 bytes. Without it the page still answers, and
+        the log says that it is missing.
+      '';
     };
 
     user = lib.mkOption {
@@ -222,6 +244,13 @@ in
         '';
       }
       {
+        assertion = !(lib.any (folder: lib.any (lib.hasPrefix "${folder}/") [ conversationPath inboxPath ]) cfg.readableFolders);
+        message = ''
+          services.sancta-worker.readableFolders contains a folder that also
+          holds the conversation file or the page's inbox.
+        '';
+      }
+      {
         assertion = cfg.session == null || cfg.apiKeyFile != null;
         message = ''
           services.sancta-worker requires apiKeyFile when a live session is
@@ -255,7 +284,7 @@ in
         "network-online.target"
         "tailscaled.service"
         # The soul volume (~/.claude) must be mounted before the worker starts
-        # so CLAUDE_CONFIG_DIR lands on encrypted storage, not the bare dir.
+        # so the inbox and the replies land on encrypted storage, not the bare dir.
         "sancta-soul-mount.service"
       ];
       wants = [ "network-online.target" ];
@@ -275,18 +304,18 @@ in
           then "/var/lib/sancta/session/.__no-session__"
           else "/var/lib/sancta/session/${cfg.session}";
         # Belt-and-suspenders: refuse to start unless the soul volume is actually
-        # MOUNTED — otherwise CLAUDE_CONFIG_DIR would land on the bare,
-        # unencrypted dir, writing soul state in plaintext. Derived from the
+        # MOUNTED — otherwise the replies would land on the bare, unencrypted
+        # dir, in plaintext. Derived from the
         # soul-volume option (not a duplicated literal) so an override of
         # mountPoint keeps this guard pointed at the real mount path.
         ConditionPathIsMountPoint = toString config.services.sancta-soul-volume.mountPoint;
       };
 
       environment = {
-        HOME = "/var/lib/sancta";
-        # ~/.claude substrate lives on the ENCRYPTED SOUL VOLUME (see
-        # ./soul-volume.nix — LUKS-on-loopback) — the worker's config/state dir.
-        CLAUDE_CONFIG_DIR = "/var/lib/sancta/.claude";
+        # The program's own state is worth nothing after a turn. It stays in the
+        # service's private /tmp, away from Sancta's settings and login.
+        HOME = "/tmp";
+        CLAUDE_CONFIG_DIR = "/tmp/claude";
         SANCTA_INBOX = inboxPath;
         SANCTA_INBOX_SKIP_HOOK = "1"; # This is the separate headless membrane consumer.
         SANCTA_REPLIES = repliesPath;
@@ -296,6 +325,7 @@ in
         SANCTA_REQUIRE_CREDENTIAL = if cfg.apiKeyFile != null then "1" else "0";
         SANCTA_PROJECT_DIR = projectDir;
         SANCTA_CONVERSATION = conversationPath;
+        SANCTA_INSTRUCTIONS = lib.mkIf (cfg.instructionsFile != null) cfg.instructionsFile;
         # Every turn is a new conversation, so the longer and dearer cache life
         # would never be used; five minutes cover the steps within one turn.
         FORCE_PROMPT_CACHING_5M = "1";
@@ -316,8 +346,20 @@ in
             (builtins.toJSON { mcpServers = { }; })
             "--tools"
             (lib.concatStringsSep "," cfg.allowedTools)
+            "--permission-mode"
+            "default"
+            # Refused in any case; said twice for the places that matter most.
+            "--disallowedTools"
+            (lib.concatStringsSep "," [
+              "Read(//proc/**)"
+              "Read(//run/**)"
+              "Read(//var/lib/sancta/.claude/projects/*/*.jsonl)"
+            ])
+          ]
+          # A Read rule also covers Grep and Glob.
+          ++ lib.optionals (cfg.readableFolders != [ ]) [
             "--allowedTools"
-            (lib.concatStringsSep "," cfg.allowedTools)
+            (lib.concatMapStringsSep "," (folder: "Read(/${folder}/**)") cfg.readableFolders)
           ]
           ++ [ "--no-session-persistence" "--model" cfg.model ]
           ++ lib.optionals (cfg.maxBudgetUsd != null) [ "--max-budget-usd" cfg.maxBudgetUsd ]
@@ -346,6 +388,7 @@ in
           set -euo pipefail
           ${lib.optionalString (cfg.apiKeyFile != null) ''
             credential="$(cat ${runtimeCredentialPath})"
+            rm -f ${runtimeCredentialPath}
             case "$credential" in
               sk-ant-api*) export ANTHROPIC_API_KEY="$credential" ;;
               sk-ant-oat*) export CLAUDE_CODE_OAUTH_TOKEN="$credential" ;;
@@ -356,11 +399,11 @@ in
           exec ${pkgs.nodejs_22}/bin/node ${relay}
         '';
 
-        # A refused turn is reported on the page and is not tried again. An
-        # interrupted turn, or an answer that could not be stored, retains the
-        # inbox cursor and requires operator review: compare its offset with the
-        # committed reply checkpoints before clearing the marker by hand; never
-        # auto-clear and re-spend.
+        # A refused or interrupted turn is reported on the page and is not tried
+        # again. An answer that could not be stored retains the inbox cursor and
+        # requires operator review: compare its offset with the committed reply
+        # checkpoints before clearing the marker by hand; never auto-clear and
+        # re-spend.
         Restart = "no";
 
         # ── systemd hardening (mirrors openclaw-service.nix) ─────────────────
@@ -373,7 +416,8 @@ in
         BindReadOnlyPaths = [ "${projectAnchor}:${projectDir}" ];
         PrivateTmp = true;
         PrivateDevices = true;
-        ReadWritePaths = [ "/var/lib/sancta" ];
+        # Inbox, replies, cursor and marker; nothing else is written there.
+        ReadWritePaths = [ indexDir ];
         # Node.js/Claude Code needs JIT — no MemoryDenyWriteExecute.
       };
     };

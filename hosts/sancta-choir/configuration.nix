@@ -353,6 +353,9 @@
     # roughly $0.50 by the price list; the rest is room for the answer.
     maxBudgetUsd = "2.00";
     # Safe module tool default remains in force: [ "Read" "Grep" "Glob" ].
+    instructionsFile = "/var/lib/sancta/.claude/index/pagina/VOCE.md";
+    # Written by Sancta only, kept free of links, records and keys.
+    readableFolders = [ "/var/lib/sancta/.claude/index/jurnal" ];
   };
 
   # ── Sancta encrypted soul volume for ~/.claude — LIVE ───────────────────

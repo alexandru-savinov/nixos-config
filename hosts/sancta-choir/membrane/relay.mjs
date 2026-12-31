@@ -1,5 +1,5 @@
 import fs from "fs";
-import { open, readFile, rename, stat, unlink, writeFile } from "fs/promises";
+import { lstat, open, readFile, rename, stat, unlink, writeFile } from "fs/promises";
 import { spawn } from "child_process";
 import crypto from "crypto";
 import path from "path";
@@ -14,11 +14,13 @@ const claudeBin = process.env.CLAUDE_BIN;
 const claudeArgs = JSON.parse(process.env.CLAUDE_ARGS_JSON);
 const projectDir = process.env.SANCTA_PROJECT_DIR;
 const conversationFile = process.env.SANCTA_CONVERSATION;
+const instructionsFile = process.env.SANCTA_INSTRUCTIONS;
 
 // Earlier messages of the page itself that go with each new one.
 const EARLIER_PAIRS = 10;
 const EARLIER_TEXT_BYTES = 4000;
 const EARLIER_BYTES = 40000;
+const INSTRUCTIONS_BYTES = 40000;
 
 // What the page shows when a message gets no answer. Fixed texts: no output of
 // Claude and nothing from the conversation goes into them.
@@ -27,10 +29,14 @@ const NOTICES = {
   "conversation unreadable": "Mesajul nu a fost trimis: conversația setată pentru această pagină nu poate fi citită. Nu am răspuns din alta.",
   "conversation unexpected": "Mesajul nu a fost trimis: conversația setată pentru această pagină nu arată cum era de așteptat. Nu am răspuns din alta.",
   "budget reached": "Fără răspuns: mesajul a atins limita de cost. Ce s-a consumat până acolo rămâne consumat. Nu îl repet singur.",
+  "interrupted": "Fără răspuns: lucrul la acest mesaj a fost întrerupt (de exemplu de o repornire). Nu îl repet singur; îl poți trimite din nou.",
   "no answer": "Fără răspuns: Claude s-a oprit cu o eroare. Nu repet mesajul singur; îl poți trimite din nou.",
 };
 
 class TurnRefused extends Error {}
+
+const IN_PROGRESS = "Claude turn in progress";
+const CREDENTIAL_KINDS = ["none", "ANTHROPIC_API_KEY", "apiKeyHelper", "/login managed key"];
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const log = message => process.stdout.write(new Date().toISOString() + " " + message + "\n");
@@ -78,8 +84,8 @@ async function loadCommittedCheckpoints() {
       if (reply.source === "sancta-worker" && typeof reply.inbox_checkpoint === "string") {
         committed.add(reply.inbox_checkpoint);
       }
-    } catch (error) {
-      log("ignoring malformed reply checkpoint: " + error.message);
+    } catch {
+      log("ignoring malformed reply checkpoint");
     }
   }
   return committed;
@@ -90,6 +96,7 @@ async function appendReply(reply) {
   try { previous = await readFile(replies, "utf8"); } catch (error) {
     if (error.code !== "ENOENT") throw error;
   }
+  if (previous && !previous.endsWith("\n")) previous += "\n";
   const temporary = replies + ".tmp";
   const handle = await open(temporary, "w", 0o600);
   try {
@@ -143,11 +150,16 @@ async function clearFailure() {
 }
 
 async function loadCursor() {
-  try {
-    const saved = JSON.parse(await readFile(cursorFile, "utf8"));
-    if (Number.isSafeInteger(saved.offset) && saved.offset >= 0) return saved.offset;
-  } catch (error) {
-    if (error.code !== "ENOENT") log("ignoring invalid cursor: " + error.message);
+  let saved;
+  try { saved = await readFile(cursorFile, "utf8"); } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+  if (saved !== undefined) {
+    let offset;
+    try { offset = JSON.parse(saved).offset; } catch { /* reported below */ }
+    if (Number.isSafeInteger(offset) && offset >= 0) return offset;
+    // Starting at the end instead would lose waiting messages without a word.
+    throw new Error("worker cursor invalid");
   }
 
   let size = 0;
@@ -157,15 +169,6 @@ async function loadCursor() {
   await saveCursor(size);
   log("initialized cursor at current inbox end: " + size);
   return size;
-}
-
-function textFromEvent(event) {
-  if (event.type === "result" && typeof event.result === "string") return event.result;
-  if (event.type !== "assistant" || !Array.isArray(event.message?.content)) return "";
-  return event.message.content
-    .filter(block => block.type === "text" && typeof block.text === "string")
-    .map(block => block.text)
-    .join("\n");
 }
 
 // The last exchanges of the page, oldest first, from the worker's own two files.
@@ -189,9 +192,11 @@ async function earlierExchanges() {
       if (reply.source !== "sancta-worker" || reply.kind === "notice") continue;
       const asked = questions.toString("utf8", reply.inbox_offset, reply.inbox_next_offset).trimEnd();
       if (crypto.createHash("sha256").update(asked, "utf8").digest("hex") !== reply.inbox_hash) continue;
+      const question = JSON.parse(asked);
+      if (question.decision !== "proceed" || question.ts !== reply.inbox_ts) continue;
       pair = {
-        ts: reply.inbox_ts,
-        owner: cut(JSON.parse(asked).message, EARLIER_TEXT_BYTES),
+        ts: question.ts,
+        owner: cut(question.message, EARLIER_TEXT_BYTES),
         sancta: cut(reply.text, EARLIER_TEXT_BYTES),
       };
     } catch { continue; }
@@ -231,20 +236,25 @@ async function runTurn(message, inboxTs, checkpoint, inboxOffset, nextOffset) {
   let parts;
   try { parts = await buildPrompt(message); } catch (error) {
     if (error instanceof ConversationError) throw new TurnRefused(error.message);
-    throw error;
+    throw new TurnRefused("conversation unexpected");
+  }
+  const instructions = [];
+  if (instructionsFile) {
+    // They are the voice, not a protection: without them the page still answers.
+    const info = await lstat(instructionsFile).catch(() => null);
+    if (info?.isFile() && info.size > 0 && info.size <= INSTRUCTIONS_BYTES) {
+      instructions.push("--append-system-prompt-file", instructionsFile);
+    } else log("standing instructions missing");
   }
   log("starting turn for inbox ts=" + (inboxTs || "unknown"));
-  const child = spawn(claudeBin, claudeArgs, {
+  const child = spawn(claudeBin, [...claudeArgs, ...instructions], {
     cwd: projectDir,
     env: process.env,
     stdio: ["pipe", "pipe", "pipe"],
   });
 
   let stdoutBuffer = "";
-  let assistantText = "";
-  let resultText = "";
-  let failed = false;
-  let overBudget = false;
+  let result = null; // the program's own last word; a draft before it is no answer
 
   child.stdout.setEncoding("utf8");
   child.stdout.on("data", chunk => {
@@ -256,17 +266,10 @@ async function runTurn(message, inboxTs, checkpoint, inboxOffset, nextOffset) {
       try {
         const event = JSON.parse(line);
         // The name of the credential in use, never its value.
-        if (event.type === "system" && event.subtype === "init"
-            && /^[A-Za-z_ /]{1,40}$/.test(event.apiKeySource || "")) {
-          log("credential kind: " + event.apiKeySource);
+        if (event.type === "system" && event.subtype === "init") {
+          log("credential kind: " + (CREDENTIAL_KINDS.includes(event.apiKeySource) ? event.apiKeySource : "other"));
         }
-        if (event.type === "result") {
-          failed = event.is_error === true;
-          overBudget = event.subtype === "error_max_budget_usd";
-        }
-        const text = textFromEvent(event);
-        if (event.type === "result" && text) resultText = text;
-        else if (event.type === "assistant" && text) assistantText = text;
+        if (event.type === "result") result = event;
       } catch {
         log("ignoring malformed Claude output event");
       }
@@ -286,9 +289,9 @@ async function runTurn(message, inboxTs, checkpoint, inboxOffset, nextOffset) {
     child.on("error", () => resolve(null));
     child.on("close", resolve);
   });
-  if (overBudget) throw new TurnRefused("budget reached");
-  const text = (resultText || assistantText).trim();
-  if (exitCode !== 0 || failed || !text) {
+  if (result?.subtype === "error_max_budget_usd") throw new TurnRefused("budget reached");
+  const text = typeof result?.result === "string" ? result.result.trim() : "";
+  if (exitCode !== 0 || result?.subtype !== "success" || result.is_error || !text) {
     log("Claude gave no answer, exit " + exitCode);
     throw new TurnRefused("no answer");
   }
@@ -364,19 +367,22 @@ for (;;) {
         unresolvedFailure = null;
         continue;
       }
-      if (unresolvedFailure) {
+      const interrupted = unresolvedFailure?.offset === offset && unresolvedFailure.reason === IN_PROGRESS;
+      if (unresolvedFailure && !interrupted) {
         throw new Error("unresolved prior turn requires operator review");
       }
       try {
-        await saveFailure(offset, entry.ts, "Claude turn in progress");
-        unresolvedFailure = { offset, inbox_ts: entry.ts || null, reason: "Claude turn in progress" };
+        await saveFailure(offset, entry.ts, IN_PROGRESS);
+        unresolvedFailure = { offset, inbox_ts: entry.ts || null, reason: IN_PROGRESS };
         try {
+          if (interrupted) throw new TurnRefused("interrupted");
           await runTurn(entry.message, entry.ts, checkpoint, offset, offset + bytes);
         } catch (error) {
           if (!(error instanceof TurnRefused)) throw error;
-          // Nothing of a refused turn is kept anywhere, so there is nothing to
-          // review by hand: say it on the page and stay ready. The message is
-          // not tried again.
+          // Nothing of a refused or interrupted turn is kept anywhere, so there
+          // is nothing to review by hand: say it on the page and stay ready. The
+          // message is not tried again. Only an answer or a notice that cannot
+          // be stored stops the worker.
           log("no answer for inbox ts=" + (entry.ts || "unknown") + ": " + error.message);
           await commitReply({ from: "system", kind: "notice", text: NOTICES[error.message] },
             entry.ts, checkpoint, offset, offset + bytes);

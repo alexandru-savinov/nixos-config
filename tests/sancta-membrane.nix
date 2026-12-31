@@ -12,7 +12,7 @@ let
   fakeSuccess = pkgs.writeShellScript "sancta-fake-success" ''
     ${pkgs.coreutils}/bin/cat >/dev/null
     ${pkgs.coreutils}/bin/printf '%s\n' \
-      '{"type":"result","result":"live test reply"}'
+      '{"type":"result","subtype":"success","result":"live test reply"}'
   '';
 
   fakeFailure = pkgs.writeShellScript "sancta-fake-failure" ''
