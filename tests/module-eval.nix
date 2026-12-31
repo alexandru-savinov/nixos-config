@@ -2956,6 +2956,9 @@ let
         # must contain, whichever guard shape wraps it.
         identityCheck = ''[ "$(id -un)" = sancta ]'';
         guarded = cmdline: ''${identityCheck} && exec ${cmdline}; exit 0'';
+        # The PreToolUse guards read the name from the store's `id` and block
+        # when that fails.
+        blockingIdentityCheck = ''/bin/id -un) || { echo "managed-settings: PreToolUse guard cannot tell which account this is — blocking" >&2; exit 2; }; [ "$who" = sancta ] || exit 0; '';
         # The PreToolUse guards are checked by SHAPE instead (see
         # everyPreToolUseGuardFailsClosed): their command embeds a coreutils
         # store path, so an exact-string expectation would break on every
@@ -2969,7 +2972,7 @@ let
           [ rendered.statusLine.command ]
           ++ builtins.concatMap
             (
-              entries: builtins.concatMap (e: map (h: h.command) e.hooks) entries
+              entries: builtins.concatMap (e: map (h: nixpkgs.lib.concatStringsSep " " ([ h.command ] ++ (h.args or [ ]))) e.hooks) entries
             )
             (builtins.attrValues rendered.hooks);
 
@@ -3045,12 +3048,19 @@ let
                 e:
                 let
                   hook = builtins.head e.hooks;
-                  c = hook.command;
+                  c = nixpkgs.lib.last hook.args;
                 in
                 e.matcher == "Bash"
                 && builtins.length e.hooks == 1
                 # Blocks rather than allows, and cannot `exec` away the mapping.
                 && nixpkgs.lib.hasInfix "exit 2" c
+                && nixpkgs.lib.hasPrefix "who=$(/nix/store/" c
+                && nixpkgs.lib.hasInfix blockingIdentityCheck c
+                && (hook.onFailure or "") == "block"
+                # Started directly and privileged: no `sh -c` around it, and
+                # nothing taken from the environment's shell settings.
+                && builtins.match "/nix/store/[^ ]*/bin/bash" hook.command != null
+                && nixpkgs.lib.init hook.args == [ "-p" "-c" ]
                 && !(nixpkgs.lib.hasInfix "exec " c)
                 # A HANG must block too (PR #584 review round 2): the bound is
                 # taken here, with a store-path `timeout`, and 124 maps to a
@@ -3064,7 +3074,7 @@ let
                 # Claude Code's own field is a backstop that must never fire
                 # first, so it has to be strictly longer than the inner bound.
                 && (hook.timeout or 0) > 10;
-              commands = map (e: (builtins.head e.hooks).command) rendered.hooks.PreToolUse;
+              commands = map (e: nixpkgs.lib.last (builtins.head e.hooks).args) rendered.hooks.PreToolUse;
               carries = name: builtins.any (c: nixpkgs.lib.hasInfix name c) commands;
             in
             rendered.hooks.PreToolUse != [ ]
@@ -3094,7 +3104,7 @@ let
           # added later cannot slip past by simply not having its own check.
           allSoulCommandsGuarded = builtins.all
             (
-              c: !(nixpkgs.lib.hasInfix "/var/lib/sancta" c) || nixpkgs.lib.hasInfix identityCheck c
+              c: !(nixpkgs.lib.hasInfix "/var/lib/sancta" c) || nixpkgs.lib.hasInfix identityCheck c || nixpkgs.lib.hasInfix blockingIdentityCheck c
             )
             allCommands;
 
@@ -3152,6 +3162,57 @@ let
         true
       else
         builtins.throw "FAIL: sancta-choir claude-code-managed-settings wiring — failed checks: ${builtins.toJSON failed}";
+
+    # The policy file on the real hosts (what it does is shown by
+    # tests/claude-code-policy-vm.nix, which cannot see whether a host uses it).
+    claude-code-policy-host-wiring =
+      let
+        inherit (nixpkgs) lib;
+        needed = [
+          "Read(//run/agenix/**)"
+          "Read(//run/credentials/**)"
+          "Read(//run/gatus/**)"
+          "Read(//run/n8n-setup/**)"
+          "Read(//run/sancta-worker/**)"
+          "Read(//run/unifi-mcp/**)"
+          "Read(//proc/**/environ)"
+          "Read(//proc/**/cmdline)"
+          "Read(//run/vigil-contracts/**)"
+          "Read(//**/.ssh/id_*)"
+          "Read(//**/.local/state/agt-zmx/**)"
+          "Read(//**/.claude.json*)"
+          "Read(//**/.credentials.json*)"
+          "Read(//**/.claude/backups/**)"
+        ];
+        policyOk = host:
+          let
+            etc = self.nixosConfigurations.${host}.config.environment.etc;
+            file = "claude-code/managed-settings.d/20-policy.json";
+            p = builtins.fromJSON etc.${file}.text;
+          in
+          etc ? ${file}
+          && p.pluginConfigs."cc-plugin-sec-default@builtin".options.allowManagedModsOnly == true
+          && lib.subtractLists p.permissions.deny needed == [ ];
+        root = self.nixosConfigurations.sancta-choir.config.home-manager.users.root;
+        choir = self.nixosConfigurations.sancta-choir.config;
+        rootPrograms = builtins.filter (p: lib.hasPrefix "claude" (p.name or ""))
+          (root.home.packages ++ choir.users.users.root.packages ++ choir.environment.systemPackages);
+        checks = {
+          choirPolicy = policyOk "sancta-choir";
+          rootSettingsProtected = builtins.elem "Edit(//root/.claude/settings*.json)"
+            (builtins.fromJSON choir.environment.etc."claude-code/managed-settings.d/20-policy.json".text).permissions.deny;
+          rpi5Policy = policyOk "rpi5";
+          rpi5FullPolicy = policyOk "rpi5-full";
+          rootSettings = root.programs.claude-code.extraSettings.permissions.blockReadsOutsideWorkingDirectories;
+          # Root has the wrapped program and no second, bare one beside it.
+          rootProgram = map (p: p.name) rootPrograms == [ "claude" ];
+        };
+        failed = builtins.attrNames (lib.filterAttrs (_: v: !v) checks);
+      in
+      if failed == [ ] then
+        true
+      else
+        builtins.throw "FAIL: claude-code policy wiring: ${builtins.toJSON failed}";
 
     # ── sq085: studio n8n on sancta-choir ─────────────────────────
     # Two walls (hosts/sancta-choir/n8n-guard.nix): no model key, loopback

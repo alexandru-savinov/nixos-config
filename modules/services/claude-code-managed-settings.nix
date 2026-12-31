@@ -493,12 +493,19 @@ let
   # is still set (see preToolUseEntry) but only as a backstop, deliberately
   # long enough that it never decides the outcome.
   #
-  # `timeout` comes from the store, not PATH — unlike clockCommand's bare
-  # `date`, the machinery that makes a guard fail closed must not itself
-  # depend on what PATH resolution happens to find at hook-run time.
+  # The account is looked up the same way: a lookup that fails is no answer, so
+  # it blocks. Only a name that was read and is not sancta passes.
+  #
+  # `timeout`, `id` and the guards' `node` come from the store, not PATH —
+  # unlike clockCommand's bare `date`, the machinery that makes a guard fail
+  # closed must not itself depend on what PATH resolution happens to find at
+  # hook-run time. The same goes for the shell: preToolUseEntry starts it
+  # directly in privileged mode (`bash -p`), where it takes no options, startup
+  # file or functions from the environment, and the guard is started without
+  # the variables that would change its interpreter.
   guardedBlockingCommand =
     cmdline:
-    ''[ "$(id -un)" = sancta ] || exit 0; ${pkgs.coreutils}/bin/timeout -k 2 ${toString cfg.preToolUseGuardTimeout} ${cmdline}; rc=$?; case $rc in 0) exit 0 ;; 2) exit 2 ;; *) echo "managed-settings: PreToolUse guard did not deliver a verdict (status $rc) — blocking" >&2; exit 2 ;; esac'';
+    ''who=$(${pkgs.coreutils}/bin/id -un) || { echo "managed-settings: PreToolUse guard cannot tell which account this is — blocking" >&2; exit 2; }; [ "$who" = sancta ] || exit 0; ${pkgs.coreutils}/bin/env -u SHELLOPTS -u BASHOPTS -u BASH_ENV -u ENV -u NODE_OPTIONS -u NODE_PATH "PATH=${pkgs.nodejs}/bin:/run/current-system/sw/bin:$PATH" ${pkgs.coreutils}/bin/timeout -k 2 ${toString cfg.preToolUseGuardTimeout} ${cmdline}; rc=$?; case $rc in 0) exit 0 ;; 2) exit 2 ;; *) echo "managed-settings: PreToolUse guard did not deliver a verdict (status $rc) — blocking" >&2; exit 2 ;; esac'';
 
   # The four soul-volume hook scripts are invoked DIRECTLY, not as
   # `node <script>`. All three .mjs files carry `#!/usr/bin/env node` and the
@@ -521,13 +528,18 @@ let
   # block-or-allow behaviour on expiry is unverified — never gets to decide
   # the outcome. It exists so that a failure of the inner bound (a `timeout`
   # that somehow cannot run at all) is still bounded by something.
-  preToolUseEntry = matcher: command: {
+  # With `args` Claude Code starts the program itself, with no `sh -c` around.
+  preToolUseEntry = matcher: text: {
     inherit matcher;
     hooks = [
       {
         type = "command";
-        inherit command;
+        command = "${pkgs.bash}/bin/bash";
+        args = [ "-p" "-c" text ];
         timeout = cfg.preToolUseGuardTimeout + 10;
+        # The harness's own answer when the wrapper itself fails or runs out
+        # of time: refuse the call.
+        onFailure = "block";
       }
     ];
   };

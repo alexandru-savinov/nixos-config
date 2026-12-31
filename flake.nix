@@ -495,6 +495,12 @@
             else builtins.throw "FAIL: rpi5-full packages not built from the Pi's nixpkgs: ${builtins.toJSON bad}";
           soc-audit-vm = import ./tests/soc-audit-vm.nix { inherit pkgs; };
           soc-sessions-vm = import ./tests/soc-sessions-vm.nix { inherit pkgs; };
+          # The pinned Claude Code itself, against the rules the hosts set.
+          claude-code-policy-vm = import ./tests/claude-code-policy-vm.nix {
+            inherit pkgs;
+            claudeCode = claude-code.packages.x86_64-linux.default;
+            rootHome = self.nixosConfigurations.sancta-choir.config.home-manager.users.root;
+          };
 
           # The absence guard's clock, driven in BOTH directions against the
           # unit's REAL ExecStart: a quiet producer must turn the unit red, and

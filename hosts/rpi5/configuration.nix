@@ -32,6 +32,7 @@
     ../../modules/users/root.nix
     ../../modules/services/copilot.nix
     ../../modules/services/claude-shared.nix
+    ../../modules/services/claude-code-policy.nix
     ../../modules/services/tailscale.nix
     ../../modules/services/unifi-mcp.nix
     ../../modules/services/n8n-skills.nix
@@ -45,6 +46,7 @@
     enable = true;
     users = [ "nixos" ];
   };
+  services.claudeCodePolicy.enable = true;
 
   # Home Manager: use system pkgs and suppress the version mismatch warning.
   home-manager = {
